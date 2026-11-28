@@ -33,6 +33,13 @@ final class TabBarView: NSView, ThemeRefreshing {
     private let controls = NSView()
     private let toggle = SidebarIconButton()
     private var controlsWidth: NSLayoutConstraint!
+    private var toggleLeading: NSLayoutConstraint!
+    private var sidebarState = (visible: false, collapsed: true, width: CGFloat(0))
+    /// Where the strip's own controls start: past the window buttons, or
+    /// at the corner padding where there are none (full screen).
+    var leadingInset = TabBarView.cornerPadding {
+        didSet { if leadingInset != oldValue { applySidebarLayout() } }
+    }
     private let stack = NSStackView()
     private let tabScroll = TabScrollView()
 
@@ -67,6 +74,7 @@ final class TabBarView: NSView, ThemeRefreshing {
         controls.addSubview(toggle)
         toggle.translatesAutoresizingMaskIntoConstraints = false
         controlsWidth = controls.widthAnchor.constraint(equalToConstant: 0)
+        toggleLeading = toggle.leadingAnchor.constraint(equalTo: controls.leadingAnchor, constant: Self.cornerPadding)
         dropGap.translatesAutoresizingMaskIntoConstraints = false
         dropGapWidth = dropGap.widthAnchor.constraint(equalToConstant: 0)
         NSLayoutConstraint.activate([
@@ -79,7 +87,7 @@ final class TabBarView: NSView, ThemeRefreshing {
             tabScroll.heightAnchor.constraint(equalToConstant: 31),
             toggle.widthAnchor.constraint(equalToConstant: 30), toggle.heightAnchor.constraint(equalToConstant: 31),
             toggle.centerYAnchor.constraint(equalTo: tabScroll.centerYAnchor),
-            toggle.leadingAnchor.constraint(equalTo: controls.leadingAnchor, constant: Self.cornerPadding),
+            toggleLeading,
         ])
     }
 
@@ -116,11 +124,19 @@ final class TabBarView: NSView, ThemeRefreshing {
     }
 
     func configureSidebar(visible: Bool, collapsed: Bool, width: CGFloat) {
-        controlsWidth.constant = visible ? (collapsed ? 45 : width) : 0
+        sidebarState = (visible, collapsed, width)
+        applySidebarLayout()
         controls.isHidden = !visible
         toggle.isHidden = !collapsed
         toggle.contentTintColor = Theme.secondary
         toggle.needsDisplay = true
+    }
+    /// The collapsed toggle follows the window buttons, and the tabs follow
+    /// it (or the expanded sidebar) by the corner padding.
+    private func applySidebarLayout() {
+        let (visible, collapsed, width) = sidebarState
+        toggleLeading.constant = leadingInset
+        controlsWidth.constant = visible ? (collapsed ? leadingInset + 30 : width) : leadingInset - Self.cornerPadding
     }
     func fadeInTabs() { SidebarTransition.fadeIn([tabScroll]) }
 

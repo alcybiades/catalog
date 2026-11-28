@@ -14,6 +14,8 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
     private let pathIcon = NSImageView()
     private let pathLabel = NSTextField(labelWithString: "")
     private var root: FileNode?
+    /// The collapse toggle's x: just past the window buttons.
+    var leadingInset = TabBarView.cornerPadding { didSet { needsLayout = true } }
     var rootURL: URL? { root?.url }
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -65,7 +67,7 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
     override func layout() {
         super.layout()
         let rowY = bounds.height - TabBarView.cornerPadding - 31
-        toggle.frame = NSRect(x: TabBarView.cornerPadding, y: rowY, width: 30, height: 31)
+        toggle.frame = NSRect(x: leadingInset, y: rowY, width: 30, height: 31)
         browseButton.frame = NSRect(x: bounds.width - FileBrowser.toggleInset - 30, y: rowY, width: 30, height: 31)
         let controlsHeight = TabBarView.cornerPadding + 31 + 8
         let footerHeight: CGFloat = 30
