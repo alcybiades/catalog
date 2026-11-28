@@ -247,11 +247,13 @@ final class CLIProcess: @unchecked Sendable {
     private var errorData = Data()
     private let lock = NSLock()
 
-    init(_ executable: URL, _ arguments: [String], directory: URL?, input: String?, removing removedVariables: [String] = []) {
+    init(_ executable: URL, _ arguments: [String], directory: URL?, input: String?, removing removedVariables: [String] = [],
+         adding addedVariables: [String: String] = [:]) {
         process.executableURL = executable
         process.arguments = arguments
         var environment = ShellEnvironment.environment
         removedVariables.forEach { environment[$0] = nil }
+        environment.merge(addedVariables) { _, new in new }
         process.environment = environment
         if let directory { process.currentDirectoryURL = directory }
         process.standardOutput = stdout

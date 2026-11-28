@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 /// Minimal settings panel with the theme, independent document and
 /// interface fonts, and semantic colors, applied live and persisted.
@@ -69,7 +70,7 @@ final class SettingsWindowController: NSObject {
 
     private func build() {
         let panel = CatalogWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 455, height: 578),
+            contentRect: NSRect(x: 0, y: 0, width: 455, height: 770),
             styleMask: [.titled, .fullSizeContentView, .closable],
             backing: .buffered,
             defer: false
@@ -119,7 +120,17 @@ final class SettingsWindowController: NSObject {
         interfaceLabels.append((assistantHeading, 12))
         let assistant = assistantRows()
 
-        let column = NSStackView(views: [heading, themeRow, bodyRow, interfaceRow, colorsHeading, colors, assistantHeading, assistant])
+        let integrationsHeading = NSTextField(labelWithString: "integrations")
+        integrationsHeading.font = Theme.interfaceFont(size: 12)
+        themed { integrationsHeading.textColor = Theme.secondary }
+        interfaceLabels.append((integrationsHeading, 12))
+        // MCP servers for the assistant (Krea and others).
+        let integrations = NSHostingView(rootView: MCPSettingsView())
+        integrations.translatesAutoresizingMaskIntoConstraints = false
+        integrations.sizingOptions = [.intrinsicContentSize]
+
+        let column = NSStackView(views: [heading, themeRow, bodyRow, interfaceRow, colorsHeading, colors, assistantHeading, assistant,
+                                         integrationsHeading, integrations])
         column.orientation = .vertical
         column.alignment = .leading
         column.spacing = 13
@@ -133,6 +144,7 @@ final class SettingsWindowController: NSObject {
             bodyRow.widthAnchor.constraint(equalToConstant: 405),
             interfaceRow.widthAnchor.constraint(equalToConstant: 405),
             colors.widthAnchor.constraint(equalToConstant: 405),
+            integrations.widthAnchor.constraint(equalToConstant: 405),
         ])
 
         panel.center()

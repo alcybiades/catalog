@@ -39,7 +39,14 @@
   browser; `--assistant` shows the floating panel and `--assistant-docked` the
   docked one; `--transcript file.json` (test mode only) preloads a canned
   conversation, as in `Support/Showcase/transcript.json`, without calling a
-  model. Each test-mode launch gets its own preferences suite, so concurrent
+  model (an entry's `"media": [path or URL, …]` shows images and videos under
+  it; replies' own media links show too); `--lightbox N` opens the
+  transcript's Nth media item in the lightbox (snapshots also save windows
+  over the window as `path-child1.png`, …), and `CATALOG_MEDIA_LOG=path` logs
+  media loading and lightbox steps; `--mcp-servers file.json` (test mode only)
+  lists fixture MCP servers (`[{"name", "transport": "http"|"sse"|"stdio",
+  "url"?, "command"?, "arguments"?, "enabled"?}]`) in Settings and gives them
+  to the assistant. Each test-mode launch gets its own preferences suite, so concurrent
   instances keep their own themes. `Support/Showcase/stage.sh [app] [shots]`
   tiles the four README showcase windows, optionally snapshotting each.
 - Open notes follow their files live: to check how an outside (assistant)

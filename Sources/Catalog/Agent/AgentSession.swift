@@ -177,6 +177,9 @@ final class AgentConversation: Identifiable {
         var detail: String?
         var status: Status = .done
         var url: URL?
+        /// Images and videos shown with the item: from a tool's result, or
+        /// referenced in a reply.
+        var media: [AgentMedia] = []
     }
 
     let id = UUID()
@@ -194,16 +197,29 @@ final class AgentConversation: Identifiable {
     }
 
     /// Scripting (test mode only): shows a canned exchange, as JSON
-    /// `[{"role": "user"|"assistant"|"tool", "text", "detail"?, "url"?}]`
-    /// (a `url` path is relative to the JSON file),
-    /// without calling a model.
+    /// `[{"role": "user"|"assistant"|"tool", "text", "detail"?, "url"?, "media"?: [path or URL]}]`
+    /// (paths are relative to the JSON file; replies' own media references
+    /// show too), without calling a model.
     func loadTranscript(_ url: URL) {
         guard AppState.isTesting, let data = try? Data(contentsOf: url),
-              let entries = try? JSONSerialization.jsonObject(with: data) as? [[String: String]] else { return }
+              let entries = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return }
         let kinds: [String: Item.Kind] = ["user": .user, "assistant": .assistant, "tool": .tool, "error": .error]
+        let folder = url.deletingLastPathComponent()
+        func resolve(_ path: String) -> URL {
+            path.hasPrefix("http://") || path.hasPrefix("https://") ? URL(string: path)!
+                : URL(fileURLWithPath: path, relativeTo: folder).absoluteURL
+        }
         items = entries.compactMap { entry in
-            guard let kind = entry["role"].flatMap({ kinds[$0] }), let text = entry["text"] else { return nil }
-            return Item(kind: kind, text: text, detail: entry["detail"], url: entry["url"].map { URL(fileURLWithPath: $0, relativeTo: url.deletingLastPathComponent()).absoluteURL })
+            guard let kind = (entry["role"] as? String).flatMap({ kinds[$0] }), let text = entry["text"] as? String else { return nil }
+            var item = Item(kind: kind, text: text, detail: entry["detail"] as? String, url: (entry["url"] as? String).map(resolve))
+            item.media = (entry["media"] as? [String] ?? []).compactMap { path in
+                let target = resolve(path)
+                return AgentMedia.from(target) ?? AgentMedia(url: target, kind: .image)
+            }
+            if kind == .assistant, item.media.isEmpty {
+                item.media = AgentMediaParser.references(inText: text, directory: folder)
+            }
+            return item
         }
     }
 
@@ -222,6 +238,10 @@ final class AgentConversation: Identifiable {
     @ObservationIgnored private var sentImages: Set<String> = []
     @ObservationIgnored private var lastContextKey: String?
     @ObservationIgnored private var task: Task<Void, Never>?
+    /// Where relative media paths in replies resolve.
+    @ObservationIgnored private var mediaDirectory: URL?
+    /// MCP servers already reported as needing sign-in here.
+    @ObservationIgnored private var reportedServers: Set<String> = []
 
     func send(_ question: String, context: AgentContext) {
         let question = question.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -230,20 +250,23 @@ final class AgentConversation: Identifiable {
         items.append(Item(kind: .user, text: question, detail: key == lastContextKey ? nil : context.label))
         lastContextKey = key
         isResponding = true
+        mediaDirectory = context.workingDirectory
         let backend = backend
 
         task = Task { [weak self] in
             guard let self else { return }
             do {
+                // The MCP servers enabled in Settings, tokens refreshed.
+                let mcp = backend == .apple ? MCPLaunch.empty : await MCPStore.shared.launch()
                 switch backend {
                 case .claudeAPI:
                     guard let key = APIKeyStore.key else { throw AssistantError.needsSetup }
-                    try await runClaude(apiKey: key, question: question, context: context)
+                    try await runClaude(apiKey: key, question: question, context: context, mcp: mcp)
                 case .claudeCode(let model):
                     try await runCLI(question: question, context: context) { prompt, session, onEvent in
                         try await ClaudeCodeRunner.run(prompt: prompt, model: model, sessionID: session,
                                                        directory: context.workingDirectory,
-                                                       extraDirectory: Self.extraDirectory(context), onEvent: onEvent)
+                                                       extraDirectory: Self.extraDirectory(context), mcp: mcp, onEvent: onEvent)
                     }
                 case .codex(let model):
                     let images = context.kind == .image ? [context.fileURL].compactMap { $0 } : []
@@ -251,7 +274,7 @@ final class AgentConversation: Identifiable {
                         try await CodexRunner.run(prompt: prompt, model: model, sessionID: session,
                                                   directory: context.workingDirectory,
                                                   extraDirectory: Self.extraDirectory(context),
-                                                  images: images, onEvent: onEvent)
+                                                  images: images, mcp: mcp, onEvent: onEvent)
                     }
                 case .apple:
                     if let reason = AppleAssistant.unavailableReason { throw AssistantError.appleUnavailable(reason) }
@@ -278,6 +301,7 @@ final class AgentConversation: Identifiable {
         sentDigests.removeAll()
         sentImages.removeAll()
         lastContextKey = nil
+        reportedServers.removeAll()
         cliSessionID = nil
         isResponding = false
     }
@@ -286,6 +310,10 @@ final class AgentConversation: Identifiable {
         for index in items.indices where items[index].status == .running {
             items[index].status = .failed
             items[index].detail = "Stopped"
+        }
+        // Media the replies mention, once their text is complete.
+        for index in items.indices where items[index].kind == .assistant && items[index].media.isEmpty {
+            items[index].media = AgentMediaParser.references(inText: items[index].text, directory: mediaDirectory)
         }
         // A cancelled tool round leaves tool_use blocks without results; the
         // API would reject the next turn, so close them out.
@@ -304,7 +332,7 @@ final class AgentConversation: Identifiable {
 
     // MARK: Claude
 
-    private func runClaude(apiKey: String, question: String, context: AgentContext) async throws {
+    private func runClaude(apiKey: String, question: String, context: AgentContext, mcp: MCPLaunch) async throws {
         var content: [[String: Any]] = [["type": "text", "text": contextText(context)]]
         if context.kind == .image, let url = context.fileURL, !sentImages.contains(url.path),
            let image = NSImage(contentsOf: url), let jpeg = AgentImage.jpeg(image) {
@@ -318,10 +346,15 @@ final class AgentConversation: Identifiable {
             guard let self else { return }
             (self.origin ?? self.store?.frontmost)?.openFile?(url)
         }
+        // The MCP connector: Anthropic calls remote servers' tools itself.
+        let connector = mcp.messagesAPI()
+        let names = mcp.displayNames
+        var serverCalls: [String: UUID] = [:]
         for _ in 0..<40 {
             var textItems: [Int: UUID] = [:]
             var toolItems: [Int: UUID] = [:]
-            let turn = try await ClaudeAgent.turn(apiKey: apiKey, messages: history, tools: AgentTools.definitions) { event in
+            let turn = try await ClaudeAgent.turn(apiKey: apiKey, messages: history, tools: AgentTools.definitions + connector.toolsets,
+                                                  mcpServers: connector.servers) { event in
                 switch event {
                 case .blockStarted(let index, "text", _):
                     let item = Item(kind: .assistant, text: "")
@@ -333,6 +366,23 @@ final class AgentConversation: Identifiable {
                     items.append(item)
                 case .textDelta(let index, let text):
                     if let id = textItems[index] { update(id) { $0.text += text } }
+                case .serverBlock(_, let block):
+                    if block["type"] as? String == "mcp_tool_use", let id = block["id"] as? String {
+                        let server = block["server_name"] as? String ?? ""
+                        let item = Item(kind: .tool, text: MCPToolLabel.label(server: names[server] ?? server, tool: block["name"] as? String ?? "",
+                                                                              input: block["input"] as? [String: Any] ?? [:]), status: .running)
+                        serverCalls[id] = item.id
+                        items.append(item)
+                    } else if let id = block["tool_use_id"] as? String, let itemID = serverCalls[id] {
+                        let failed = block["is_error"] as? Bool == true
+                        let media = failed ? [] : AgentMediaParser.references(inToolResult: block["content"], directory: context.workingDirectory,
+                                                                               cache: AgentMediaLoader.directory)
+                        update(itemID) {
+                            $0.status = failed ? .failed : .done
+                            $0.text = Self.pastTense($0.text)
+                            $0.media = media
+                        }
+                    }
                 default:
                     break
                 }
@@ -349,6 +399,9 @@ final class AgentConversation: Identifiable {
             switch turn.stopReason {
             case "tool_use":
                 break
+            case "pause_turn":
+                // A long server-side (MCP) turn paused: send it back to continue.
+                continue
             case "refusal":
                 throw AssistantError.refused
             case "max_tokens" where turn.content.contains(where: { $0["type"] as? String == "tool_use" }):
@@ -491,6 +544,17 @@ final class AgentConversation: Identifiable {
                 }
                 // The CLI wrote files itself: refresh open notes and the sidebar.
                 if changedFiles { NotificationCenter.default.post(name: .agentDidModifyFiles, object: nil, userInfo: [:]) }
+            case .toolMedia(let key, let media):
+                if let id = toolItems[key] { update(id) { $0.media = media } }
+            case .mcpStatus(let states):
+                MCPStore.shared.record(cliStatus: states)
+                for (key, state) in states.sorted(by: { $0.key < $1.key }) where state == "needs-auth" || state == "failed" {
+                    // Only Catalog's servers: the user's own Claude Code ones are theirs to manage.
+                    guard let name = MCPStore.shared.displayName(forKey: key), reportedServers.insert(key).inserted else { continue }
+                    items.append(Item(kind: .error, text: state == "needs-auth"
+                        ? "\(name) needs you to sign in. Choose Sign In beside it in Settings (⌘,) → integrations."
+                        : "\(name) couldn’t connect. Check it in Settings (⌘,) → integrations."))
+                }
             case .willModify(let url):
                 NotificationCenter.default.post(name: .agentWillModifyFile, object: nil, userInfo: ["url": url])
             case .failure(let message):
@@ -504,7 +568,7 @@ final class AgentConversation: Identifiable {
     private static func pastTense(_ label: String) -> String {
         for (present, past) in [("Reading ", "Read "), ("Writing ", "Wrote "), ("Editing ", "Edited "), ("Running ", "Ran "),
                                 ("Finding ", "Found "), ("Searching ", "Searched "), ("Fetching ", "Fetched "),
-                                ("Updating ", "Updated "), ("Using ", "Used ")] where label.hasPrefix(present) {
+                                ("Updating ", "Updated "), ("Using ", "Used "), ("Loading ", "Loaded ")] where label.hasPrefix(present) {
             return past + label.dropFirst(present.count)
         }
         return label
