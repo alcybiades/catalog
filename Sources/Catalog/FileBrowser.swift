@@ -27,6 +27,8 @@ final class FileBrowser: NSView, NSCollectionViewDataSource, NSCollectionViewDel
     private var history: [URL] = []
     private(set) var entries: [FileNode] = []
     private(set) var isExpanded = false
+    /// Where Back and the title start: past the window buttons.
+    var leadingInset = TabBarView.cornerPadding { didSet { needsLayout = true } }
     /// The sidebar's width: where the reveal starts and ends.
     private var collapsedWidth: CGFloat = 0
     private(set) var iconSize: CGFloat = {
@@ -137,13 +139,13 @@ final class FileBrowser: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         content.frame = bounds
         let rowY = bounds.height - TabBarView.cornerPadding - 31
         let backSize = back.fittingSize
-        back.frame = NSRect(x: PageMetrics.inset, y: rowY + 15.5 - backSize.height / 2, width: backSize.width, height: backSize.height)
+        back.frame = NSRect(x: leadingInset, y: rowY + 15.5 - backSize.height / 2, width: backSize.width, height: backSize.height)
         let centerY = rowY + 15.5
         // The size slider sits left of the toggle, between small and large glyphs.
         larger.frame = NSRect(x: toggleX(bounds.width) - 10 - 16, y: centerY - 8, width: 16, height: 16)
         zoom.frame = NSRect(x: larger.frame.minX - 4 - 110, y: centerY - 10, width: 110, height: 20)
         smaller.frame = NSRect(x: zoom.frame.minX - 4 - 12, y: centerY - 6, width: 12, height: 12)
-        let titleX = back.isHidden ? 20 : back.frame.maxX + 10
+        let titleX = back.isHidden ? leadingInset + 5 : back.frame.maxX + 10
         let titleHeight = ceil(title.intrinsicContentSize.height)
         title.frame = NSRect(x: titleX, y: centerY - titleHeight / 2,
                              width: max(0, smaller.frame.minX - 16 - titleX), height: titleHeight)

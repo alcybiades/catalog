@@ -178,7 +178,8 @@ check("backdrop has no competing rounded clip", controller.window!.contentView!.
 if #available(macOS 26.0, *) {
     check("Tahoe uses the larger unified-toolbar window outline", controller.window!.toolbarStyle == .unified && controller.window!.toolbar?.isVisible == true)
 }
-check("native titlebar buttons stay hidden", [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].allSatisfy { controller.window!.standardWindowButton($0)?.isHidden == true })
+let windowButtons = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].compactMap { controller.window!.standardWindowButton($0) }
+check("native window buttons show", windowButtons.count == 3 && windowButtons.allSatisfy { !$0.isHidden && $0.isEnabled })
 check("open markdown", controller.open(url: source))
 let count = controller.documents.count
 check("open folder", controller.open(url: root))
@@ -223,6 +224,14 @@ for label in ["Collapse sidebar", "Show as Icons"] {
     let button = descendants(sidebarPane).compactMap { $0 as? NSButton }.first { $0.toolTip == label }!
     check("\(label) receives window hit tests", headerButtonReceivesClicks(button))
 }
+check("window buttons receive window hit tests", windowButtons.allSatisfy(headerButtonReceivesClicks))
+/// A view's frame in window coordinates.
+func inWindow(_ view: NSView) -> NSRect { view.convert(view.bounds, to: nil) }
+let zoomEdge = inWindow(windowButtons[2]).maxX
+check("window buttons center on the toggle row",
+      windowButtons.allSatisfy { abs(inWindow($0).midY - inWindow(control).midY) < 0.5 })
+check("expanded sidebar's toggle follows the window buttons",
+      abs(inWindow(control).minX - (zoomEdge + TrafficLights.gap).rounded()) < 0.5)
 
 // MARK: - Icon browser
 
@@ -563,6 +572,20 @@ settleSheet()
 check("animated collapse hides sidebar and releases editor width", creationSidebar.isHidden && abs(controller.textView.enclosingScrollView!.frame.minX) < 0.5)
 let expandControl = descendants(bar).compactMap { $0 as? NSButton }.first { $0.toolTip == "Expand sidebar" }!
 check("collapsed sidebar toggle receives window hit tests", headerButtonReceivesClicks(expandControl))
+let firstTab = descendants(strip).first { String(describing: type(of: $0)) == "TabItemView" }!
+check("collapsed toggle follows the window buttons, on their centerline",
+      abs(inWindow(expandControl).minX - (zoomEdge + TrafficLights.gap).rounded()) < 0.5
+      && windowButtons.allSatisfy { abs(inWindow($0).midY - inWindow(expandControl).midY) < 0.5 })
+check("tabs follow the collapsed toggle by the corner padding",
+      abs(inWindow(firstTab).minX - inWindow(expandControl).maxX - TabBarView.cornerPadding) < 0.5)
+// Full screen hides the window buttons: the toggle returns to the corner.
+NotificationCenter.default.post(name: NSWindow.willEnterFullScreenNotification, object: controller.window)
+bar.layoutSubtreeIfNeeded()
+check("full screen moves the toggle back to the corner", abs(inWindow(expandControl).minX - TabBarView.cornerPadding) < 0.5
+      && abs(inWindow(firstTab).minX - inWindow(expandControl).maxX - TabBarView.cornerPadding) < 0.5)
+NotificationCenter.default.post(name: NSWindow.willExitFullScreenNotification, object: controller.window)
+bar.layoutSubtreeIfNeeded()
+check("leaving full screen makes room for the buttons again", abs(inWindow(expandControl).minX - (zoomEdge + TrafficLights.gap).rounded()) < 0.5)
 expandControl.performClick(nil)
 check("expansion places sidebar at its final width immediately", abs(creationSidebar.frame.width - expandedWidth) < 0.5)
 settleSheet()

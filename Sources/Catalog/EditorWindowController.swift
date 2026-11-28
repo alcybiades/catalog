@@ -26,12 +26,16 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
     private(set) var browsing = false
     private var browseGeneration = 0
     private var sidebarWidthConstraint: NSLayoutConstraint!
+    /// Close, minimize and zoom, on the tab row ahead of the sidebar toggle.
+    private var trafficLights: TrafficLights!
     private var sidebarAnimationID: UUID?
     /// The folder the user opened. Without one, the sidebar browses
     /// ~/Documents, starting collapsed.
     private(set) var workspace: Workspace?
     private(set) var sidebarCollapsed = true
     private(set) var sidebarWidth: CGFloat = 220
+    /// Room for the window buttons, the collapse toggle and Show as Icons.
+    static let minSidebarWidth: CGFloat = 180
     private var previewOrigin: NSRect?
     // The inline title is an always-editable NSTextView: one view for both
     // reading and editing means the glyphs cannot shift when editing starts
@@ -99,7 +103,19 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         window.minSize = NSSize(width: 420, height: 320)
         window.collectionBehavior = [.fullScreenPrimary]
         buildUI()
+        trafficLights = TrafficLights(window: window)
+        trafficLights.onChange = { [weak self] in self?.applyWindowButtonsInset() }
+        applyWindowButtonsInset()
         recordTabActivation()
+    }
+
+    /// Shifts the top-left controls clear of the window buttons, or back to
+    /// the corner in full screen, where macOS hides them.
+    private func applyWindowButtonsInset() {
+        let inset = trafficLights.leadingInset
+        tabBar.leadingInset = inset
+        sidebar.leadingInset = inset
+        browser.leadingInset = inset
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -108,7 +124,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
 
     private func buildUI() {
         guard let window else { return }
-        let container = applyTerminalBackdrop(to: window)
+        let container = applyTerminalBackdrop(to: window, windowButtons: true)
         self.container = container
         container.addLayoutGuide(contentGuide)
 
@@ -229,7 +245,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         divider.onResize = { [weak self] width in
             guard let self else { return }
             self.sidebarCollapsed = width < 90
-            if !self.sidebarCollapsed { self.sidebarWidth = max(150, min(width, (self.window?.frame.width ?? 640) - 240)) }
+            if !self.sidebarCollapsed { self.sidebarWidth = max(Self.minSidebarWidth, min(width, (self.window?.frame.width ?? 640) - 240)) }
             self.updateSidebar(); self.app?.sessionChanged()
         }
         browser.onToggle = { [weak self] in
@@ -985,7 +1001,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         guard animated || sidebarAnimationID == nil, let content = window?.contentView else { return }
         let visible = true
         let expanded = !sidebarCollapsed
-        let width = min(sidebarWidth, max(150, content.bounds.width - 240))
+        let width = min(sidebarWidth, max(Self.minSidebarWidth, content.bounds.width - 240))
         let animate = animated && visible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let animationID = UUID()
         // Suppress resize callbacks while assigning the final geometry.
@@ -1024,7 +1040,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         sidebar.setRoot(root ?? AgentSession.defaultDirectory)
         browser.isWatched = root != nil
         browser.setRoot(root ?? AgentSession.defaultDirectory)
-        sidebarCollapsed = collapsed; sidebarWidth = max(150, min(width, 600))
+        sidebarCollapsed = collapsed; sidebarWidth = max(Self.minSidebarWidth, min(width, 600))
         updateSidebar()
         refreshChrome()
     }

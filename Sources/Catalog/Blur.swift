@@ -25,8 +25,10 @@ final class CatalogWindow: NSWindow {
 /// background blur radius 30, and a #141414 tint at exactly 0.60 opacity
 /// painted by the returned container view (install subviews into it).
 /// Opaque themes paint their background solid, without the blur.
+/// The native window buttons stay hidden unless `windowButtons` is set; a
+/// window that shows them places them with `TrafficLights`.
 @discardableResult
-func applyTerminalBackdrop(to window: NSWindow) -> NSView {
+func applyTerminalBackdrop(to window: NSWindow, windowButtons: Bool = false) -> NSView {
     window.isOpaque = false
     window.backgroundColor = .clear
     window.titlebarAppearsTransparent = true
@@ -42,7 +44,7 @@ func applyTerminalBackdrop(to window: NSWindow) -> NSView {
         window.titlebarSeparatorStyle = .none
     }
     for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
-        window.standardWindowButton(button)?.isHidden = true
+        window.standardWindowButton(button)?.isHidden = !windowButtons
     }
 
     let container = NSView()
