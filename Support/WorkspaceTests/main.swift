@@ -1177,5 +1177,186 @@ live.switchTab(to: live.documents.firstIndex { $0 === otherDoc }!)
 check("live: showing the tab highlights its change", otherDoc.pendingHighlight.isEmpty && live.textView.string == "Other note, changed.\n")
 live.window?.close()
 
+// MARK: - MCP servers
+
+MainActor.assumeIsolated {
+    let krea = MCPServer.krea()
+    var second = MCPServer(name: "Krea", transport: .sse, url: "https://example.com/sse")
+    second.headerNames = ["X-Key"]
+    let local = MCPServer(name: "Fake Pics!", transport: .stdio, command: "/usr/bin/python3", arguments: ["-I", "/tmp/fake.py"],
+                          environmentNames: ["FAKE_SECRET"])
+    let names = MCPServer.configNames([krea, second, local])
+    check("mcp: names become CLI-safe keys", names[krea.id] == "krea" && names[local.id] == "fake-pics")
+    check("mcp: duplicate names stay unique", names[second.id] == "krea-2")
+
+    let launch = MCPLaunch(servers: [
+        MCPResolvedServer(server: krea, key: "krea", headers: [(name: "Authorization", value: "Bearer tok-123")], environment: []),
+        MCPResolvedServer(server: second, key: "krea-2", headers: [(name: "X-Key", value: "k-456")], environment: []),
+        MCPResolvedServer(server: local, key: "fake-pics", headers: [], environment: [(name: "FAKE_SECRET", value: "s3cret")]),
+    ])
+    let claude = launch.claudeCode()
+    let config = (try? JSONSerialization.jsonObject(with: Data(claude.config.utf8)) as? [String: Any])?["mcpServers"] as? [String: [String: Any]] ?? [:]
+    check("mcp: Claude Code config lists every server", Set(config.keys) == ["krea", "krea-2", "fake-pics"])
+    check("mcp: Claude Code remote server keeps its transport and URL",
+          config["krea"]?["type"] as? String == "http" && config["krea"]?["url"] as? String == "https://api.krea.ai/mcp"
+          && config["krea-2"]?["type"] as? String == "sse")
+    let kreaHeader = (config["krea"]?["headers"] as? [String: String])?["Authorization"] ?? ""
+    check("mcp: Claude Code headers reference the environment", kreaHeader.hasPrefix("${CATALOG_MCP_") && claude.environment[String(kreaHeader.dropFirst(2).dropLast())] == "Bearer tok-123")
+    let fakeEnv = (config["fake-pics"]?["env"] as? [String: String])?["FAKE_SECRET"] ?? ""
+    check("mcp: Claude Code stdio server gets command, args, and env", config["fake-pics"]?["command"] as? String == "/usr/bin/python3"
+          && config["fake-pics"]?["args"] as? [String] == ["-I", "/tmp/fake.py"] && claude.environment[String(fakeEnv.dropFirst(2).dropLast())] == "s3cret")
+    check("mcp: no secret appears in the Claude Code config", !claude.config.contains("tok-123") && !claude.config.contains("s3cret") && !claude.config.contains("k-456"))
+    check("mcp: Claude Code allows each server's tools", claude.allowedTools == ["mcp__krea", "mcp__krea-2", "mcp__fake-pics"])
+    let cli = ClaudeCodeRunner.arguments(model: "opus", sessionID: nil, extraDirectory: nil, mcp: launch).arguments
+    let allowed = cli.firstIndex(of: "--allowedTools").map { cli[$0 + 1] } ?? ""
+    check("mcp: headless Claude Code runs allow web and MCP tools", allowed == "WebSearch,WebFetch,mcp__krea,mcp__krea-2,mcp__fake-pics")
+    check("mcp: headless Claude Code runs load the config", cli.firstIndex(of: "--mcp-config").map { cli[$0 + 1] } == claude.config)
+    check("mcp: without servers, no MCP flags", !ClaudeCodeRunner.arguments(model: "opus", sessionID: nil, extraDirectory: nil, mcp: .empty).arguments.contains("--mcp-config"))
+
+    let codex = launch.codex()
+    let overrides = stride(from: 1, to: codex.arguments.count, by: 2).map { codex.arguments[$0] }
+    check("mcp: Codex overrides come in -c pairs", codex.arguments.count == overrides.count * 2 && stride(from: 0, to: codex.arguments.count, by: 2).allSatisfy { codex.arguments[$0] == "-c" })
+    check("mcp: Codex gets the remote URL", overrides.contains(#"mcp_servers.krea.url="https://api.krea.ai/mcp""#))
+    check("mcp: Codex skips SSE servers", !overrides.contains { $0.hasPrefix("mcp_servers.krea-2.") })
+    check("mcp: Codex pre-approves MCP tools", overrides.contains(#"mcp_servers.krea.default_tools_approval_mode="approve""#)
+          && overrides.contains(#"mcp_servers.fake-pics.default_tools_approval_mode="approve""#))
+    check("mcp: Codex stdio server", overrides.contains(#"mcp_servers.fake-pics.command="/usr/bin/python3""#)
+          && overrides.contains(#"mcp_servers.fake-pics.args=["-I","/tmp/fake.py"]"#)
+          && overrides.contains(#"mcp_servers.fake-pics.env_vars=["FAKE_SECRET"]"#) && codex.environment["FAKE_SECRET"] == "s3cret")
+    let headerOverride = overrides.first { $0.hasPrefix("mcp_servers.krea.env_http_headers=") } ?? ""
+    let headerVariable = headerOverride.components(separatedBy: "=\"").last.map { String($0.dropLast(2)) } ?? ""
+    check("mcp: Codex headers come from the environment", headerOverride.hasPrefix(#"mcp_servers.krea.env_http_headers={"Authorization"="CATALOG_MCP_"#)
+          && codex.environment[headerVariable] == "Bearer tok-123")
+    check("mcp: no secret appears in Codex arguments", !codex.arguments.joined().contains("tok-123") && !codex.arguments.joined().contains("s3cret"))
+    check("mcp: TOML strings escape", MCPLaunch.toml("a \"b\" \\ c\n") == #""a \"b\" \\ c\n""#)
+
+    let api = launch.messagesAPI()
+    check("mcp: the API connector takes remote servers only", api.servers.map { $0["name"] as? String } == ["krea", "krea-2"]
+          && api.servers.allSatisfy { $0["type"] as? String == "url" })
+    check("mcp: the API connector forwards the bearer token", api.servers.first?["authorization_token"] as? String == "tok-123"
+          && api.servers.last?["authorization_token"] == nil)
+    check("mcp: each API server has a toolset", api.toolsets.map { $0["mcp_server_name"] as? String } == ["krea", "krea-2"]
+          && api.toolsets.allSatisfy { $0["type"] as? String == "mcp_toolset" })
+
+    check("mcp: Claude Code tool labels read nicely", ClaudeCodeTools.label("mcp__krea__generate", ["prompt": "a red fox at dawn"],
+                                                                            directory: URL(fileURLWithPath: "/tmp"), mcpNames: ["krea": "Krea"])
+          == "Using Krea · generate “a red fox at dawn”")
+    check("mcp: unknown servers keep their key", ClaudeCodeTools.label("mcp__fake-pics__get_job", [:], directory: URL(fileURLWithPath: "/tmp")) == "Using fake-pics · get job")
+    check("mcp: long prompts are shortened", MCPToolLabel.label(server: "Krea", tool: "generate", input: ["prompt": String(repeating: "x", count: 80)]).hasSuffix("…”"))
+
+    let challenge = MCPOAuth.challenge(#"Bearer realm="krea-mcp", resource_metadata="https://www.krea.ai/.well-known/oauth-protected-resource", scope="profile email""#)
+    check("oauth: reads the challenge", challenge.resourceMetadata?.absoluteString == "https://www.krea.ai/.well-known/oauth-protected-resource" && challenge.scope == "profile email")
+    check("oauth: metadata URLs keep the path", MCPOAuth.wellKnown("oauth-protected-resource", for: URL(string: "https://api.krea.ai/mcp")!, keepingPath: true)?.absoluteString
+          == "https://api.krea.ai/.well-known/oauth-protected-resource/mcp")
+    check("oauth: PKCE strings are URL-safe", !MCPOAuth.randomString(32).contains { "+/=".contains($0) })
+
+    check("mcp: arguments split like a shell", MCPArguments.split(#"-y @scope/server --name "a value" 'b c' d\ e"#) == ["-y", "@scope/server", "--name", "a value", "b c", "d e"])
+    check("mcp: arguments round-trip", MCPArguments.split(["plain", "with space", #"q"uote"#].map(MCPArguments.quote).joined(separator: " ")) == ["plain", "with space", #"q"uote"#])
+    check("mcp: header lines parse", MCPArguments.pairs("Authorization: Bearer a:b\n\nbad line\nX-Y:z", separator: ":").map { "\($0.0)=\($0.1)" } == ["Authorization=Bearer a:b", "X-Y=z"])
+    check("mcp: SSE replies parse", MCPProbe.message(in: Data("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"generate\"}]}}\n\n".utf8), id: 2)
+        .map(MCPProbe.toolNames) == ["generate"])
+
+    // A real stdio server answers the status check.
+    let script = fixture.appendingPathComponent("fake_mcp.py")
+    try? """
+    import json, sys, os
+    for line in sys.stdin:
+        msg = json.loads(line)
+        if msg.get("method") == "initialize":
+            print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "fake", "version": "1"}}}), flush=True)
+        elif msg.get("method") == "tools/list":
+            print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"tools": [{"name": "make_picture"}, {"name": os.environ.get("TOOL", "none")}]}}), flush=True)
+    """.write(to: script, atomically: true, encoding: .utf8)
+    var stdio = MCPServer(name: "Fake", transport: .stdio, command: "/usr/bin/python3", arguments: ["-I", script.path])
+    stdio.environmentNames = ["TOOL"]
+    let probed = awaitTask { await MCPProbe.check(MCPResolvedServer(server: stdio, key: "fake", headers: [], environment: [(name: "TOOL", value: "echo_env")])) }
+    check("mcp: a stdio server's tools are listed", probed == .connected(tools: ["make_picture", "echo_env"]))
+    let missingCommand = awaitTask { await MCPProbe.check(MCPResolvedServer(server: MCPServer(name: "X", transport: .stdio, command: "no-such-mcp-cmd"), key: "x", headers: [], environment: [])) }
+    check("mcp: a missing command is reported", { if case .failed = missingCommand { return true }; return false }())
+
+    // Secrets stay out of preferences; test runs keep them in memory.
+    let store = MCPStore.shared
+    store.upsert(krea, secrets: MCPSecrets(headers: ["Authorization": "Bearer tok-123"]))
+    var withHeader = krea
+    withHeader.headerNames = ["Authorization"]
+    store.upsert(withHeader, secrets: MCPSecrets(headers: ["Authorization": "Bearer tok-123"]))
+    let saved = String(decoding: AppState.defaults.data(forKey: "mcpServers") ?? Data(), as: UTF8.self)
+    check("mcp: servers persist without secrets", saved.contains("api.krea.ai") && !saved.contains("tok-123"))
+    check("mcp: secrets are kept apart", MCPKeychain.secrets(krea.id).headers["Authorization"] == "Bearer tok-123")
+    let resolved = awaitTask { await MCPStore.shared.launch() }
+    check("mcp: enabled servers launch with their secrets", resolved.servers.count == 1 && resolved.servers[0].headers.first?.value == "Bearer tok-123")
+    store.setEnabled(false, for: krea.id)
+    check("mcp: disabled servers don't launch", awaitTask { await MCPStore.shared.launch() }.isEmpty)
+    store.setTokens(MCPTokens(accessToken: "oauth-tok", refreshToken: nil, expiresAt: nil, clientID: "c", tokenEndpoint: "https://x/token"), for: krea.id)
+    var oauthOnly = krea
+    oauthOnly.enabled = true
+    store.upsert(oauthOnly, secrets: MCPSecrets())
+    let signedIn = awaitTask { await MCPStore.shared.launch() }
+    check("mcp: an OAuth sign-in becomes a bearer header", signedIn.servers.first?.headers.map { "\($0.name): \($0.value)" } == ["Authorization: Bearer oauth-tok"])
+    store.record(cliStatus: ["krea": "needs-auth"])
+    check("mcp: Claude Code's needs-auth shows in Settings", store.status[krea.id] == .needsSignIn)
+    store.remove(krea.id)
+    check("mcp: removing forgets the secrets and sign-in", MCPKeychain.secrets(krea.id) == MCPSecrets() && MCPKeychain.tokens(krea.id) == nil && store.servers.isEmpty)
+}
+
+// MARK: - Media in the transcript
+
+do {
+    let media = root.appendingPathComponent("Media")
+    let cache = fixture.appendingPathComponent("MediaCache")
+    let text = """
+    Here it is: ![A fox](https://cdn.example.com/out/fox.webp "fox") and a [clip](https://cdn.example.com/v/clip.mp4).
+    Also https://cdn.example.com/a/b.png, and a page https://example.com/about.
+    Saved to \(imageURL.path) and `Media/Study 1.png` (not Media/missing.png).
+    """
+    let found = AgentMediaParser.references(inText: text, directory: root)
+    check("media: finds Markdown images, links, URLs, and existing files",
+          found.map(\.url.lastPathComponent) == ["fox.webp", "clip.mp4", "b.png", "Study 1.png", "Landscape.png"])
+    check("media: kinds come from the extension", found.first { $0.url.pathExtension == "mp4" }?.kind == .video && found[0].kind == .image)
+    check("media: trailing punctuation isn't part of a URL", found.contains { $0.url.absoluteString == "https://cdn.example.com/a/b.png" })
+    check("media: missing local files are skipped", !found.contains { $0.url.lastPathComponent == "missing.png" })
+    check("media: plain pages aren't media", !found.contains { $0.url.host() == "example.com" })
+    check("media: Markdown images leave the text", AgentMediaParser.strippingImages("Look:\n\n![x](https://a.b/c.png)\n\nDone.") == "Look:\n\nDone.")
+    check("media: a Markdown image without an extension still counts", AgentMediaParser.references(inText: "![gen](https://gen.example.com/i/abc123)", directory: nil).first?.kind == .image)
+
+    // Claude Code's stream-json tool_result content.
+    let pixel = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR4nGPQqLiDFTEMLQkA8eRfATA3bycAAAAASUVORK5CYII="
+    let claudeBlocks: [[String: Any]] = [
+        ["type": "text", "text": #"{"status":"completed","result":{"urls":["https://cdn.example.com/out/1.png"],"upload_url":"https://up.example.com/put.png","image_url":"https://cdn.example.com/render/xyz"}}"#],
+        ["type": "image", "source": ["type": "base64", "media_type": "image/png", "data": pixel]],
+        ["type": "text", "text": "[Image: source: /Users/someone/.claude/projects/x/tool-results/blob.png]"],
+    ]
+    let fromClaude = AgentMediaParser.references(inToolResult: claudeBlocks, directory: root, cache: cache)
+    check("media: tool JSON URLs are found", fromClaude.contains { $0.url.absoluteString == "https://cdn.example.com/out/1.png" })
+    check("media: image-named keys count without an extension", fromClaude.contains { $0.url.absoluteString == "https://cdn.example.com/render/xyz" && $0.kind == .image })
+    check("media: upload targets are skipped", !fromClaude.contains { $0.url.host() == "up.example.com" })
+    check("media: image blocks are saved as files", fromClaude.contains { $0.url.isFileURL && $0.url.path.hasPrefix(cache.path) && FileManager.default.fileExists(atPath: $0.url.path) })
+    check("media: Claude Code's cache note isn't shown twice", !fromClaude.contains { $0.url.path.contains("tool-results") } && fromClaude.count == 3)
+    // Codex's (MCP's own) shape.
+    let fromCodex = AgentMediaParser.references(inToolResult: [["type": "image", "data": pixel, "mimeType": "image/png"],
+                                                               ["type": "resource_link", "uri": "https://cdn.example.com/v/9", "mimeType": "video/mp4"]],
+                                                directory: nil, cache: cache)
+    check("media: MCP image data and resource links", fromCodex.count == 2 && fromCodex[0].url.isFileURL && fromCodex[1].kind == .video)
+    check("media: the same image is saved once", fromCodex[0].url == fromClaude.first { $0.url.isFileURL }?.url)
+    check("media: nested video results", AgentMediaParser.references(inToolResult: ["job": ["outputs": [["video": "https://cdn.example.com/x"]]]], directory: nil, cache: cache)
+        .map(\.kind) == [.video])
+    check("media: plain text results", AgentMediaParser.references(inToolResult: "Done: https://cdn.example.com/a.gif", directory: nil, cache: cache).first?.kind == .image)
+    _ = media
+}
+
+MainActor.assumeIsolated {
+    let transcript = fixture.appendingPathComponent("transcript.json")
+    try? #"""
+    [{"role": "user", "text": "Make a fox"},
+     {"role": "tool", "text": "Used Krea · generate", "media": ["Studio/Media/Landscape.png", "https://cdn.example.com/v/clip.mov"]},
+     {"role": "assistant", "text": "Here: ![fox](Studio/Media/Study%202.png)"}]
+    """#.write(to: transcript, atomically: true, encoding: .utf8)
+    let conversation = AgentConversation(backend: .apple)
+    conversation.loadTranscript(transcript)
+    check("transcript: tool media load", conversation.items.count == 3 && conversation.items[1].media.map(\.kind) == [.image, .video]
+          && conversation.items[1].media[0].url.path == imageURL.path)
+    check("transcript: reply media come from the text", conversation.items[2].media.first?.url.lastPathComponent == "Study 2.png")
+}
+
 print(failures == 0 ? "ALL WORKSPACE TESTS PASS" : "\(failures) FAILURES")
 exit(failures == 0 ? 0 : 1)

@@ -70,6 +70,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             tv.toggleBoldMD(nil)
         }
 
+        // `--mcp-servers file.json` (test mode) lists fixture MCP servers in Settings.
+        if let path = args.firstIndex(of: "--mcp-servers").flatMap({ args.indices.contains($0 + 1) ? args[$0 + 1] : nil }) {
+            MCPStore.shared.loadFixture(URL(fileURLWithPath: path))
+        }
         if args.contains("--settings") { openSettings(nil) }
         // Scripting: `--wiki "Title"` opens an article, `--assistant` shows
         // the assistant, and `--ask "Question"` sends it a question.
@@ -113,6 +117,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             controller.browse(root)
         }
         if let path = value(after: "--transcript") { AgentStore.shared.current.loadTranscript(URL(fileURLWithPath: path)) }
+        // `--lightbox N` (test mode) opens the transcript's Nth media item (from 1) large.
+        if AppState.isTesting, let number = value(after: "--lightbox").flatMap(Int.init) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [self] in
+                let media = AgentStore.shared.current.items.flatMap(\.media)
+                guard media.indices.contains(number - 1) else { return }
+                AgentLightbox.show(media, at: media[number - 1], over: keyController?.window)
+            }
+        }
         if args.contains("--assistant") || args.contains("--assistant-docked") || value(after: "--ask") != nil || value(after: "--transcript") != nil {
             controllers.forEach { $0.setAgentOpen(true, docked: args.contains("--assistant-docked")) }
         }
@@ -148,6 +160,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         .write(to: URL(fileURLWithPath: outPath))
                 }
                 keyController?.dumpLineFragments(to: outPath + ".layout.txt")
+                // Windows over it (the assistant's media lightbox): path-child1.png, …
+                for (offset, child) in (window.childWindows ?? []).enumerated() {
+                    guard let image = Self.windowImage(child) else { continue }
+                    let path = (outPath as NSString).deletingPathExtension + "-child\(offset + 1).png"
+                    try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?
+                        .write(to: URL(fileURLWithPath: path))
+                }
                 // `--snapshot-frames N` keeps capturing (`--snapshot-interval`
                 // seconds apart, 0.1 by default) as path-f1.png, …, to catch animations.
                 if let frames = value(after: "--snapshot-frames").flatMap(Int.init), frames > 0 {
@@ -240,7 +259,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     /// Flags whose next argument is a value, not a file to open.
-    static let valueFlags: Set<String> = ["--snapshot", "--snapshot-delay", "--wiki", "--ask", "--scroll", "--caret", "--assistant-model", "--theme", "--browse", "--view-zoom", "--view-caption", "--wiki-search", "--snapshot-frames", "--snapshot-interval", "--frame", "--transcript", "--swipe"]
+    static let valueFlags: Set<String> = ["--snapshot", "--snapshot-delay", "--wiki", "--ask", "--scroll", "--caret", "--assistant-model", "--theme", "--browse", "--view-zoom", "--view-caption", "--wiki-search", "--snapshot-frames", "--snapshot-interval", "--frame", "--transcript", "--swipe", "--mcp-servers", "--lightbox"]
 
     /// AppKit also delivers path-like launch arguments here, including flag
     /// values such as the --snapshot output path (which doesn't exist yet).

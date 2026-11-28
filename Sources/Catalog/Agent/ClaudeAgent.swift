@@ -46,7 +46,12 @@ enum ClaudeAgent {
     enum Event {
         case blockStarted(index: Int, type: String, name: String?)
         case textDelta(index: Int, text: String)
+        /// An MCP connector call starting (`mcp_tool_use`, input complete) or
+        /// its result (`mcp_tool_result`); Anthropic runs these itself.
+        case serverBlock(index: Int, block: [String: Any])
     }
+
+    static let mcpBeta = "mcp-client-2025-11-20"
 
     struct Turn {
         /// The assistant content to append to history, unchanged except where
@@ -59,8 +64,8 @@ enum ClaudeAgent {
     /// (thinking with signatures included) are echoed back verbatim next turn.
     @MainActor
     static func turn(apiKey: String, messages: [[String: Any]], tools: [[String: Any]],
-                     onEvent: (Event) -> Void) async throws -> Turn {
-        let body: [String: Any] = [
+                     mcpServers: [[String: Any]] = [], onEvent: (Event) -> Void) async throws -> Turn {
+        var body: [String: Any] = [
             "model": model,
             "max_tokens": 64000,
             "stream": true,
@@ -72,13 +77,15 @@ enum ClaudeAgent {
             "tools": tools,
             "messages": messages,
         ]
+        if !mcpServers.isEmpty { body["mcp_servers"] = mcpServers }
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
         request.timeoutInterval = 600
         request.setValue("application/json", forHTTPHeaderField: "content-type")
         request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
         request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-        request.setValue("server-side-fallback-2026-07-01", forHTTPHeaderField: "anthropic-beta")
+        request.setValue(mcpServers.isEmpty ? "server-side-fallback-2026-07-01" : "server-side-fallback-2026-07-01,\(mcpBeta)",
+                         forHTTPHeaderField: "anthropic-beta")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         let (bytes, response) = try await URLSession.shared.bytes(for: request)
@@ -104,8 +111,9 @@ enum ClaudeAgent {
             case "content_block_start":
                 guard let block = event["content_block"] as? [String: Any], let blockType = block["type"] as? String else { continue }
                 blocks[index] = block
-                if blockType == "tool_use" { partialJSON[index] = "" }
+                if blockType == "tool_use" || blockType == "mcp_tool_use" { partialJSON[index] = "" }
                 onEvent(.blockStarted(index: index, type: blockType, name: block["name"] as? String))
+                if blockType == "mcp_tool_result" { onEvent(.serverBlock(index: index, block: block)) }
             case "content_block_delta":
                 guard let delta = event["delta"] as? [String: Any], var block = blocks[index] else { continue }
                 switch delta["type"] as? String {
@@ -128,7 +136,14 @@ enum ClaudeAgent {
             case "content_block_stop":
                 // Eager input streaming skips server-side validation: parse
                 // strictly here; the session validates fields before running.
-                if var block = blocks[index], block["type"] as? String == "tool_use" {
+                if var block = blocks[index], block["type"] as? String == "mcp_tool_use" {
+                    if let data = (partialJSON[index] ?? "").data(using: .utf8),
+                       let input = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                        block["input"] = input
+                    }
+                    blocks[index] = block
+                    onEvent(.serverBlock(index: index, block: block))
+                } else if var block = blocks[index], block["type"] as? String == "tool_use" {
                     let raw = partialJSON[index] ?? ""
                     if raw.isEmpty {
                         block["input"] = [String: Any]()

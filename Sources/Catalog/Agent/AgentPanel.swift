@@ -217,7 +217,7 @@ struct AgentPanel: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
                 ForEach(session.items) { item in
-                    ItemView(item: item, font: font, openFile: { session.openFile?($0) })
+                    ItemView(item: item, font: font, openFile: { session.openFile?($0) }, openMedia: openMedia)
                         .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 8)), removal: .opacity))
                 }
                 if session.isResponding, session.items.last?.kind != .assistant || session.items.last?.text.isEmpty == true,
@@ -248,6 +248,12 @@ struct AgentPanel: View {
         }
         .scrollEdgeEffectStyle(.soft, for: .all)
         .animation(.snappy, value: session.items.count)
+    }
+
+    /// The lightbox over this window, stepping through all the
+    /// conversation's media.
+    private func openMedia(_ media: AgentMedia) {
+        AgentLightbox.show(session.items.flatMap(\.media), at: media, over: NSApp.keyWindow ?? NSApp.mainWindow)
     }
 
     // MARK: Input
@@ -365,8 +371,27 @@ private struct ItemView: View {
     let item: AgentConversation.Item
     let font: ReaderFont
     let openFile: (URL) -> Void
+    let openMedia: (AgentMedia) -> Void
 
     var body: some View {
+        if item.media.isEmpty {
+            content
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                content
+                AgentMediaStrip(media: item.media, open: openMedia)
+                    .padding(.leading, item.kind == .tool ? 4 : 0)
+            }
+        }
+    }
+
+    /// Replies show their images below the text instead of as Markdown.
+    private var text: String {
+        item.kind == .assistant && !item.media.isEmpty ? AgentMediaParser.strippingImages(item.text) : item.text
+    }
+
+    @ViewBuilder
+    private var content: some View {
         switch item.kind {
         case .user:
             VStack(alignment: .trailing, spacing: 4) {
@@ -387,9 +412,11 @@ private struct ItemView: View {
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
             .padding(.leading, 28)
-        case .assistant where MarkdownBlocks.hasTable(item.text):
+        case .assistant where text.isEmpty:
+            EmptyView()
+        case .assistant where MarkdownBlocks.hasTable(text):
             // Replies with Markdown tables show them as grids.
-            MarkdownWithTables(markdown: item.text, font: font, styled: Self.styled)
+            MarkdownWithTables(markdown: text, font: font, styled: Self.styled)
                 .contextMenu {
                     Button("Copy", systemImage: "doc.on.doc") {
                         NSPasteboard.general.clearContents()
@@ -397,7 +424,7 @@ private struct ItemView: View {
                     }
                 }
         case .assistant:
-            Text(Self.styled(item.text))
+            Text(Self.styled(text))
                 .font(font.scaled(0.9))
                 .foregroundStyle(WikiTheme.foreground)
                 .tint(WikiTheme.link)
@@ -454,6 +481,7 @@ private struct ToolRow: View {
         case .done:
             if item.text.hasPrefix("Created") || item.text.hasPrefix("Rewrote") || item.text.hasPrefix("Edited") { return "pencil.circle" }
             if item.text.hasPrefix("Moved") { return "arrow.right.circle" }
+            if !item.media.isEmpty { return "photo.circle" }
             return "checkmark.circle"
         }
     }

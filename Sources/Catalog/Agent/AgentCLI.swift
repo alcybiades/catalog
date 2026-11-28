@@ -10,6 +10,10 @@ enum AgentStreamEvent {
     case toolStarted(key: String, label: String)
     case toolUpdated(key: String, label: String, url: URL?)
     case toolFinished(key: String, failed: Bool, changedFiles: Bool)
+    /// Images or videos a tool returned.
+    case toolMedia(key: String, media: [AgentMedia])
+    /// How each MCP server connected (Claude Code: "connected", "needs-auth", "failed").
+    case mcpStatus([String: String])
     /// A tool is about to write this file: unsaved edits to it go first.
     case willModify(URL)
     case failure(String)
@@ -25,6 +29,7 @@ enum AgentCLIPrompt {
     their tabs. New notes are Markdown (.md) files with short descriptive names. Don't delete files unless asked.
     - Keep chat replies brief, in light Markdown: **bold**, *italics*, `code`, and "- " bullets. No headings or tables.
     - Link Wikipedia articles as [Name](encyclopedia://wiki/Exact_Article_Title) (underscores for spaces) so they open in Catalog.
+    - Images and videos you create or find show inline: give their URL or file path (or a Markdown image) in your reply.
     - \(EmbeddedQuote.agentGuide)
     """
 }
@@ -35,19 +40,15 @@ enum AgentCLIPrompt {
 /// signed in with the user's Claude subscription.
 enum ClaudeCodeRunner {
     static func run(prompt: String, model: String, sessionID: String?, directory: URL, extraDirectory: URL?,
-                    onEvent: @MainActor (AgentStreamEvent) -> Void) async throws {
+                    mcp: MCPLaunch = .empty, onEvent: @MainActor (AgentStreamEvent) -> Void) async throws {
         guard let claude = ShellEnvironment.executable("claude") else {
             throw AssistantError.api("Claude Code isn’t installed. Install it, then sign in from the model menu.")
         }
-        var arguments = ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-                         "--permission-mode", "acceptEdits", "--model", model,
-                         // Headless runs can't ask, so tools that would prompt are denied unless allowed here.
-                         "--allowedTools", "WebSearch,WebFetch",
-                         "--append-system-prompt", AgentCLIPrompt.instructions]
-        if let sessionID { arguments += ["--resume", sessionID] }
-        if let extraDirectory { arguments += ["--add-dir", extraDirectory.path] }
+        let (arguments, environment) = arguments(model: model, sessionID: sessionID, extraDirectory: extraDirectory, mcp: mcp)
         // An API key in the environment would bill the API instead of the subscription.
-        let process = CLIProcess(claude, arguments, directory: directory, input: prompt, removing: ["ANTHROPIC_API_KEY"])
+        let process = CLIProcess(claude, arguments, directory: directory, input: prompt, removing: ["ANTHROPIC_API_KEY"],
+                                 adding: environment)
+        let names = mcp.displayNames
         var tools: [String: (name: String, input: [String: Any])] = [:]
         var streamedMessages = Set<String>()
         var currentMessage = ""
@@ -61,7 +62,15 @@ enum ClaudeCodeRunner {
                 if event["parent_tool_use_id"] is String { continue }
                 switch event["type"] as? String {
                 case "system":
-                    if let id = event["session_id"] as? String, event["subtype"] as? String == "init" { await onEvent(.session(id)) }
+                    if let id = event["session_id"] as? String, event["subtype"] as? String == "init" {
+                        await onEvent(.session(id))
+                        let servers = event["mcp_servers"] as? [[String: Any]] ?? []
+                        let states = Dictionary(servers.compactMap { server -> (String, String)? in
+                            guard let name = server["name"] as? String, let status = server["status"] as? String else { return nil }
+                            return (name, status)
+                        }, uniquingKeysWith: { first, _ in first })
+                        if !states.isEmpty { await onEvent(.mcpStatus(states)) }
+                    }
                 case "stream_event":
                     guard let inner = event["event"] as? [String: Any] else { continue }
                     switch inner["type"] as? String {
@@ -72,7 +81,7 @@ enum ClaudeCodeRunner {
                         let index = inner["index"] as? Int ?? 0
                         if block["type"] as? String == "tool_use", let id = block["id"] as? String, let name = block["name"] as? String {
                             tools[id] = (name, [:])
-                            await onEvent(.toolStarted(key: id, label: ClaudeCodeTools.label(name, [:], directory: directory)))
+                            await onEvent(.toolStarted(key: id, label: ClaudeCodeTools.label(name, [:], directory: directory, mcpNames: names)))
                         } else if block["type"] as? String == "text" {
                             streamedMessages.insert(currentMessage)
                             _ = index
@@ -95,13 +104,13 @@ enum ClaudeCodeRunner {
                         case "tool_use":
                             guard let id = block["id"] as? String, let name = block["name"] as? String else { continue }
                             let input = block["input"] as? [String: Any] ?? [:]
-                            if tools[id] == nil { await onEvent(.toolStarted(key: id, label: ClaudeCodeTools.label(name, input, directory: directory))) }
+                            if tools[id] == nil { await onEvent(.toolStarted(key: id, label: ClaudeCodeTools.label(name, input, directory: directory, mcpNames: names))) }
                             tools[id] = (name, input)
                             // The input is complete before the tool runs.
                             if ["Write", "Edit", "MultiEdit"].contains(name), let file = ClaudeCodeTools.file(name, input, directory: directory) {
                                 await onEvent(.willModify(file))
                             }
-                            await onEvent(.toolUpdated(key: id, label: ClaudeCodeTools.label(name, input, directory: directory),
+                            await onEvent(.toolUpdated(key: id, label: ClaudeCodeTools.label(name, input, directory: directory, mcpNames: names),
                                                        url: ClaudeCodeTools.file(name, input, directory: directory)))
                         case "text":
                             if !streamedMessages.contains(messageID), let text = block["text"] as? String {
@@ -116,8 +125,13 @@ enum ClaudeCodeRunner {
                     for block in content where block["type"] as? String == "tool_result" {
                         guard let id = block["tool_use_id"] as? String else { continue }
                         let name = tools[id]?.name ?? ""
-                        await onEvent(.toolFinished(key: id, failed: block["is_error"] as? Bool == true,
-                                                    changedFiles: ClaudeCodeTools.mayChangeFiles(name)))
+                        let failed = block["is_error"] as? Bool == true
+                        if !failed, name.hasPrefix("mcp__") {
+                            let media = AgentMediaParser.references(inToolResult: block["content"], directory: directory,
+                                                                    cache: AgentMediaLoader.directory)
+                            if !media.isEmpty { await onEvent(.toolMedia(key: id, media: media)) }
+                        }
+                        await onEvent(.toolFinished(key: id, failed: failed, changedFiles: ClaudeCodeTools.mayChangeFiles(name)))
                     }
                 case "result":
                     gotResult = true
@@ -140,6 +154,28 @@ enum ClaudeCodeRunner {
         }
     }
 
+    /// The command line, and the environment holding MCP secrets that the
+    /// `--mcp-config` JSON names as `${VAR}`.
+    static func arguments(model: String, sessionID: String?, extraDirectory: URL?,
+                          mcp: MCPLaunch) -> (arguments: [String], environment: [String: String]) {
+        // Headless runs can't ask, so tools that would prompt are denied unless allowed here.
+        var allowed = ["WebSearch", "WebFetch"]
+        var arguments = ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+                         "--permission-mode", "acceptEdits", "--model", model]
+        var environment: [String: String] = [:]
+        if !mcp.isEmpty {
+            let claude = mcp.claudeCode()
+            arguments += ["--mcp-config", claude.config]
+            allowed += claude.allowedTools
+            environment = claude.environment
+        }
+        arguments += ["--allowedTools", allowed.joined(separator: ","),
+                      "--append-system-prompt", AgentCLIPrompt.instructions]
+        if let sessionID { arguments += ["--resume", sessionID] }
+        if let extraDirectory { arguments += ["--add-dir", extraDirectory.path] }
+        return (arguments, environment)
+    }
+
     private static func explain(_ stderr: String, status: Int32) -> String {
         if stderr.localizedCaseInsensitiveContains("login") || stderr.localizedCaseInsensitiveContains("auth") {
             return "Claude Code isn’t signed in. Choose Sign In to Claude… from the model menu."
@@ -150,7 +186,12 @@ enum ClaudeCodeRunner {
 
 /// How Claude Code's tools read in the transcript.
 enum ClaudeCodeTools {
-    static func label(_ name: String, _ input: [String: Any], directory: URL) -> String {
+    static func label(_ name: String, _ input: [String: Any], directory: URL, mcpNames: [String: String] = [:]) -> String {
+        if name.hasPrefix("mcp__") {
+            let parts = name.dropFirst(5).components(separatedBy: "__")
+            let server = parts.first ?? ""
+            return MCPToolLabel.label(server: mcpNames[server] ?? server, tool: parts.dropFirst().joined(separator: "__"), input: input)
+        }
         let path = (input["file_path"] as? String ?? input["path"] as? String ?? input["notebook_path"] as? String)
             .map { AgentCLIPaths.display($0, root: directory) }
         switch name {
@@ -163,6 +204,7 @@ enum ClaudeCodeTools {
         case "WebFetch": return "Fetching " + ((input["url"] as? String).flatMap { URL(string: $0)?.host() } ?? "a page")
         case "WebSearch": return "Searching the web for “\(input["query"] as? String ?? "")”"
         case "TodoWrite": return "Updating the plan"
+        case "ToolSearch": return "Loading tools"
         case "Task", "Agent": return "Running a subagent"
         default: return name
         }
@@ -184,7 +226,7 @@ enum ClaudeCodeTools {
 /// ChatGPT subscription, sandboxed to the working directory.
 enum CodexRunner {
     static func run(prompt: String, model: String, sessionID: String?, directory: URL, extraDirectory: URL?,
-                    images: [URL], onEvent: @MainActor (AgentStreamEvent) -> Void) async throws {
+                    images: [URL], mcp: MCPLaunch = .empty, onEvent: @MainActor (AgentStreamEvent) -> Void) async throws {
         guard let codex = ShellEnvironment.executable("codex") else {
             throw AssistantError.api("Codex isn’t installed. Install it, then sign in from the model menu.")
         }
@@ -198,9 +240,12 @@ enum CodexRunner {
             if let extraDirectory { arguments += ["--add-dir", extraDirectory.path] }
         }
         arguments += ["--json", "--skip-git-repo-check", "-m", model]
+        let servers = mcp.codex()
+        arguments += servers.arguments
         for image in images { arguments += ["-i", image.path] }
         arguments.append("-")
-        let process = CLIProcess(codex, arguments, directory: directory, input: prompt)
+        let process = CLIProcess(codex, arguments, directory: directory, input: prompt, adding: servers.environment)
+        let names = mcp.displayNames
         var failed = false
         do {
             for try await line in try process.lines() {
@@ -213,7 +258,7 @@ enum CodexRunner {
                 case "item.started", "item.updated", "item.completed":
                     guard let item = event["item"] as? [String: Any], let id = item["id"] as? String else { continue }
                     await handle(item: item, id: id, completed: event["type"] as? String == "item.completed",
-                                 directory: directory, onEvent: onEvent)
+                                 directory: directory, mcpNames: names, onEvent: onEvent)
                 case "turn.failed", "error":
                     let raw = (event["error"] as? [String: Any])?["message"] as? String ?? event["message"] as? String ?? "Codex ran into an error."
                     if !failed { await onEvent(.failure(explain(raw))) }
@@ -237,7 +282,7 @@ enum CodexRunner {
 
     @MainActor
     private static func handle(item: [String: Any], id: String, completed: Bool, directory: URL,
-                               onEvent: @MainActor (AgentStreamEvent) -> Void) {
+                               mcpNames: [String: String] = [:], onEvent: @MainActor (AgentStreamEvent) -> Void) {
         switch item["type"] as? String {
         case "agent_message":
             if let text = item["text"] as? String, !text.isEmpty { onEvent(.fullText(key: id, text: text)) }
@@ -262,9 +307,22 @@ enum CodexRunner {
             onEvent(.toolStarted(key: id, label: label))
             if completed { onEvent(.toolFinished(key: id, failed: false, changedFiles: false)) }
         case "mcp_tool_call":
-            let label = "Using \(item["server"] as? String ?? "a tool") · \(item["tool"] as? String ?? "")"
+            let server = item["server"] as? String ?? ""
+            let label = MCPToolLabel.label(server: mcpNames[server] ?? server, tool: item["tool"] as? String ?? "",
+                                           input: item["arguments"] as? [String: Any] ?? [:])
             onEvent(.toolStarted(key: id, label: label))
-            if completed { onEvent(.toolFinished(key: id, failed: item["status"] as? String == "failed", changedFiles: true)) }
+            if completed {
+                let failed = item["status"] as? String == "failed"
+                if !failed, let result = item["result"] as? [String: Any] {
+                    var media = AgentMediaParser.references(inToolResult: result["content"], directory: directory, cache: AgentMediaLoader.directory)
+                    if let structured = result["structured_content"], !(structured is NSNull) {
+                        media += AgentMediaParser.references(inToolResult: structured, directory: directory, cache: AgentMediaLoader.directory)
+                            .filter { !media.contains($0) }
+                    }
+                    if !media.isEmpty { onEvent(.toolMedia(key: id, media: media)) }
+                }
+                onEvent(.toolFinished(key: id, failed: failed, changedFiles: true))
+            }
         default:
             // Reasoning, plans, and configuration warnings stay out of the transcript.
             break
@@ -279,6 +337,20 @@ enum CodexRunner {
             return message
         }
         return raw
+    }
+}
+
+/// How an MCP tool call reads in the transcript: "Using Krea · generate
+/// “a red fox at dawn”", past tense once it's done.
+enum MCPToolLabel {
+    static func label(server: String, tool: String, input: [String: Any]) -> String {
+        let action = tool.replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ")
+        var label = "Using \(server.isEmpty ? "a tool" : server)" + (action.isEmpty ? "" : " · " + action)
+        if let prompt = (input["prompt"] ?? input["query"] ?? input["text"]) as? String, !prompt.isEmpty {
+            let line = prompt.split(separator: "\n").first.map(String.init) ?? prompt
+            label += " “" + (line.count > 48 ? String(line.prefix(48)) + "…" : line) + "”"
+        }
+        return label
     }
 }
 
