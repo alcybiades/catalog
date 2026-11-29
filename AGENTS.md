@@ -46,7 +46,15 @@
   media loading and lightbox steps; `--mcp-servers file.json` (test mode only)
   lists fixture MCP servers (`[{"name", "transport": "http"|"sse"|"stdio",
   "url"?, "command"?, "arguments"?, "enabled"?}]`) in Settings and gives them
-  to the assistant. Each test-mode launch gets its own preferences suite, so concurrent
+  to the assistant. Workspace agents (`<folder>/agent-memories/<name>/`, see
+  `docs/multi-agent.md`): `--agent-sheet new|info|picker|avatars` (test mode
+  only) shows the New Agent sheet, Get Info for the first agent, the "Add an
+  agent" popover, or the avatar circles and stacks, for the `--browse
+  /folder` workspace (snapshots save a sheet as `path-sheet.png` and the
+  popover as `path-child1.png`); `--agents-dump file.json` writes that
+  workspace's agents as JSON once loaded and again on every change, so
+  outside edits to their folders can be checked from the shell (with
+  `CATALOG_MEDIA_LOG=path`, avatar imports log too). Each test-mode launch gets its own preferences suite, so concurrent
   instances keep their own themes. `Support/Showcase/stage.sh [app] [shots]`
   tiles the four README showcase windows, optionally snapshotting each.
 - Open notes follow their files live: to check how an outside (assistant)

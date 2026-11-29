@@ -1381,5 +1381,166 @@ MainActor.assumeIsolated {
     check("transcript: reply media come from the text", conversation.items[2].media.first?.url.lastPathComponent == "Study 2.png")
 }
 
+// MARK: - Agent profiles
+
+MainActor.assumeIsolated {
+    let manager = FileManager.default
+    let workspace = fixture.appendingPathComponent("Agents Workspace")
+    try? manager.createDirectory(at: workspace, withIntermediateDirectories: true)
+    func wait(_ seconds: Double = 3, until condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while !condition() && Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
+        return condition()
+    }
+    func json(_ profile: AgentProfile) -> [String: Any] { AgentRoster.readJSON(in: profile.directory) ?? [:] }
+    func image(width: Int, height: Int) -> NSImage {
+        let image = NSImage(size: NSSize(width: width, height: height))
+        image.lockFocus()
+        NSColor.systemOrange.setFill(); NSRect(x: 0, y: 0, width: width, height: height).fill()
+        image.unlockFocus()
+        return image
+    }
+
+    // Names.
+    check("agents: names keep case and spaces", AgentRoster.sanitizedName("  Ada   Lovelace ") == "Ada Lovelace")
+    check("agents: names lose slashes, colons and leading dots", AgentRoster.sanitizedName("..Re/search:er") == "Researcher")
+    check("agents: a name of only punctuation is empty", AgentRoster.sanitizedName("../:") == "")
+
+    let roster = AgentRoster(workspace: workspace)
+    check("agents: an empty workspace has none", roster.agents.isEmpty)
+    guard let lore = try? roster.create(name: "Lorekeeper", instructions: "Keeps the story bible for this novel. Tracks characters and dates.\n",
+                                        avatar: image(width: 900, height: 600)) else {
+        check("agents: create", false); return
+    }
+    let folder = workspace.appendingPathComponent("agent-memories/Lorekeeper")
+    check("agents: create writes the folder", lore.directory.lastPathComponent == "Lorekeeper"
+          && ["agent.json", "instructions.md", "MEMORY.md", "avatar.png"].allSatisfy { manager.fileExists(atPath: folder.appendingPathComponent($0).path) })
+    check("agents: agent.json holds id, name, avatar and created", json(lore)["id"] as? String == lore.id.uuidString
+          && json(lore)["name"] as? String == "Lorekeeper" && json(lore)["avatar"] as? String == "avatar.png" && json(lore)["created"] is String)
+    check("agents: the starter MEMORY.md explains it's the index",
+          (try? String(contentsOf: lore.memoryIndexURL, encoding: .utf8))?.hasPrefix("# Memory index") == true)
+    let avatarRep = NSBitmapImageRep(data: (try? Data(contentsOf: folder.appendingPathComponent("avatar.png"))) ?? Data())
+    check("agents: the avatar is a square PNG of at most 512 pixels", avatarRep?.pixelsWide == 512 && avatarRep?.pixelsHigh == 512)
+    check("agents: a missing tagline is the instructions' first sentence", lore.tagline == "Keeps the story bible for this novel.")
+    check("agents: tagline fallback skips headings and caps length",
+          AgentRoster.firstSentence(of: "# Role\n\n" + String(repeating: "word ", count: 60)).count <= 141
+          && AgentRoster.firstSentence(of: "# Role\n\nDoes **things**! More.") == "Does things!")
+    check("agents: a fresh roster loads what create wrote", AgentRoster(workspace: workspace).agents == roster.agents)
+
+    // Uniqueness.
+    check("agents: a duplicate name is refused, ignoring case",
+          (try? roster.create(name: "lorekeeper", instructions: "", avatar: nil)) == nil && roster.nameProblem("LOREKEEPER") != nil)
+    check("agents: an empty name is refused", roster.nameProblem("  ") != nil && (try? roster.create(name: ":/", instructions: "", avatar: nil)) == nil)
+    check("agents: a new name is fine", roster.nameProblem("Scout") == nil)
+    guard let scout = try? roster.create(name: "Scout", instructions: "Finds sources on the web.", avatar: nil) else {
+        check("agents: second create", false); return
+    }
+    check("agents: agents sort by name", roster.agents.map(\.name) == ["Lorekeeper", "Scout"])
+
+    // Update.
+    try? roster.update(lore.id, instructions: "Guards continuity. Cites chapters.", tagline: "Archivist", avatar: nil)
+    let updated = roster.agent(id: lore.id)
+    check("agents: update writes instructions and tagline", updated?.instructions == "Guards continuity. Cites chapters.\n"
+          && updated?.tagline == "Archivist" && json(lore)["tagline"] as? String == "Archivist" && json(lore)["id"] as? String == lore.id.uuidString)
+    try? roster.update(lore.id, instructions: nil, tagline: "", avatar: nil)
+    check("agents: clearing the tagline falls back to the instructions", roster.agent(id: lore.id)?.tagline == "Guards continuity."
+          && json(lore)["tagline"] == nil)
+    try? roster.update(scout.id, instructions: nil, tagline: nil, avatar: image(width: 100, height: 140))
+    check("agents: update sets an avatar", roster.agent(id: scout.id)?.avatarURL?.lastPathComponent == "avatar.png")
+
+    // Lookup.
+    check("agents: lookup by name ignores case and @", roster.agent(named: "LOREKEEPER")?.id == lore.id && roster.agent(named: "@scout")?.id == scout.id)
+    check("agents: unknown names find nothing", roster.agent(named: "Nobody") == nil)
+
+    // Malformed folders.
+    let memories = workspace.appendingPathComponent("agent-memories")
+    try? manager.createDirectory(at: memories.appendingPathComponent("Broken"), withIntermediateDirectories: true)
+    try? "{not json".write(to: memories.appendingPathComponent("Broken/agent.json"), atomically: true, encoding: .utf8)
+    try? manager.createDirectory(at: memories.appendingPathComponent("No Profile"), withIntermediateDirectories: true)
+    try? "Just notes.".write(to: memories.appendingPathComponent("No Profile/instructions.md"), atomically: true, encoding: .utf8)
+    try? "[1, 2]".write(to: memories.appendingPathComponent("Array.json"), atomically: true, encoding: .utf8)
+    try? manager.createDirectory(at: memories.appendingPathComponent("Handmade"), withIntermediateDirectories: true)
+    try? #"{"name": "Handmade", "avatar": 42}"#.write(to: memories.appendingPathComponent("Handmade/agent.json"), atomically: true, encoding: .utf8)
+    roster.reload()
+    check("agents: malformed folders are skipped", roster.agents.map(\.name) == ["Handmade", "Lorekeeper", "Scout"])
+    let handmadeID = roster.agent(named: "Handmade")?.id
+    roster.reload()
+    check("agents: a folder without an id keeps a stable one", handmadeID != nil && roster.agent(named: "Handmade")?.id == handmadeID
+          && roster.agent(named: "Handmade")?.tagline == "")
+
+    // Memories.
+    let now = Date()
+    for (name, age) in [("old-fact.md", 300.0), ("new-fact.md", 10.0), ("topics/middle-fact.md", 100.0)] {
+        let url = folder.appendingPathComponent(name)
+        try? manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? "A fact.".write(to: url, atomically: true, encoding: .utf8)
+        try? manager.setAttributes([.modificationDate: now.addingTimeInterval(-age)], ofItemAtPath: url.path)
+    }
+    try? "not markdown".write(to: folder.appendingPathComponent("notes.txt"), atomically: true, encoding: .utf8)
+    check("agents: memories list MEMORY.md first, then newest, without instructions.md",
+          roster.memories(of: lore.id).map(\.lastPathComponent) == ["MEMORY.md", "new-fact.md", "middle-fact.md", "old-fact.md"])
+
+    // The watcher.
+    try? "Keeps a timeline of events. Nothing else.".write(to: folder.appendingPathComponent("instructions.md"), atomically: true, encoding: .utf8)
+    check("agents: an outside edit to instructions.md is picked up",
+          wait { roster.agent(id: lore.id)?.instructions.hasPrefix("Keeps a timeline") == true && roster.agent(id: lore.id)?.tagline == "Keeps a timeline of events." })
+    var edited = json(lore)
+    edited["tagline"] = "Timeline keeper"
+    try? AgentRoster.writeJSON(edited, to: folder)
+    check("agents: an outside edit to agent.json is picked up", wait { roster.agent(id: lore.id)?.tagline == "Timeline keeper" })
+    try? manager.createDirectory(at: memories.appendingPathComponent("Outsider"), withIntermediateDirectories: true)
+    try? #"{"id": "\#(UUID().uuidString)", "name": "Outsider"}"#.write(to: memories.appendingPathComponent("Outsider/agent.json"), atomically: false, encoding: .utf8)
+    check("agents: a folder added from outside appears", wait { roster.agent(named: "Outsider") != nil })
+
+    // Avatar import from outside the folder.
+    let outside = fixture.appendingPathComponent("portrait.jpg")
+    let jpeg = NSBitmapImageRep(data: image(width: 40, height: 40).tiffRepresentation!)!.representation(using: .jpeg, properties: [:])!
+    try? jpeg.write(to: outside)
+    let oldAvatar = try? Data(contentsOf: folder.appendingPathComponent("avatar.png"))
+    var pointed = json(lore)
+    pointed["avatar"] = outside.path
+    try? AgentRoster.writeJSON(pointed, to: folder)
+    check("agents: an avatar outside the folder is copied in", wait {
+        json(lore)["avatar"] as? String == "avatar.jpg" && roster.agent(id: lore.id)?.avatarURL?.lastPathComponent == "avatar.jpg"
+    } && manager.fileExists(atPath: outside.path) && !manager.fileExists(atPath: folder.appendingPathComponent("avatar.png").path))
+    check("agents: the reference keeps other fields", json(lore)["tagline"] as? String == "Timeline keeper" && json(lore)["id"] as? String == lore.id.uuidString)
+    let notImage = fixture.appendingPathComponent("fake.png")
+    try? "not an image".write(to: notImage, atomically: true, encoding: .utf8)
+    pointed = json(lore)
+    pointed["avatar"] = notImage.path
+    try? AgentRoster.writeJSON(pointed, to: folder)
+    _ = wait(1) { false }
+    check("agents: a failed import keeps the old avatar", json(lore)["avatar"] as? String == notImage.path
+          && roster.agent(id: lore.id)?.avatarURL?.lastPathComponent == "avatar.jpg")
+    _ = oldAvatar
+    check("agents: workspace-relative avatar paths resolve",
+          AgentRoster.avatarReference("agent-memories/Lorekeeper/avatar.jpg", directory: folder, workspace: workspace) == .local(folder.appendingPathComponent("avatar.jpg").standardizedFileURL))
+    check("agents: https avatars are imported, other schemes ignored",
+          AgentRoster.avatarReference("https://example.com/a.png", directory: folder, workspace: workspace) != nil
+          && AgentRoster.avatarReference("ftp://example.com/a.png", directory: folder, workspace: workspace) == nil)
+
+    // The prompt.
+    let current = roster.agents
+    let me = roster.agent(id: lore.id)!, other = roster.agent(id: scout.id)!
+    let prompt = AgentPrompt.system(for: me, participants: [me, other], roster: current, workspace: workspace)
+    check("prompt: names the agent and its instructions", prompt.contains("You are Lorekeeper") && prompt.contains("Keeps a timeline of events. Nothing else."))
+    check("prompt: memory paths are workspace-relative", prompt.contains("`agent-memories/Lorekeeper/MEMORY.md`")
+          && prompt.contains("agent-memories/Lorekeeper/instructions.md") && prompt.contains("agent-memories/Lorekeeper/agent.json")
+          && !prompt.contains(workspace.path))
+    check("prompt: lists the other agents with taglines", prompt.contains("- Scout: Finds sources on the web. (in this chat)")
+          && prompt.contains("- Handmade: (no description)"))
+    check("prompt: leaves the agent out of its own roster", !prompt.contains("- Lorekeeper:"))
+    check("prompt: has the pass rule and mention syntax", prompt.contains("reply with exactly [[pass]] and nothing else") && prompt.contains("@Scout"))
+    let order = ["# Your memory", "# Your profile", "# Other agents", "# Chat etiquette", AgentCLIPrompt.instructions].map { prompt.range(of: $0)?.lowerBound }
+    check("prompt: sections come in order, ending with Catalog's instructions",
+          order.allSatisfy { $0 != nil } && zip(order, order.dropFirst()).allSatisfy { $0! < $1! } && prompt.hasSuffix(AgentCLIPrompt.instructions))
+
+    // Delete.
+    let trashed = try? roster.delete(scout.id)
+    check("agents: delete moves the folder to the Trash", trashed != nil && !manager.fileExists(atPath: scout.directory.path)
+          && roster.agent(id: scout.id) == nil)
+    if let trashed = trashed ?? nil { try? manager.removeItem(at: trashed) }
+}
+
 print(failures == 0 ? "ALL WORKSPACE TESTS PASS" : "\(failures) FAILURES")
 exit(failures == 0 ? 0 : 1)
