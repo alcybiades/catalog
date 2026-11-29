@@ -6,10 +6,10 @@ import CryptoKit
 /// started with) and the model picker, shared by every window so a message
 /// sent in one appears, streaming, in all of them. Each window attaches an
 /// `AgentSession` for what stays its own: the open tab, the draft, and
-/// where tools act.
+/// where tools act. Chats are saved to `archive` and come back at launch.
 @MainActor @Observable
 final class AgentStore {
-    static let shared = AgentStore()
+    static let shared = AgentStore(archive: .standard)
 
     private(set) var conversations: [AgentConversation] = []
     private(set) var current: AgentConversation
@@ -19,15 +19,30 @@ final class AgentStore {
     /// The window last made key: where tools act once the sending window
     /// has closed.
     @ObservationIgnored weak var frontmost: AgentSession?
+    @ObservationIgnored let archive: ChatArchive?
+    /// Whether the user can see the app; output arriving otherwise is unread.
+    @ObservationIgnored var isAppActive: () -> Bool = { NSApp?.isActive ?? true }
+    @ObservationIgnored private var pendingSaves: Set<UUID> = []
+    @ObservationIgnored private var saveWork: DispatchWorkItem?
+    /// How long changes settle before a chat is written.
+    static let saveDelay: TimeInterval = 1
 
     private struct WeakSession { weak var session: AgentSession? }
 
-    init() {
+    init(archive: ChatArchive? = nil) {
+        self.archive = archive
         let backend = AgentBackend.preferred
         self.backend = backend
-        current = AgentConversation(backend: backend)
-        conversations = [current]
-        current.store = self
+        let saved = (archive?.loadAll() ?? []).compactMap(AgentConversation.init(record:))
+        if let latest = saved.first {
+            conversations = saved
+            current = latest
+            self.backend = latest.backend
+        } else {
+            current = AgentConversation(backend: backend)
+            conversations = [current]
+        }
+        for conversation in conversations { conversation.store = self }
         // Until the user picks a model, follow what's available once the
         // CLIs have been checked (that finishes after launch).
         NotificationCenter.default.addObserver(forName: AgentAccounts.didChange, object: nil, queue: .main) { [weak self] _ in
@@ -39,9 +54,22 @@ final class AgentStore {
                 for conversation in self.conversations where conversation.items.isEmpty { conversation.backend = best }
             }
         }
+        // Coming back to the app shows the open chat's new replies.
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.current.isUnread, self.attached.contains(where: { $0.activeStyle != nil }) else { return }
+                self.current.isUnread = false
+                self.scheduleSave(self.current)
+            }
+        }
     }
 
     var attached: [AgentSession] { sessions.compactMap(\.session) }
+
+    /// The chat list's order: most recently active first.
+    var recent: [AgentConversation] {
+        conversations.sorted { $0.lastActivity > $1.lastActivity }
+    }
 
     func attach(_ session: AgentSession) {
         sessions.removeAll { $0.session == nil || $0.session === session }
@@ -76,18 +104,24 @@ final class AgentStore {
         if current.items.isEmpty && current.backend == backend { return }
         if let empty = conversations.first(where: { $0.items.isEmpty }) {
             empty.backend = backend
+            empty.lastActivity = Date()
             current = empty
         } else {
             let conversation = AgentConversation(backend: backend)
             conversation.store = self
             conversations.insert(conversation, at: 0)
             current = conversation
+            trim()
         }
     }
 
     func select(_ conversation: AgentConversation) {
         current = conversation
         backend = conversation.backend
+        if conversation.isUnread {
+            conversation.isUnread = false
+            scheduleSave(conversation)
+        }
     }
 
     /// Picking a model applies to the current conversation while it is
@@ -102,15 +136,115 @@ final class AgentStore {
         }
     }
 
+    /// Stops and forgets the chat, deleting its file.
     func close(_ conversation: AgentConversation) {
         conversation.stop()
         conversations.removeAll { $0 === conversation }
+        pendingSaves.remove(conversation.id)
+        archive?.delete(conversation.id)
         if conversations.isEmpty {
             let fresh = AgentConversation(backend: backend)
             fresh.store = self
             conversations = [fresh]
         }
-        if current === conversation { current = conversations[0] }
+        if current === conversation { select(recent[0]) }
+    }
+
+    // MARK: Unread and saving
+
+    /// Whether output arriving in a chat goes unseen: it isn't the chat
+    /// open in the windows, or the app is in the background.
+    static func isUnseen(isCurrent: Bool, hasWindows: Bool, appActive: Bool) -> Bool {
+        !isCurrent || !hasWindows || !appActive
+    }
+
+    /// The assistant wrote to `conversation` (called as it streams).
+    func conversationReceivedOutput(_ conversation: AgentConversation) {
+        conversation.lastActivity = Date()
+        if !conversation.isUnread,
+           Self.isUnseen(isCurrent: conversation === current, hasWindows: !attached.isEmpty, appActive: isAppActive()) {
+            conversation.isUnread = true
+        }
+        scheduleSave(conversation)
+    }
+
+    /// Writes `conversation` once changes have settled for `saveDelay`.
+    func scheduleSave(_ conversation: AgentConversation) {
+        guard archive != nil else { return }
+        pendingSaves.insert(conversation.id)
+        saveWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.flush() } }
+        saveWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.saveDelay, execute: work)
+    }
+
+    /// Writes `conversation` now (its reply finished).
+    func save(_ conversation: AgentConversation) {
+        pendingSaves.remove(conversation.id)
+        write(conversation)
+    }
+
+    /// Writes every chat with unsaved changes.
+    func flush() {
+        saveWork?.cancel()
+        saveWork = nil
+        let ids = pendingSaves
+        pendingSaves.removeAll()
+        for conversation in conversations where ids.contains(conversation.id) { write(conversation) }
+    }
+
+    /// Empty chats aren't kept on disk.
+    private func write(_ conversation: AgentConversation) {
+        guard let archive, conversations.contains(where: { $0 === conversation }) else { return }
+        if conversation.items.isEmpty {
+            archive.delete(conversation.id)
+        } else {
+            archive.save(conversation.record)
+        }
+    }
+
+    /// Keeps at most `ChatArchive.maxChats` chats, dropping the least
+    /// recently active idle ones.
+    private func trim() {
+        guard conversations.count > ChatArchive.maxChats else { return }
+        for conversation in recent.reversed() where conversations.count > ChatArchive.maxChats {
+            guard conversation !== current, !conversation.isResponding else { continue }
+            conversations.removeAll { $0 === conversation }
+            pendingSaves.remove(conversation.id)
+            archive?.delete(conversation.id)
+        }
+    }
+
+    /// Scripting (test mode only): one chat per transcript file (a folder
+    /// gives each `.json` file in it, by name). The first is the current
+    /// and most recent chat.
+    func loadTranscripts(_ urls: [URL]) {
+        guard AppState.isTesting else { return }
+        var files: [URL] = []
+        for url in urls {
+            var isFolder: ObjCBool = false
+            if FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder), isFolder.boolValue {
+                let contents = (try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)) ?? []
+                files += contents.filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+            } else {
+                files.append(url)
+            }
+        }
+        let now = Date()
+        for (offset, file) in files.enumerated() {
+            let conversation: AgentConversation
+            if offset == 0, current.items.isEmpty {
+                conversation = current
+            } else {
+                conversation = AgentConversation(backend: backend)
+                conversation.store = self
+                conversations.append(conversation)
+            }
+            conversation.lastActivity = now.addingTimeInterval(-Double(offset) * 60)
+            conversation.loadTranscript(file)
+            if offset == 0 { select(conversation) }
+            scheduleSave(conversation)
+        }
     }
 }
 
@@ -124,12 +258,16 @@ final class AgentSession {
     var contextLabel = ""
     var contextKind: AgentContext.Kind = .home
     var workingDirectory: URL = AgentSession.defaultDirectory
+    /// The folder open in the window, if any: agents live there.
+    var workspaceRoot: URL?
     /// The unsent message, shared by the floating and docked panels.
     var draft = ""
     /// The panel on screen, which alone takes focus requests.
     @ObservationIgnored var activeStyle: AgentPanel.Style?
     /// Bumped to focus the input field.
     private(set) var focusRequest = 0
+    /// Bumped to open the chat list (scripting).
+    private(set) var chatListRequest = 0
 
     @ObservationIgnored var contextProvider: (() -> AgentContext)?
     /// Saves unsaved notes so the assistant reads what the user sees.
@@ -154,6 +292,7 @@ final class AgentSession {
     var isResponding: Bool { current.isResponding }
 
     func requestFocus() { focusRequest += 1 }
+    func requestChatList() { chatListRequest += 1 }
 
     func send(_ question: String) { store.send(question, from: self) }
     func stop() { store.stop() }
@@ -168,9 +307,9 @@ final class AgentSession {
 @MainActor @Observable
 final class AgentConversation: Identifiable {
     struct Item: Identifiable, Equatable {
-        enum Kind: Equatable { case user, assistant, tool, error }
-        enum Status: Equatable { case running, done, failed }
-        let id = UUID()
+        enum Kind: String, Equatable { case user, assistant, tool, error }
+        enum Status: String, Equatable { case running, done, failed }
+        var id = UUID()
         var kind: Kind
         var text: String
         /// User messages: what was open. Tools: the outcome.
@@ -182,27 +321,49 @@ final class AgentConversation: Identifiable {
         var media: [AgentMedia] = []
     }
 
-    let id = UUID()
+    /// Stable across launches: the chat's file name.
+    let id: UUID
     /// Fixed once the conversation has messages.
     var backend: AgentBackend
-    private(set) var items: [Item] = []
+    private(set) var items: [Item] = [] {
+        didSet { itemsChanged() }
+    }
     private(set) var isResponding = false
+    /// When a message was last sent or received: the chat list's order.
+    var lastActivity: Date
+    /// Replies arrived while the chat wasn't on screen.
+    var isUnread = false
     @ObservationIgnored weak var store: AgentStore?
     /// The window the latest message came from: its tab is the one the
     /// context described, and its tools open files there.
     @ObservationIgnored weak var origin: AgentSession?
 
-    init(backend: AgentBackend) {
+    init(backend: AgentBackend, id: UUID = UUID(), lastActivity: Date = Date()) {
         self.backend = backend
+        self.id = id
+        self.lastActivity = lastActivity
+    }
+
+    private func itemsChanged() {
+        guard let store else { return }
+        if isResponding {
+            store.conversationReceivedOutput(self)
+        } else {
+            store.scheduleSave(self)
+        }
     }
 
     /// Scripting (test mode only): shows a canned exchange, as JSON
     /// `[{"role": "user"|"assistant"|"tool", "text", "detail"?, "url"?, "media"?: [path or URL]}]`
     /// (paths are relative to the JSON file; replies' own media references
-    /// show too), without calling a model.
+    /// show too), without calling a model. The list may instead be the
+    /// `"items"` of `{"minutesAgo"?: N, "unread"?: Bool, "responding"?: Bool}`
+    /// to stage the chat list.
     func loadTranscript(_ url: URL) {
         guard AppState.isTesting, let data = try? Data(contentsOf: url),
-              let entries = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return }
+              let json = try? JSONSerialization.jsonObject(with: data) else { return }
+        let options = json as? [String: Any] ?? [:]
+        guard let entries = json as? [[String: Any]] ?? options["items"] as? [[String: Any]] else { return }
         let kinds: [String: Item.Kind] = ["user": .user, "assistant": .assistant, "tool": .tool, "error": .error]
         let folder = url.deletingLastPathComponent()
         func resolve(_ path: String) -> URL {
@@ -221,10 +382,13 @@ final class AgentConversation: Identifiable {
             }
             return item
         }
+        if let minutes = options["minutesAgo"] as? Double { lastActivity = Date().addingTimeInterval(-minutes * 60) }
+        if let unread = options["unread"] as? Bool { isUnread = unread }
+        if options["responding"] as? Bool == true { isResponding = true }
     }
 
     var title: String {
-        guard let first = items.first(where: { $0.kind == .user })?.text else { return "New conversation" }
+        guard let first = items.first(where: { $0.kind == .user })?.text else { return "New Session" }
         let line = first.split(separator: "\n").first.map(String.init) ?? first
         return line.count > 48 ? String(line.prefix(48)) + "…" : line
     }
@@ -247,6 +411,8 @@ final class AgentConversation: Identifiable {
         let question = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty, !isResponding else { return }
         let key = Self.key(for: context)
+        lastActivity = Date()
+        isUnread = false
         items.append(Item(kind: .user, text: question, detail: key == lastContextKey ? nil : context.label))
         lastContextKey = key
         isResponding = true
@@ -290,6 +456,8 @@ final class AgentConversation: Identifiable {
     }
 
     func stop() {
+        // A staged transcript (scripting) responds without a task.
+        if task == nil, isResponding { isResponding = false }
         task?.cancel()
         task = nil
     }
@@ -328,6 +496,46 @@ final class AgentConversation: Identifiable {
         }
         isResponding = false
         task = nil
+        store?.save(self)
+    }
+
+    // MARK: Saving
+
+    /// The chat as saved: a running step (cut off by quitting) reads as stopped.
+    var record: ChatRecord {
+        ChatRecord(id: id, backend: backend.storageValue, lastActivity: lastActivity, isUnread: isUnread,
+                   items: items.map { item in
+                       var status = item.status, detail = item.detail
+                       if status == .running { status = .failed; detail = "Stopped" }
+                       return ChatRecord.Item(id: item.id, kind: item.kind.rawValue, text: item.text, detail: detail,
+                                              status: status.rawValue, url: item.url,
+                                              media: item.media.isEmpty ? nil : item.media.map { ChatRecord.Media(url: $0.url, kind: $0.kind.rawValue) })
+                   },
+                   threads: [ChatRecord.genericThread: ChatRecord.Thread(cliSessionID: cliSessionID,
+                                                                         history: history.isEmpty ? nil : history.map(JSONValue.init))])
+    }
+
+    /// A saved chat; nil when its model is unknown.
+    convenience init?(record: ChatRecord) {
+        guard let backend = AgentBackend(storageValue: record.backend) else { return nil }
+        self.init(backend: backend, id: record.id, lastActivity: record.lastActivity)
+        isUnread = record.isUnread
+        items = record.items.compactMap { saved in
+            guard let kind = Item.Kind(rawValue: saved.kind) else { return nil }
+            var item = Item(id: saved.id, kind: kind, text: saved.text, detail: saved.detail,
+                            status: Item.Status(rawValue: saved.status) ?? .done, url: saved.url,
+                            media: (saved.media ?? []).compactMap { media in
+                                AgentMedia.Kind(rawValue: media.kind).map { AgentMedia(url: media.url, kind: $0) }
+                            })
+            if item.status == .running {
+                item.status = .failed
+                item.detail = "Stopped"
+            }
+            return item
+        }
+        let thread = record.threads[ChatRecord.genericThread]
+        cliSessionID = thread?.cliSessionID
+        history = (thread?.history ?? []).compactMap { $0.any as? [String: Any] }
     }
 
     // MARK: Claude
@@ -499,9 +707,24 @@ final class AgentConversation: Identifiable {
         return folder.path.hasPrefix(context.workingDirectory.standardizedFileURL.path) ? nil : folder
     }
 
+    /// Resumes the CLI's session; when the CLI no longer has it (a chat
+    /// from an earlier launch, or another folder), starts a fresh one.
     private func runCLI(question: String, context: AgentContext,
                         run: (String, String?, @MainActor (AgentStreamEvent) -> Void) async throws -> Void) async throws {
         try FileManager.default.createDirectory(at: context.workingDirectory, withIntermediateDirectories: true)
+        let resuming = cliSessionID != nil
+        let count = items.count
+        do {
+            try await runCLITurn(question: question, context: context, run: run)
+        } catch AssistantError.api(let message) where resuming && AgentCLISession.isMissing(message) && items.count == count {
+            cliSessionID = nil
+            sentDigests.removeAll()
+            try await runCLITurn(question: question, context: context, run: run)
+        }
+    }
+
+    private func runCLITurn(question: String, context: AgentContext,
+                            run: (String, String?, @MainActor (AgentStreamEvent) -> Void) async throws -> Void) async throws {
         let prompt = cliContextText(context) + "\n\n" + question
         var textItems: [String: UUID] = [:]
         var toolItems: [String: UUID] = [:]
