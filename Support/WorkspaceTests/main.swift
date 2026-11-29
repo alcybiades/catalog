@@ -1542,5 +1542,151 @@ MainActor.assumeIsolated {
     if let trashed = trashed ?? nil { try? manager.removeItem(at: trashed) }
 }
 
+// MARK: - Chats
+
+MainActor.assumeIsolated {
+    check("chats: test runs keep chats in a temporary folder",
+          ChatArchive.standard.directory.path.hasPrefix(FileManager.default.temporaryDirectory.path))
+    let folder = fixture.appendingPathComponent("Chats")
+    let archive = ChatArchive(directory: folder)
+    let history: [[String: Any]] = [
+        ["role": "user", "content": [["type": "text", "text": "Hi"]]],
+        ["role": "assistant", "content": [["type": "tool_use", "id": "t1", "name": "read_file", "input": ["path": "a.md", "limit": 40, "scale": 1.5]]]],
+        ["role": "user", "content": [["type": "tool_result", "tool_use_id": "t1", "content": "Stopped by the user.", "is_error": true]]],
+    ]
+    let historyJSON = history.map(JSONValue.init)
+    check("chats: API history keeps booleans, integers and decimals",
+          historyJSON[2] == .object(["role": .string("user"), "content": .array([.object(["type": .string("tool_result"), "tool_use_id": .string("t1"),
+                                                                                         "content": .string("Stopped by the user."), "is_error": .bool(true)])])])
+          && historyJSON.map { JSONValue($0.any) } == historyJSON)
+    let base = Date(timeIntervalSince1970: 1_790_000_000)
+    let chatID = UUID(), itemIDs = [UUID(), UUID(), UUID()]
+    let saved = ChatRecord(id: chatID, backend: "claude-code:opus", lastActivity: base, isUnread: true, items: [
+        ChatRecord.Item(id: itemIDs[0], kind: "user", text: "Summarize **Kyoto**", detail: "Kyoto.md", status: "done", url: nil, media: nil),
+        ChatRecord.Item(id: itemIDs[1], kind: "tool", text: "Reading Kyoto.md", detail: nil, status: "running", url: root.appendingPathComponent("Notes/Start.md"),
+                        media: [ChatRecord.Media(url: imageURL, kind: "image")]),
+        ChatRecord.Item(id: itemIDs[2], kind: "assistant", text: "It's a city.", detail: nil, status: "done", url: nil, media: nil),
+    ], threads: [ChatRecord.genericThread: ChatRecord.Thread(cliSessionID: "session-123", history: historyJSON)])
+    archive.save(saved)
+    let older = ChatRecord(id: UUID(), backend: "codex:gpt-5", lastActivity: base.addingTimeInterval(-600), isUnread: false,
+                           items: [ChatRecord.Item(id: UUID(), kind: "user", text: "Older", detail: nil, status: "done", url: nil, media: nil)], threads: [:])
+    let newest = ChatRecord(id: UUID(), backend: "claude-api", lastActivity: base.addingTimeInterval(600), isUnread: false,
+                            items: [ChatRecord.Item(id: UUID(), kind: "user", text: "Newest", detail: nil, status: "done", url: nil, media: nil)], threads: [:])
+    archive.save(older)
+    archive.save(newest)
+    var future = older
+    future.id = UUID()
+    future.schema = ChatRecord.schemaVersion + 1
+    archive.save(future)
+    archive.waitForWrites()
+
+    let file = archive.url(for: chatID)
+    let json = (try? JSONSerialization.jsonObject(with: Data(contentsOf: file))) as? [String: Any] ?? [:]
+    check("chats: files carry the schema version", json["schema"] as? Int == 1 && ChatRecord.schemaVersion == 1)
+    check("chats: the session lives in the generic thread",
+          ((json["threads"] as? [String: Any])?["generic"] as? [String: Any])?["cliSessionID"] as? String == "session-123")
+
+    let store = AgentStore(archive: archive)
+    store.isAppActive = { true }
+    let window = AgentSession(store: store)
+    check("chats: newer-schema files are skipped", store.conversations.count == 3)
+    check("chats: ordered by last activity", store.recent.map(\.id) == [newest.id, chatID, older.id])
+    check("chats: launch opens the most recent", store.current.id == newest.id && store.backend == .claudeAPI)
+    let restored = store.conversations.first { $0.id == chatID }!
+    check("chats: items and ids round-trip", restored.items.map(\.id) == itemIDs && restored.items.map(\.text) == saved.items.map(\.text)
+          && restored.items[1].url == saved.items[1].url && restored.items[1].media == [AgentMedia(url: imageURL, kind: .image)]
+          && restored.items[0].detail == "Kyoto.md" && restored.backend == .claudeCode(model: "opus"))
+    check("chats: a running step loads as stopped", restored.items[1].status == .failed && restored.items[1].detail == "Stopped")
+    let again = restored.record
+    check("chats: session id and history round-trip",
+          again.threads["generic"]?.cliSessionID == "session-123" && again.threads["generic"]?.history == historyJSON)
+    check("chats: unread and last activity round-trip", restored.isUnread && abs(restored.lastActivity.timeIntervalSince(base)) < 0.01)
+    check("chats: encoding is stable", (try? ChatArchive.decode(ChatArchive.encode(again))) == again)
+
+    // Unread.
+    check("unread: rules", !AgentStore.isUnseen(isCurrent: true, hasWindows: true, appActive: true)
+          && AgentStore.isUnseen(isCurrent: false, hasWindows: true, appActive: true)
+          && AgentStore.isUnseen(isCurrent: true, hasWindows: false, appActive: true)
+          && AgentStore.isUnseen(isCurrent: true, hasWindows: true, appActive: false))
+    window.select(restored)
+    check("unread: selecting clears it", !restored.isUnread)
+    store.conversationReceivedOutput(restored)
+    check("unread: output in the open chat is read", !restored.isUnread)
+    store.isAppActive = { false }
+    store.conversationReceivedOutput(restored)
+    check("unread: output while the app is in the background", restored.isUnread)
+    store.isAppActive = { true }
+    window.select(restored)
+    let background = store.conversations.first { $0.id == older.id }!
+    let before = background.lastActivity
+    store.conversationReceivedOutput(background)
+    check("unread: output in another chat", background.isUnread && !restored.isUnread)
+    check("chats: output moves a chat to the top", background.lastActivity > before && store.recent.first === background)
+
+    // Saving and closing.
+    store.flush()
+    archive.waitForWrites()
+    let backgroundSaved = (try? ChatArchive.decode(Data(contentsOf: archive.url(for: older.id))))
+    check("chats: pending changes are written", backgroundSaved?.isUnread == true)
+    window.newConversation()
+    let fresh = store.current
+    check("chats: a new session is first in the list", store.recent.first === fresh && fresh.items.isEmpty)
+    store.scheduleSave(fresh)
+    store.flush()
+    archive.waitForWrites()
+    check("chats: empty chats aren't saved", !FileManager.default.fileExists(atPath: archive.url(for: fresh.id).path))
+    store.close(restored)
+    archive.waitForWrites()
+    check("chats: closing deletes the file", !FileManager.default.fileExists(atPath: file.path) && !store.conversations.contains { $0 === restored })
+    store.close(fresh)
+    check("chats: closing the open chat opens the next most recent", store.current === store.recent.first && store.current !== fresh)
+
+    // The cap.
+    let capped = ChatArchive(directory: fixture.appendingPathComponent("ManyChats"))
+    for offset in 0..<(ChatArchive.maxChats + 3) {
+        capped.save(ChatRecord(id: UUID(), backend: "apple", lastActivity: base.addingTimeInterval(Double(offset)), isUnread: false,
+                               items: [ChatRecord.Item(id: UUID(), kind: "user", text: "\(offset)", detail: nil, status: "done", url: nil, media: nil)],
+                               threads: [:]))
+    }
+    let kept = capped.loadAll()
+    capped.waitForWrites()
+    let remaining = (try? FileManager.default.contentsOfDirectory(atPath: capped.directory.path))?.count ?? 0
+    check("chats: only the newest are kept", kept.count == ChatArchive.maxChats && kept.last?.items.first?.text == "3" && remaining == ChatArchive.maxChats)
+
+    // The list's preview and time.
+    typealias Item = AgentConversation.Item
+    check("preview: the user's own message", ChatSummary.preview(of: [Item(kind: .user, text: "Compare **Kyoto** and [Nara](encyclopedia://wiki/Nara)")])
+          == "You: Compare Kyoto and Nara")
+    check("preview: Markdown is stripped", ChatSummary.preview(of: [
+        Item(kind: .user, text: "Hi"),
+        Item(kind: .assistant, text: "## Plan\n- *First*, read `notes.md`\n- Then ![map](map.png) the ~~old~~ route\n> quoted\n```swift\nlet x = 1\n```"),
+        Item(kind: .tool, text: "Read notes.md"),
+    ]) == "Plan First, read notes.md Then map the old route quoted let x = 1")
+    check("preview: snake_case survives", ChatSummary.plainText("use file_name_here and 2*3*4") == "use file_name_here and 2*3*4")
+    check("preview: no messages", ChatSummary.preview(of: [Item(kind: .tool, text: "Read a.md")]).isEmpty)
+    let long = ChatSummary.preview(of: [Item(kind: .assistant, text: String(repeating: "word ", count: 80))], limit: 40)
+    check("preview: long messages are cut at a word", long.hasSuffix("…") && long.count <= 41 && !long.contains("  ") && long.dropLast().hasSuffix("word"))
+
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(identifier: "UTC")!
+    let english = Locale(identifier: "en_US")
+    let now = calendar.date(from: DateComponents(year: 2026, month: 11, day: 29, hour: 15))!
+    func time(_ seconds: TimeInterval) -> String {
+        ChatSummary.relativeTime(now.addingTimeInterval(-seconds), now: now, calendar: calendar, locale: english)
+    }
+    check("time: now", time(20) == "now")
+    check("time: minutes", time(120) == "2m" && time(59 * 60) == "59m")
+    check("time: hours today", time(3 * 3600) == "3h")
+    check("time: yesterday", time(16 * 3600) == "Yesterday" && time(38 * 3600) == "Yesterday")
+    check("time: this week", time(3 * 86400) == "Thu")
+    check("time: this year", time(30 * 86400) == "Oct 30")
+    check("time: earlier years", time(400 * 86400) == "10/25/2025")
+
+    check("resume: a CLI's missing session is recognized",
+          AgentCLISession.isMissing("No conversation found with session ID: 00000000-0000-0000-0000-000000000000")
+          && AgentCLISession.isMissing("Error: thread/resume: thread/resume failed: no rollout found for thread id 0000 (code -32600)")
+          && !AgentCLISession.isMissing("Claude Code isn’t signed in."))
+}
+
 print(failures == 0 ? "ALL WORKSPACE TESTS PASS" : "\(failures) FAILURES")
 exit(failures == 0 ? 0 : 1)

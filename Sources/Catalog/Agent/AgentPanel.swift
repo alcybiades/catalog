@@ -26,6 +26,8 @@ struct AgentPanel: View {
     @State private var scrollPosition = ScrollPosition(edge: .bottom)
     @State private var followsOutput = true
     @State private var userScrolling = false
+    /// Where the chat list hangs.
+    @State private var titleAnchor = ViewAnchor.Reference()
 
     private var font: ReaderFont { ReaderFont(family: bodyFamily, size: 17) }
 
@@ -69,19 +71,22 @@ struct AgentPanel: View {
     // MARK: Header
 
     /// Dragging anywhere on the header (the title included) moves the
-    /// panel between floating and docked.
+    /// panel between floating and docked. Left: the chat's title; center:
+    /// its agents; right: the buttons.
     private var header: some View {
-        HStack(spacing: 8) {
+        HeaderLayout(centered: session.workspaceRoot != nil) {
             conversationTitle
-            Spacer(minLength: 0)
-            iconButton("square.and.pencil", help: "New conversation") {
-                withAnimation(.snappy) { session.newConversation() }
-            }
-            if style == .floating {
-                iconButton("sidebar.right", help: "Dock to the Side", action: actions.toggleDocked)
-            } else {
-                iconButton("rectangle.inset.bottomright.filled", help: "Float", action: actions.toggleDocked)
-                iconButton("sidebar.right", help: "Hide Assistant (⌘J)", action: actions.close)
+            AgentAvatarSlot(session: session, onTap: onAvatarTap)
+            HStack(spacing: 8) {
+                iconButton("square.and.pencil", help: "New Session") {
+                    withAnimation(.snappy) { session.newConversation() }
+                }
+                if style == .floating {
+                    iconButton("sidebar.right", help: "Dock to the Side", action: actions.toggleDocked)
+                } else {
+                    iconButton("rectangle.inset.bottomright.filled", help: "Float", action: actions.toggleDocked)
+                    iconButton("sidebar.right", help: "Hide Assistant (⌘J)", action: actions.close)
+                }
             }
         }
         .padding(.leading, 16)
@@ -91,35 +96,32 @@ struct AgentPanel: View {
         .padding(.bottom, 8)
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 4, coordinateSpace: .global)
-            .onChanged { _ in actions.dragChanged() }
+            .onChanged { _ in
+                ChatListPopover.dismiss()
+                actions.dragChanged()
+            }
             .onEnded { _ in actions.dragEnded() })
+        .onChange(of: session.chatListRequest) {
+            if session.activeStyle == style { showChatList() }
+        }
     }
 
-    /// The conversation's title; clicking it lists this window's
-    /// conversations. A menu here would swallow the header drag, so the
-    /// list is an AppKit menu popped up on click.
+    /// The avatar button's action; agents arrive in a later change.
+    private func onAvatarTap() {}
+
+    /// The chat's title; clicking it lists the chats. A SwiftUI menu or
+    /// popover here would swallow the header drag, so the list is a child
+    /// window opened on click.
     private var conversationTitle: some View {
         titleLabel
-            .onTapGesture(perform: showConversations)
-            .help("Conversations")
+            .background(ViewAnchor(reference: titleAnchor))
+            .onTapGesture(perform: showChatList)
+            .help("Show Sessions")
     }
 
-    private func showConversations() {
-        let menu = NSMenu()
-        menu.addItem(ActionMenuItem("New Conversation", symbol: "square.and.pencil") { session.newConversation() })
-        menu.addItem(.separator())
-        for conversation in session.conversations {
-            let item = ActionMenuItem(conversation.title + " · " + conversation.backend.label,
-                                      symbol: conversation.backend.symbol) { session.select(conversation) }
-            item.state = conversation === session.current ? .on : .off
-            menu.addItem(item)
-        }
-        if session.conversations.count > 1 {
-            menu.addItem(.separator())
-            menu.addItem(ActionMenuItem("Close Conversation", symbol: "xmark") { session.close(session.current) })
-        }
-        let mouse = NSEvent.mouseLocation
-        menu.popUp(positioning: nil, at: NSPoint(x: mouse.x - 12, y: mouse.y - 14), in: nil)
+    private func showChatList() {
+        guard let anchor = titleAnchor.view else { return }
+        ChatListPopover.toggle(session: session, anchor: anchor)
     }
 
     private var titleLabel: some View {
@@ -615,20 +617,4 @@ private struct NoticeCard: View {
         .background(WikiTheme.wash.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(WikiTheme.hairline, lineWidth: 1))
     }
-}
-
-/// A menu item that runs a closure.
-private final class ActionMenuItem: NSMenuItem {
-    private let perform: () -> Void
-
-    init(_ title: String, symbol: String, perform: @escaping () -> Void) {
-        self.perform = perform
-        super.init(title: title, action: #selector(run), keyEquivalent: "")
-        target = self
-        image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-    }
-
-    required init(coder: NSCoder) { fatalError() }
-
-    @objc private func run() { perform() }
 }
