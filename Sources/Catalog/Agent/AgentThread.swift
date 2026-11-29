@@ -287,6 +287,12 @@ enum AgentMentions {
         return (at..<draft.endIndex, String(query))
     }
 
+    /// `draft` with the "@" being typed completed to `name`, then a space.
+    static func completing(_ draft: String, with name: String) -> String {
+        guard let partial = partial(in: draft) else { return draft }
+        return draft.replacingCharacters(in: partial.range, with: "@" + name + " ")
+    }
+
     /// Names that complete `query`, shortest first.
     static func completions(for query: String, among names: [String]) -> [String] {
         let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive, .anchored]

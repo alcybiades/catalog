@@ -126,11 +126,12 @@ final class AgentStore {
     }
 
     /// Picking a model applies to the current conversation while it is
-    /// empty; otherwise it starts a new one (a CLI session can't switch).
+    /// empty; otherwise it starts a new one (a CLI session can't switch,
+    /// and Apple Intelligence can't run agents).
     func choose(_ backend: AgentBackend) {
         self.backend = backend
         AgentBackend.preferred = backend
-        if current.items.isEmpty {
+        if current.items.isEmpty && (backend != .apple || current.participants.isEmpty) {
             current.backend = backend
         } else if current.backend != backend {
             newConversation()

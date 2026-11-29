@@ -42,47 +42,149 @@ struct HeaderLayout: Layout {
     }
 }
 
-/// The header's center: the chat's agents. For now an empty circle with a
-/// plus, shown only when the window has a folder open (agents live there).
+/// The header's center: the chat's agents, overlapping, or an empty circle
+/// with a plus before it has any. Shown only when the window has a folder
+/// open (agents live there); clicking opens the agent picker.
 struct AgentAvatarSlot: View {
     let session: AgentSession
+    /// Where the picker hangs.
+    let anchor: ViewAnchor.Reference
     var onTap: () -> Void
 
     static let size: CGFloat = 26
 
     var body: some View {
         if session.workspaceRoot != nil {
+            let profiles = session.current.liveParticipants
             Button(action: onTap) {
-                Image(systemName: "plus")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(WikiTheme.secondary)
-                    .frame(width: Self.size, height: Self.size)
-                    .overlay(Circle().strokeBorder(WikiTheme.secondary.opacity(0.6), lineWidth: 1))
-                    .contentShape(Circle())
+                Group {
+                    if profiles.isEmpty {
+                        Image(systemName: "plus")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(WikiTheme.secondary)
+                            .frame(width: Self.size, height: Self.size)
+                            .overlay(Circle().strokeBorder(WikiTheme.secondary.opacity(0.6), lineWidth: 1))
+                    } else {
+                        AgentAvatarStack(profiles: profiles, size: Self.size, ring: WikiTheme.background)
+                    }
+                }
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("Add an Agent")
-            .accessibilityLabel("Add an Agent")
+            .background(ViewAnchor(reference: anchor))
+            .help(profiles.isEmpty ? "Add an Agent" : "Agents in this chat")
+            .accessibilityLabel(profiles.isEmpty ? "Add an Agent" : session.current.participantNames)
         } else {
             Color.clear.frame(width: 0, height: 0)
         }
     }
 }
 
+/// The agent picker over the panel: the chat's workspace's agents to add
+/// or remove, Create New…, and Get Info, each sheet opening on the window.
+@MainActor
+enum AgentPicker {
+    private static weak var popover: NSPopover?
+    /// A click on the button first closes the transient popover; it shouldn't reopen it.
+    private static var closedAt = Date.distantPast
+    private static var closeObserver: NSObjectProtocol?
+
+    static func toggle(session: AgentSession, anchor: NSView) {
+        if let popover, popover.isShown {
+            popover.performClose(nil)
+            return
+        }
+        guard Date().timeIntervalSince(closedAt) > 0.3 else { return }
+        guard let workspace = session.agentWorkspace else { return }
+        let conversation = session.current
+        let roster = AgentRoster.roster(for: workspace)
+        let content = AgentPickerContent(conversation: conversation, roster: roster, workspace: workspace,
+            create: { [weak anchor] in
+                close()
+                guard let window = anchor?.window else { return }
+                AgentSheets.present(on: window) { dismiss in
+                    NewAgentSheet(roster: roster) { profile in
+                        if let profile { conversation.addParticipant(profile.id, workspace: workspace) }
+                        dismiss()
+                    }
+                }
+            },
+            info: { [weak anchor, weak session] profile in
+                close()
+                guard let window = anchor?.window else { return }
+                AgentSheets.present(on: window) { dismiss in
+                    AgentInfoSheet(roster: roster, agentID: profile.id, openFile: { session?.openFile?($0) }, dismiss: dismiss)
+                }
+            })
+        let shown = AgentSheets.popover(content, relativeTo: anchor.bounds, of: anchor, edge: anchor.isFlipped ? .maxY : .minY)
+        popover = shown
+        closeObserver.map(NotificationCenter.default.removeObserver)
+        closeObserver = NotificationCenter.default.addObserver(forName: NSPopover.didCloseNotification, object: shown, queue: .main) { _ in
+            MainActor.assumeIsolated { closedAt = Date() }
+        }
+    }
+
+    static func close() { popover?.performClose(nil) }
+}
+
+/// The picker for one chat, following its participants live. The Apple
+/// model can't run agents, so there it explains instead.
+private struct AgentPickerContent: View {
+    let conversation: AgentConversation
+    let roster: AgentRoster
+    let workspace: URL
+    let create: () -> Void
+    let info: (AgentProfile) -> Void
+
+    var body: some View {
+        if conversation.backend == .apple {
+            Label(AgentBackend.agentsUnsupported, systemImage: "person.2.slash")
+                .font(WikiTheme.interface(size: 12))
+                .foregroundStyle(WikiTheme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(14)
+                .frame(width: 280)
+                .background(WikiTheme.background.ignoresSafeArea())
+        } else {
+            AgentPickerMenu(roster: roster, selected: .constant(Set(conversation.participants)),
+                            onToggle: { conversation.toggleParticipant($0.id, workspace: workspace) },
+                            onCreate: create, onInfo: info)
+        }
+    }
+}
+
 // MARK: - Chat list
 
-/// A chat's picture in the list. For now, its model's symbol.
+/// A chat's picture in the list: its agent, two of a group's agents
+/// overlapping diagonally, or, without agents, its model's symbol.
 struct ChatAvatar: View {
     let conversation: AgentConversation
     var size: CGFloat = 30
 
     var body: some View {
-        Image(systemName: conversation.backend.symbol)
-            .font(.system(size: size * 0.42, weight: .medium))
-            .foregroundStyle(WikiTheme.secondary)
+        let profiles = conversation.liveParticipants
+        if profiles.count == 1 {
+            AgentAvatarView(profile: profiles[0], size: size)
+        } else if profiles.count > 1 {
+            let small = size * 0.72
+            ZStack {
+                AgentAvatarView(profile: profiles[0], size: small)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                AgentAvatarView(profile: profiles[1], size: small)
+                    .padding(1.5)
+                    .background(WikiTheme.background, in: Circle())
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    .offset(x: 1.5, y: 1.5)
+            }
             .frame(width: size, height: size)
-            .background(WikiTheme.wash.opacity(0.09), in: Circle())
-            .overlay(Circle().strokeBorder(WikiTheme.hairline, lineWidth: 1))
+        } else {
+            Image(systemName: conversation.participants.isEmpty ? conversation.backend.symbol : "person.2.slash")
+                .font(.system(size: size * 0.42, weight: .medium))
+                .foregroundStyle(WikiTheme.secondary)
+                .frame(width: size, height: size)
+                .background(WikiTheme.wash.opacity(0.09), in: Circle())
+                .overlay(Circle().strokeBorder(WikiTheme.hairline, lineWidth: 1))
+        }
     }
 }
 
