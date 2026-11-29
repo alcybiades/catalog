@@ -44,7 +44,16 @@
   folder (each `.json` in it, by name) to preload one chat per file, the first
   current; a file may also be `{"items": [entries], "minutesAgo"?: N,
   "unread"?: true, "responding"?: true}` to stage the chat list's times, unread
-  dots and spinners. `--chat-list` (test mode) opens the chat list after
+  dots and spinners; an entry's `"author": "Agent name"` and the file's
+  `"participants": ["Name", …]` stage a chat with workspace agents (names
+  resolve in the `--browse` folder, else the open folder), so a group chat
+  renders without calling a model. `--send "Text"` (test mode, repeatable)
+  sends each message once the chat has gone quiet (no thread working), for
+  real end-to-end runs (pick a cheap model, e.g. `--assistant-model
+  claude-code:haiku`); `--draft "Text"` types into the input (`@C` shows
+  the @ completion); `--agent-picker` opens the avatar button's "Add an
+  agent" popover (snapshots save it as `path-child1.png`). The chat's JSON
+  is in `$TMPDIR/CatalogTests-<run>/Chats/`. `--chat-list` (test mode) opens the chat list after
   launch (snapshots save it as `path-child1.png`). Test-mode chats are saved
   to a per-run temporary folder, never `Application Support/Catalog/Chats`;
   `--lightbox N` opens the

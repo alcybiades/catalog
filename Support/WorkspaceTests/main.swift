@@ -1785,6 +1785,8 @@ MainActor.assumeIsolated {
     check("mentions: possessives and punctuation end a name", AgentMentions.mentioned(in: "@Cartographer's map (@Chronicler)", among: named) == [cartographer.id, chronicler.id])
     check("mentions: the partial being typed", AgentMentions.partial(in: "Hi @Lore K")?.query == "Lore K"
           && AgentMentions.partial(in: "a@b") == nil && AgentMentions.partial(in: "@x\ny") == nil)
+    check("mentions: accepting a completion replaces the partial name", AgentMentions.completing("Ask @lore k", with: "Lore Keeper") == "Ask @Lore Keeper "
+          && AgentMentions.completing("no mention", with: "Lore Keeper") == "no mention")
     check("mentions: completions by prefix, shortest first",
           AgentMentions.completions(for: "c", among: ["Chronicler", "Cartographer", "Lore Keeper"]) == ["Chronicler", "Cartographer"]
           && AgentMentions.completions(for: "", among: ["Chronicler", "Lore Keeper"]).count == 2)
