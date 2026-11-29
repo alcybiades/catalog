@@ -92,6 +92,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let query = value(after: "--wiki-search") { openWikiSearch(query, attempts: 40) }
         // `--browse /folder` opens the icon browser there.
         if let path = value(after: "--browse") { keyController?.browse(URL(fileURLWithPath: path)) }
+        // `--agents-dump path` writes the workspace's agents as JSON once
+        // loaded, and again whenever they change; `--agent-sheet
+        // new|info|picker` (test mode) shows that view for the `--browse` folder.
+        let agentWorkspace = value(after: "--browse").map { URL(fileURLWithPath: $0) } ?? keyController?.workspace?.root
+        if let path = value(after: "--agents-dump"), let agentWorkspace {
+            dumpAgents(AgentRoster.roster(for: agentWorkspace), to: URL(fileURLWithPath: path))
+        }
+        if AppState.isTesting, let kind = value(after: "--agent-sheet"), let agentWorkspace {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [self] in
+                showAgentSheet(kind, roster: AgentRoster.roster(for: agentWorkspace))
+            }
+        }
         // `--move-tab` runs Move Tab to New Window on the current tab.
         if args.contains("--move-tab"), let source = keyController { moveTab(from: source, at: source.current) }
         // `--swipe x,y,dx,dy` (test mode): four seconds in (after `--scroll`), a trackpad
@@ -167,6 +179,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         .write(to: URL(fileURLWithPath: outPath))
                 }
                 keyController?.dumpLineFragments(to: outPath + ".layout.txt")
+                // A sheet on it: path-sheet.png.
+                if let sheet = window.attachedSheet, let image = Self.windowImage(sheet) {
+                    let path = (outPath as NSString).deletingPathExtension + "-sheet.png"
+                    try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?
+                        .write(to: URL(fileURLWithPath: path))
+                }
                 // Windows over it (the assistant's media lightbox): path-child1.png, …
                 for (offset, child) in (window.childWindows ?? []).enumerated() {
                     guard let image = Self.windowImage(child) else { continue }
@@ -196,6 +214,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         .write(to: URL(fileURLWithPath: path))
                 }
             }
+        }
+    }
+
+    /// Scripting: the roster as JSON, rewritten on every change.
+    private func dumpAgents(_ roster: AgentRoster, to url: URL) {
+        let agents = withObservationTracking {
+            roster.agents
+        } onChange: {
+            DispatchQueue.main.async { [weak self] in self?.dumpAgents(roster, to: url) }
+        }
+        let entries: [[String: Any]] = agents.map { agent in
+            ["id": agent.id.uuidString, "name": agent.name, "tagline": agent.tagline, "instructions": agent.instructions,
+             "avatar": agent.avatarURL?.path ?? NSNull(), "directory": agent.directory.path,
+             "memories": roster.memories(of: agent.id).map(\.path)]
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: entries, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    /// Scripting (test mode): one of the agent views over the key window.
+    private func showAgentSheet(_ kind: String, roster: AgentRoster) {
+        guard let window = keyController?.window else { return }
+        switch kind {
+        case "new":
+            AgentSheets.present(on: window) { dismiss in
+                NewAgentSheet(roster: roster) { _ in dismiss() }
+            }
+        case "info":
+            guard let agent = roster.agents.first else { return }
+            AgentSheets.present(on: window) { dismiss in
+                AgentInfoSheet(roster: roster, agentID: agent.id, openFile: { [weak self] in _ = self?.keyController?.open(url: $0) },
+                               dismiss: dismiss)
+            }
+        case "picker":
+            guard let view = window.contentView else { return }
+            let selected = Set(roster.agents.prefix(1).map(\.id))
+            AgentSheets.popover(AgentPickerMenu(roster: roster, selected: .constant(selected), onToggle: { _ in },
+                                                onCreate: {}, onInfo: { _ in }),
+                                relativeTo: NSRect(x: view.bounds.midX - 15, y: view.isFlipped ? 40 : view.bounds.maxY - 70, width: 30, height: 30),
+                                of: view, edge: view.isFlipped ? .maxY : .minY)
+        case "avatars":
+            // The empty "add" circle, then stacks of one agent to all of them.
+            AgentSheets.present(on: window) { _ in AgentAvatarGallery(roster: roster) }
+        default: break
         }
     }
 
@@ -266,7 +329,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     /// Flags whose next argument is a value, not a file to open.
-    static let valueFlags: Set<String> = ["--snapshot", "--snapshot-delay", "--wiki", "--ask", "--scroll", "--caret", "--assistant-model", "--theme", "--browse", "--view-zoom", "--view-caption", "--wiki-search", "--snapshot-frames", "--snapshot-interval", "--frame", "--transcript", "--swipe", "--mcp-servers", "--lightbox"]
+    static let valueFlags: Set<String> = ["--snapshot", "--snapshot-delay", "--wiki", "--ask", "--scroll", "--caret", "--assistant-model", "--theme", "--browse", "--view-zoom", "--view-caption", "--wiki-search", "--snapshot-frames", "--snapshot-interval", "--frame", "--transcript", "--swipe", "--mcp-servers", "--lightbox", "--agent-sheet", "--agents-dump"]
 
     /// AppKit also delivers path-like launch arguments here, including flag
     /// values such as the --snapshot output path (which doesn't exist yet).
