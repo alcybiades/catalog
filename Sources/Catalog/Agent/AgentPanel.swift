@@ -28,6 +28,12 @@ struct AgentPanel: View {
     @State private var userScrolling = false
     /// Where the chat list hangs.
     @State private var titleAnchor = ViewAnchor.Reference()
+    /// Where the agent picker hangs.
+    @State private var avatarAnchor = ViewAnchor.Reference()
+    /// The highlighted @-completion.
+    @State private var completionIndex = 0
+    /// The draft Escape dismissed completions at; they return once it changes.
+    @State private var dismissedCompletion: String?
 
     private var font: ReaderFont { ReaderFont(family: bodyFamily, size: 17) }
 
@@ -76,7 +82,7 @@ struct AgentPanel: View {
     private var header: some View {
         HeaderLayout(centered: session.workspaceRoot != nil) {
             conversationTitle
-            AgentAvatarSlot(session: session, onTap: onAvatarTap)
+            AgentAvatarSlot(session: session, anchor: avatarAnchor, onTap: onAvatarTap)
             HStack(spacing: 8) {
                 iconButton("square.and.pencil", help: "New Session") {
                     withAnimation(.snappy) { session.newConversation() }
@@ -104,10 +110,17 @@ struct AgentPanel: View {
         .onChange(of: session.chatListRequest) {
             if session.activeStyle == style { showChatList() }
         }
+        .onChange(of: session.agentPickerRequest) {
+            if session.activeStyle == style { onAvatarTap() }
+        }
     }
 
-    /// The avatar button's action; agents arrive in a later change.
-    private func onAvatarTap() {}
+    /// Opens the agent picker under the avatars.
+    private func onAvatarTap() {
+        ChatListPopover.dismiss()
+        guard let anchor = avatarAnchor.view else { return }
+        AgentPicker.toggle(session: session, anchor: anchor)
+    }
 
     /// The chat's title; clicking it lists the chats. A SwiftUI menu or
     /// popover here would swallow the header drag, so the list is a child
@@ -124,10 +137,15 @@ struct AgentPanel: View {
         ChatListPopover.toggle(session: session, anchor: anchor)
     }
 
+    /// The chat's title; below it the open tab, or, in a chat with agents,
+    /// their names (unless the title already is them).
     private var titleLabel: some View {
-        VStack(alignment: .leading, spacing: 1) {
+        let chat = session.current
+        let names = chat.participants.isEmpty || chat.title == chat.participantNames ? nil
+            : chat.participants.map(chat.name(of:)).joined(separator: ", ")
+        return VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 4) {
-                Text(session.current.items.isEmpty ? "Assistant" : session.current.title)
+                Text(chat.isBlank ? "Assistant" : chat.title)
                     .font(WikiTheme.interface(size: 13, weight: .semibold))
                     .foregroundStyle(WikiTheme.heading)
                     .lineLimit(1)
@@ -135,12 +153,12 @@ struct AgentPanel: View {
                     .font(.system(size: 9, weight: .bold))
                     .foregroundStyle(WikiTheme.secondary)
             }
-            Text(session.contextLabel.isEmpty ? (session.workingDirectory.path as NSString).abbreviatingWithTildeInPath
-                 : session.contextLabel)
+            Text(names ?? (session.contextLabel.isEmpty ? (session.workingDirectory.path as NSString).abbreviatingWithTildeInPath
+                 : session.contextLabel))
                 .font(WikiTheme.interface(size: 11))
                 .foregroundStyle(WikiTheme.secondary)
                 .lineLimit(1)
-                .truncationMode(.middle)
+                .truncationMode(names == nil ? .middle : .tail)
                 .contentTransition(.opacity)
         }
         .contentShape(Rectangle())
@@ -162,11 +180,16 @@ struct AgentPanel: View {
     // MARK: Empty state
 
     private var emptyState: some View {
-        VStack(spacing: 14) {
+        let agents = session.current.liveParticipants
+        return VStack(spacing: 14) {
             Spacer(minLength: 0)
-            Text("How can I help?")
+            if !agents.isEmpty {
+                AgentAvatarStack(profiles: agents, size: 44)
+            }
+            Text(agents.isEmpty ? "How can I help?" : "Chat with \(AgentConversation.list(agents.map(\.name)))")
                 .font(font.scaled(1.15))
                 .foregroundStyle(WikiTheme.heading)
+                .multilineTextAlignment(.center)
             if let notice = accountNotice { notice }
             Spacer(minLength: 0)
         }
@@ -208,23 +231,51 @@ struct AgentPanel: View {
 
     // MARK: Transcript
 
-    /// Changes whenever the transcript gets taller while the agent works.
+    /// Changes whenever the transcript gets taller while the agents work.
     private var transcriptGrowth: [Int] {
-        let last = session.items.last
-        return [session.items.count, last?.text.count ?? 0, last.map { $0.status == .running ? 1 : 0 } ?? 0,
-                session.isResponding ? 1 : 0]
+        let items = session.items
+        return [items.count, items.reduce(0) { $0 + $1.text.count }, items.filter { $0.status == .running }.count,
+                session.isResponding ? 1 : 0, session.current.runningAgents.count]
+    }
+
+    /// The items to show, each with whether it starts a run by one agent
+    /// (which gets the agent's name above it, like a group chat).
+    private var rows: [(item: AgentConversation.Item, startsGroup: Bool)] {
+        var previous: AgentConversation.Item?
+        return session.items.compactMap { item in
+            guard !item.isPass else { return nil }
+            defer { previous = item }
+            return (item, item.author != nil && (previous?.author != item.author || previous?.kind == .user))
+        }
+    }
+
+    /// Whether a thread's latest step leaves nothing visibly moving, so it shows a typing indicator.
+    private func isWaiting(_ thread: AgentThread) -> Bool {
+        guard thread.isRunning else { return false }
+        guard let id = thread.activeItem, let item = session.items.first(where: { $0.id == id }) else { return true }
+        return item.kind == .assistant ? item.isPass || item.text.isEmpty : item.status != .running
     }
 
     private var transcript: some View {
-        ScrollView {
+        let chat = session.current
+        let mentions = (chat.roster?.agents ?? []).map { ($0.id, $0.name) }
+        return ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
-                ForEach(session.items) { item in
-                    ItemView(item: item, font: font, openFile: { session.openFile?($0) }, openMedia: openMedia)
-                        .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 8)), removal: .opacity))
+                ForEach(rows, id: \.item.id) { row in
+                    VStack(alignment: .leading, spacing: 6) {
+                        if row.startsGroup, let author = row.item.author {
+                            AuthorLabel(profile: chat.profile(author), name: chat.name(of: author))
+                        }
+                        ItemView(item: row.item, font: font, mentions: mentions, openFile: { session.openFile?($0) }, openMedia: openMedia)
+                    }
+                    .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 8)), removal: .opacity))
                 }
-                if session.isResponding, session.items.last?.kind != .assistant || session.items.last?.text.isEmpty == true,
-                   session.items.last?.status != .running {
-                    TypingIndicator()
+                // The generic assistant, or a staged transcript.
+                if isWaiting(chat.generic) || chat.isResponding && !chat.generic.isRunning && chat.runningAgents.isEmpty {
+                    TypingIndicator(profile: nil)
+                }
+                ForEach(chat.participants.filter { chat.threads[$0].map(isWaiting) == true }, id: \.self) { agent in
+                    TypingIndicator(profile: chat.profile(agent))
                 }
             }
             .padding(16)
@@ -265,7 +316,7 @@ struct AgentPanel: View {
         // button, so give the field more room above them.
         VStack(alignment: .leading, spacing: style == .floating ? 14 : 6) {
             HStack(alignment: .bottom, spacing: 8) {
-                TextField("Ask, or ask for changes…", text: $session.draft, axis: .vertical)
+                TextField(placeholder, text: $session.draft, axis: .vertical)
                     .textFieldStyle(.plain)
                     .font(font.scaled(0.86))
                     .foregroundStyle(WikiTheme.foreground)
@@ -274,6 +325,7 @@ struct AgentPanel: View {
                     .focusEffectDisabled()
                     .focused($focused)
                     .onSubmit(send)
+                    .onKeyPress(keys: [.upArrow, .downArrow, .return, .tab, .escape], action: completionKey)
                     .padding(.vertical, 8)
                     .frame(minHeight: Self.inputRowHeight)
                 // As tall as one line of the field: centered beside a
@@ -285,6 +337,15 @@ struct AgentPanel: View {
             .padding(.trailing, 6)
             .padding(.vertical, 4)
             .background { inputBackground }
+            // Above the field, over the transcript, without moving it.
+            .overlay(alignment: .topLeading) {
+                let names = completions
+                if !names.isEmpty {
+                    Color.clear.frame(width: 0, height: 0)
+                        .overlay(alignment: .bottomLeading) { completionList(names).padding(.bottom, 6) }
+                }
+            }
+            .onChange(of: session.draft) { completionIndex = 0 }
             .animation(.easeOut(duration: 0.15), value: focused)
             .contentShape(Rectangle())
             .onTapGesture { focused = true }
@@ -306,6 +367,70 @@ struct AgentPanel: View {
     }
 
     private static let inputRowHeight: CGFloat = 34
+
+    /// Who the message goes to.
+    private var placeholder: String {
+        let agents = session.current.liveParticipants
+        switch agents.count {
+        case 0: return "Ask, or ask for changes…"
+        case 1: return "Message \(agents[0].name)…"
+        default: return "Message the group…"
+        }
+    }
+
+    // MARK: @ completion
+
+    /// The chat's agents whose names complete the "@" being typed, unless
+    /// Escape dismissed them for this draft.
+    private var completions: [String] {
+        guard session.draft != dismissedCompletion, let partial = AgentMentions.partial(in: session.draft) else { return [] }
+        return Array(AgentMentions.completions(for: partial.query, among: session.current.liveParticipants.map(\.name)).prefix(6))
+    }
+
+    /// Arrows move through the completions, Return or Tab takes one, Escape hides them.
+    private func completionKey(_ press: KeyPress) -> KeyPress.Result {
+        let names = completions
+        guard !names.isEmpty else { return .ignored }
+        switch press.key {
+        case .upArrow: completionIndex = (completionIndex + names.count - 1) % names.count
+        case .downArrow: completionIndex = (completionIndex + 1) % names.count
+        case .escape: dismissedCompletion = session.draft
+        default: session.draft = AgentMentions.completing(session.draft, with: names[min(completionIndex, names.count - 1)])
+        }
+        return .handled
+    }
+
+    private func completionList(_ names: [String]) -> some View {
+        let chat = session.current
+        return VStack(alignment: .leading, spacing: 1) {
+            ForEach(Array(names.enumerated()), id: \.element) { index, name in
+                Button {
+                    session.draft = AgentMentions.completing(session.draft, with: name)
+                    focused = true
+                } label: {
+                    HStack(spacing: 8) {
+                        AgentFace(profile: chat.liveParticipants.first { $0.name == name }, size: 20)
+                        Text(name)
+                            .font(WikiTheme.interface(size: 13, weight: .medium))
+                            .foregroundStyle(WikiTheme.foreground)
+                            .lineLimit(1)
+                        Spacer(minLength: 8)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(index == min(completionIndex, names.count - 1) ? WikiTheme.wash.opacity(0.1) : .clear,
+                                in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(4)
+        .frame(width: 220)
+        .background(WikiTheme.background, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(WikiTheme.wash.opacity(0.12), lineWidth: 1))
+        .shadow(color: .black.opacity(0.18), radius: 10, y: 3)
+    }
 
     /// Floating, the field is glass over the panel; docked, a soft wash
     /// with a focus ring.
@@ -329,23 +454,27 @@ struct AgentPanel: View {
             .padding((ChatDock.size - 30) / 2)
     }
 
-    /// A solid circle in the theme's send color.
-    @ViewBuilder
+    /// A solid circle in the theme's send color. While replies run, Stop
+    /// stays, and Send joins it once there's a message, which interrupts
+    /// the replies it's for.
     private var sendButton: some View {
         let canSend = !session.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        if session.isResponding {
-            Button(action: session.stop) {
-                sendCircle("stop.fill", size: 10, active: true)
+        return HStack(spacing: 6) {
+            if session.isResponding {
+                Button(action: session.stop) {
+                    sendCircle("stop.fill", size: 10, active: !canSend)
+                }
+                .buttonStyle(.plain)
+                .help("Stop")
             }
-            .buttonStyle(.plain)
-            .help("Stop")
-        } else {
-            Button(action: send) {
-                sendCircle("arrow.up", size: 13, active: canSend)
+            if !session.isResponding || canSend {
+                Button(action: send) {
+                    sendCircle("arrow.up", size: 13, active: canSend)
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSend)
+                .help("Send")
             }
-            .buttonStyle(.plain)
-            .disabled(!canSend)
-            .help("Send")
         }
     }
 
@@ -361,7 +490,7 @@ struct AgentPanel: View {
 
     private func send() {
         let text = session.draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !session.isResponding else { return }
+        guard !text.isEmpty else { return }
         session.draft = ""
         session.send(text)
     }
@@ -372,6 +501,8 @@ struct AgentPanel: View {
 private struct ItemView: View {
     let item: AgentConversation.Item
     let font: ReaderFont
+    /// The workspace's agents, whose @mentions show in bold.
+    let mentions: [(id: UUID, name: String)]
     let openFile: (URL) -> Void
     let openMedia: (AgentMedia) -> Void
 
@@ -403,7 +534,7 @@ private struct ItemView: View {
                         .foregroundStyle(WikiTheme.dim)
                         .lineLimit(1)
                 }
-                Text(item.text)
+                Text(Self.highlightingMentions(AttributedString(item.text), mentions: mentions, color: nil))
                     .font(font.scaled(0.86))
                     .foregroundStyle(WikiTheme.bubbleText)
                     .lineSpacing(2)
@@ -418,7 +549,7 @@ private struct ItemView: View {
             EmptyView()
         case .assistant where MarkdownBlocks.hasTable(text):
             // Replies with Markdown tables show them as grids.
-            MarkdownWithTables(markdown: text, font: font, styled: Self.styled)
+            MarkdownWithTables(markdown: text, font: font) { [mentions] in Self.styled($0, mentions: mentions) }
                 .contextMenu {
                     Button("Copy", systemImage: "doc.on.doc") {
                         NSPasteboard.general.clearContents()
@@ -426,7 +557,7 @@ private struct ItemView: View {
                     }
                 }
         case .assistant:
-            Text(Self.styled(text))
+            Text(Self.styled(text, mentions: mentions))
                 .font(font.scaled(0.9))
                 .foregroundStyle(WikiTheme.foreground)
                 .tint(WikiTheme.link)
@@ -450,8 +581,9 @@ private struct ItemView: View {
         }
     }
 
-    /// Light Markdown in the editor's colors: bold white, italics lavender, code amber.
-    static func styled(_ markdown: String) -> AttributedString {
+    /// Light Markdown in the editor's colors: bold white, italics lavender,
+    /// code amber, and @mentions of agents bold in the link color.
+    static func styled(_ markdown: String, mentions: [(id: UUID, name: String)] = []) -> AttributedString {
         // Inline-only parsing keeps line breaks; draw list markers as bullets.
         let source = markdown.replacingOccurrences(of: #"(?m)^(\s*)[*+-] (?=\S)"#, with: "$1• ", options: .regularExpression)
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)
@@ -467,7 +599,56 @@ private struct ItemView: View {
             else if intent.contains(.emphasized) { text[run.range].foregroundColor = WikiTheme.italic }
             if intent.contains(.code) { text[run.range].foregroundColor = WikiTheme.inlineCode }
         }
+        return highlightingMentions(text, mentions: mentions, color: WikiTheme.link)
+    }
+
+    /// Bolds each @Name of an agent (in `color`, if given).
+    static func highlightingMentions(_ text: AttributedString, mentions: [(id: UUID, name: String)], color: Color?) -> AttributedString {
+        guard !mentions.isEmpty else { return text }
+        var text = text
+        let plain = String(text.characters)
+        for match in AgentMentions.matches(in: plain, among: mentions) {
+            let start = text.characters.index(text.startIndex, offsetBy: plain.distance(from: plain.startIndex, to: match.range.lowerBound))
+            let end = text.characters.index(start, offsetBy: plain.distance(from: match.range.lowerBound, to: match.range.upperBound))
+            text[start..<end].inlinePresentationIntent = .stronglyEmphasized
+            if let color { text[start..<end].foregroundColor = color }
+        }
         return text
+    }
+}
+
+/// An agent's picture and name above its run of messages.
+private struct AuthorLabel: View {
+    let profile: AgentProfile?
+    let name: String
+
+    var body: some View {
+        HStack(spacing: 7) {
+            AgentFace(profile: profile, size: 20)
+            Text(name)
+                .font(WikiTheme.interface(size: 12, weight: .semibold))
+                .foregroundStyle(profile == nil ? WikiTheme.secondary : WikiTheme.heading)
+                .lineLimit(1)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// An agent's avatar, or a placeholder for one removed from the workspace.
+private struct AgentFace: View {
+    let profile: AgentProfile?
+    let size: CGFloat
+
+    var body: some View {
+        if let profile {
+            AgentAvatarView(profile: profile, size: size)
+        } else {
+            Image(systemName: "person.fill")
+                .font(.system(size: size * 0.5))
+                .foregroundStyle(WikiTheme.dim)
+                .frame(width: size, height: size)
+                .background(WikiTheme.wash.opacity(0.09), in: Circle())
+        }
     }
 }
 
@@ -516,14 +697,21 @@ private struct ToolRow: View {
     }
 }
 
+/// Animated dots while a reply is coming; an agent's carry its avatar.
 private struct TypingIndicator: View {
+    let profile: AgentProfile?
+
     var body: some View {
-        Image(systemName: "ellipsis")
-            .font(.system(size: 20, weight: .semibold))
-            .foregroundStyle(WikiTheme.secondary)
-            .symbolEffect(.variableColor.iterative.dimInactiveLayers, options: .repeating)
-            .frame(height: 22)
-            .accessibilityLabel("Thinking")
+        HStack(spacing: 7) {
+            if let profile { AgentAvatarView(profile: profile, size: 20) }
+            Image(systemName: "ellipsis")
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(WikiTheme.secondary)
+                .symbolEffect(.variableColor.iterative.dimInactiveLayers, options: .repeating)
+                .frame(height: 22)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(profile.map { "\($0.name) is thinking" } ?? "Thinking")
     }
 }
 

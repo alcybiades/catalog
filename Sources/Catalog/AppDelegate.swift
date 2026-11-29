@@ -128,9 +128,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if args.contains("--media"), let controller = keyController, let root = controller.workspace?.root {
             controller.browse(root)
         }
-        // `--transcript` may repeat, or name a folder of transcripts: one chat each.
+        // `--transcript` may repeat, or name a folder of transcripts: one chat
+        // each. Agents they name come from the `--browse` (or open) folder.
         let transcripts = args.indices.dropLast().filter { args[$0] == "--transcript" }.map { URL(fileURLWithPath: args[$0 + 1]) }
-        if !transcripts.isEmpty { AgentStore.shared.loadTranscripts(transcripts) }
+        if !transcripts.isEmpty { AgentStore.shared.loadTranscripts(transcripts, workspace: agentWorkspace) }
         // `--lightbox N` (test mode) opens the transcript's Nth media item (from 1) large.
         if AppState.isTesting, let number = value(after: "--lightbox").flatMap(Int.init) {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [self] in
@@ -160,6 +161,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if let question = value(after: "--ask") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [self] in keyController?.agent.send(question) }
+        }
+        // Test mode: `--send "Text"` (repeatable) sends each message once the
+        // chat has gone quiet; `--draft "Text"` types into the input;
+        // `--agent-picker` opens the avatar button's picker.
+        if AppState.isTesting {
+            let sends = args.indices.dropLast().filter { args[$0] == "--send" }.map { args[$0 + 1] }
+            if !sends.isEmpty {
+                if !controllers.contains(where: \.agentOpen) { controllers.forEach { $0.setAgentOpen(true) } }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [self] in sendWhenQuiet(sends[...]) }
+            }
+            if let draft = value(after: "--draft") {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [self] in keyController?.agent.draft = draft }
+            }
+            if args.contains("--agent-picker") {
+                if !controllers.contains(where: \.agentOpen) { controllers.forEach { $0.setAgentOpen(true) } }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [self] in keyController?.agent.requestAgentPicker() }
+            }
         }
         if let outPath = value(after: "--snapshot") {
             let delay = Double(value(after: "--snapshot-delay") ?? "") ?? 0.8
@@ -215,6 +233,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
         }
+    }
+
+    /// Scripting: sends the first message once no thread in the chat is
+    /// working, then the rest the same way.
+    private func sendWhenQuiet(_ messages: ArraySlice<String>) {
+        guard let message = messages.first, let agent = keyController?.agent else { return }
+        guard !agent.isResponding else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [self] in sendWhenQuiet(messages) }
+            return
+        }
+        agent.send(message)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [self] in sendWhenQuiet(messages.dropFirst()) }
     }
 
     /// Scripting: the roster as JSON, rewritten on every change.
@@ -329,7 +359,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     /// Flags whose next argument is a value, not a file to open.
-    static let valueFlags: Set<String> = ["--snapshot", "--snapshot-delay", "--wiki", "--ask", "--scroll", "--caret", "--assistant-model", "--theme", "--browse", "--view-zoom", "--view-caption", "--wiki-search", "--snapshot-frames", "--snapshot-interval", "--frame", "--transcript", "--swipe", "--mcp-servers", "--lightbox", "--agent-sheet", "--agents-dump"]
+    static let valueFlags: Set<String> = ["--snapshot", "--snapshot-delay", "--wiki", "--ask", "--scroll", "--caret", "--assistant-model", "--theme", "--browse", "--view-zoom", "--view-caption", "--wiki-search", "--snapshot-frames", "--snapshot-interval", "--frame", "--transcript", "--swipe", "--mcp-servers", "--lightbox", "--agent-sheet", "--agents-dump", "--send", "--draft"]
 
     /// AppKit also delivers path-like launch arguments here, including flag
     /// values such as the --snapshot output path (which doesn't exist yet).

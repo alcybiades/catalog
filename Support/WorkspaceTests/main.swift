@@ -1688,5 +1688,365 @@ MainActor.assumeIsolated {
           && !AgentCLISession.isMissing("Claude Code isn’t signed in."))
 }
 
+// MARK: - Multi-agent chats
+
+/// Turns the test plays by hand: each waits for events or an ending, and
+/// sees its cancellation.
+@MainActor final class ScriptedRunner: AgentTurnRunner {
+    @MainActor final class Turn {
+        enum Command { case event(AgentStreamEvent), finish, cancelled }
+        let request: AgentTurnRequest
+        /// "generic", or the agent's name from its system prompt.
+        let agent: String
+        /// Every earlier turn of the same thread had returned when this one began.
+        let previousReturned: Bool
+        var wasCancelled = false
+        var returned = false
+        private var commands: [Command] = []
+        private var waiter: CheckedContinuation<Command, Never>?
+
+        init(request: AgentTurnRequest, previousReturned: Bool) {
+            self.request = request
+            self.previousReturned = previousReturned
+            let prompt = request.systemPrompt
+            if prompt.hasPrefix("# You are "), let end = prompt.firstIndex(of: "\n") {
+                agent = String(prompt[prompt.index(prompt.startIndex, offsetBy: 10)..<end])
+            } else {
+                agent = "generic"
+            }
+        }
+
+        func push(_ command: Command) {
+            if let waiter { self.waiter = nil; waiter.resume(returning: command) } else { commands.append(command) }
+        }
+        func next() async -> Command {
+            if !commands.isEmpty { return commands.removeFirst() }
+            return await withCheckedContinuation { waiter = $0 }
+        }
+        func stream(_ text: String, key: String = "m") { push(.event(.text(key: key, delta: text))) }
+        func reply(_ text: String) { stream(text); push(.finish) }
+        var isRunning: Bool { !returned }
+    }
+
+    var turns: [Turn] = []
+
+    func run(_ request: AgentTurnRequest, onEvent: @MainActor (AgentStreamEvent) -> Void) async throws {
+        let probe = Turn(request: request, previousReturned: true)
+        let turn = Turn(request: request, previousReturned: turns.filter { $0.agent == probe.agent }.allSatisfy(\.returned))
+        turns.append(turn)
+        defer { turn.returned = true }
+        try await withTaskCancellationHandler {
+            while true {
+                switch await turn.next() {
+                case .event(let event): onEvent(event)
+                case .finish: return
+                case .cancelled:
+                    turn.wasCancelled = true
+                    throw CancellationError()
+                }
+            }
+        } onCancel: {
+            Task { @MainActor in turn.push(.cancelled) }
+        }
+    }
+
+    func of(_ agent: String) -> [Turn] { turns.filter { $0.agent == agent } }
+    func last(_ agent: String) -> Turn? { of(agent).last }
+}
+
+MainActor.assumeIsolated {
+    func settle(_ seconds: Double = 2, until condition: () -> Bool = { false }) {
+        let deadline = Date().addingTimeInterval(seconds)
+        repeat { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) } while !condition() && Date() < deadline
+    }
+    func settle() { settle(0.15) }
+    let manager = FileManager.default
+    let workspace = fixture.appendingPathComponent("Group Workspace")
+    try? manager.createDirectory(at: workspace, withIntermediateDirectories: true)
+    let roster = AgentRoster.roster(for: workspace)
+    guard let cartographer = try? roster.create(name: "Cartographer", instructions: "Draws maps of the setting.", avatar: nil),
+          let chronicler = try? roster.create(name: "Chronicler", instructions: "Keeps the timeline.", avatar: nil),
+          let keeper = try? roster.create(name: "Lore Keeper", instructions: "Knows the old stories.", avatar: nil),
+          let outsider = try? roster.create(name: "Outsider", instructions: "Not in the chat.", avatar: nil) else {
+        check("group: agents", false); return
+    }
+    let context = AgentContext(kind: .home, title: "Home", workingDirectory: fixture)
+    let runner = ScriptedRunner()
+    let chat = AgentConversation(backend: .claudeCode(model: "haiku"))
+    chat.runner = runner
+    typealias Item = AgentConversation.Item
+    @MainActor func visible(_ author: AgentProfile) -> [Item] { chat.items.filter { $0.author == author.id && !$0.isPass } }
+
+    // Mentions.
+    let named = [cartographer, chronicler, keeper].map { ($0.id, $0.name) }
+    check("mentions: longest name, ignoring case", AgentMentions.mentioned(in: "Ask @lore keeper, then @CHRONICLER.", among: named) == [keeper.id, chronicler.id])
+    check("mentions: emails and partial names aren't mentions",
+          AgentMentions.mentioned(in: "mail me@Cartographer.com or @Lore or @Chroniclers", among: named).isEmpty)
+    check("mentions: possessives and punctuation end a name", AgentMentions.mentioned(in: "@Cartographer's map (@Chronicler)", among: named) == [cartographer.id, chronicler.id])
+    check("mentions: the partial being typed", AgentMentions.partial(in: "Hi @Lore K")?.query == "Lore K"
+          && AgentMentions.partial(in: "a@b") == nil && AgentMentions.partial(in: "@x\ny") == nil)
+    check("mentions: accepting a completion replaces the partial name", AgentMentions.completing("Ask @lore k", with: "Lore Keeper") == "Ask @Lore Keeper "
+          && AgentMentions.completing("no mention", with: "Lore Keeper") == "no mention")
+    check("mentions: completions by prefix, shortest first",
+          AgentMentions.completions(for: "c", among: ["Chronicler", "Cartographer", "Lore Keeper"]) == ["Chronicler", "Cartographer"]
+          && AgentMentions.completions(for: "", among: ["Chronicler", "Lore Keeper"]).count == 2)
+
+    // The per-turn prompt.
+    check("prompt: messages then why the agent is up", AgentTurnPrompt.body(
+        [.init(name: "User", text: "Where is the river?"), .init(name: "Chronicler", text: "Ask @Cartographer.")],
+        reason: .init(human: nil, mentionedBy: ["Chronicler"], interrupted: true))
+          == "User: Where is the river?\nChronicler: Ask @Cartographer.\n\nThe user interrupted your previous reply. @Chronicler mentioned you.")
+    check("prompt: a message to the group, or to the agent", AgentTurnPrompt.line(for: .init(human: false)) == "The user wrote to everyone in the chat."
+          && AgentTurnPrompt.line(for: .init(human: true, mentionedBy: ["A", "B", "C"])) == "The user wrote to you. @A, @B and @C mentioned you.")
+    let many = (0..<40).map { AgentTurnPrompt.Message(name: "User", text: "message \($0)") }
+    let capped = AgentTurnPrompt.body(many, reason: .init(human: true))
+    check("prompt: catch-up keeps the latest messages and says how many were left out",
+          capped.hasPrefix("(10 earlier messages in this chat are omitted.") && capped.contains("User: message 10\n") && !capped.contains("message 9\n")
+          && capped.hasSuffix("User: message 39\n\nThe user wrote to you."))
+    let long = (0..<5).map { AgentTurnPrompt.Message(name: "User", text: String(repeating: "x", count: 10_000) + "\($0)") }
+    check("prompt: catch-up also caps its length", AgentTurnPrompt.body(long, reason: .init(human: true)).hasPrefix("(3 earlier messages"))
+
+    // Generic: no participants.
+    chat.send("Hi", context: context)
+    settle()
+    check("generic: a chat without agents goes to the generic thread", runner.turns.count == 1 && runner.turns[0].agent == "generic"
+          && runner.turns[0].request.systemPrompt == AgentCLIPrompt.instructions && runner.turns[0].request.prompt.hasSuffix("</context>\n\nHi"))
+    runner.turns[0].stream("Hel")
+    settle()
+    chat.send("Actually, hello?", context: context)
+    settle { runner.turns.count == 2 }
+    check("generic: sending while it replies interrupts it", runner.turns[0].wasCancelled && runner.turns.count == 2 && runner.turns[1].previousReturned)
+    check("generic: the interrupted turn's reply stays", chat.items.map(\.text) == ["Hi", "Hel", "Actually, hello?"])
+    check("generic: the next prompt says it was interrupted", runner.turns[1].request.prompt.hasSuffix(
+        "</context>\n\nUser: Actually, hello?\n\nThe user interrupted your previous reply. The user wrote to you."))
+    runner.turns[1].reply("Hello")
+    settle { !chat.isResponding }
+    check("generic: done", !chat.isResponding && chat.items.last?.text == "Hello" && chat.items.last?.author == nil)
+
+    // Agents join.
+    chat.addParticipant(cartographer.id, workspace: workspace)
+    chat.addParticipant(chronicler.id, workspace: workspace)
+    check("group: the first agent fixes the workspace", chat.workspace == workspace.standardizedFileURL && chat.participants == [cartographer.id, chronicler.id])
+    check("group: titles name the agents until the first message", AgentConversation(backend: .claudeAPI).title == "New Session"
+          && chat.participantNames == "Cartographer and Chronicler")
+    chat.send("Plan a trip to the coast", context: context)
+    settle()
+    let carto1 = runner.last("Cartographer"), chron1 = runner.last("Chronicler")
+    check("group: a message without mentions goes to every participant, at once",
+          runner.turns.count == 4 && carto1 != nil && chron1 != nil && chat.runningAgents == [cartographer.id, chronicler.id] && chat.isResponding)
+    check("group: the generic thread is no longer addressed", runner.of("generic").count == 2)
+    check("group: agents work in the chat's workspace", carto1?.request.directory == workspace.standardizedFileURL
+          && carto1?.request.prompt.contains("Working directory: \(workspace.standardizedFileURL.path)") == true)
+    check("group: the system prompt is the agent's", carto1?.request.systemPrompt.contains("You are Cartographer") == true
+          && carto1?.request.systemPrompt.contains("participants are the user, you, and Chronicler") == true)
+    check("group: a new agent catches up on the chat so far",
+          carto1?.request.prompt.hasSuffix("User: Hi\nAssistant: Hel\nUser: Actually, hello?\nAssistant: Hello\nUser: Plan a trip to the coast\n\nThe user wrote to everyone in the chat.") == true)
+
+    // Concurrent streaming.
+    carto1?.stream("Route A")
+    chron1?.stream("Day one")
+    settle()
+    carto1?.stream(" via the pass")
+    settle()
+    check("group: replies stream into their own items", visible(cartographer).map(\.text) == ["Route A via the pass"]
+          && visible(chronicler).map(\.text) == ["Day one"])
+    carto1?.push(.finish)
+    chron1?.stream(", then day two")
+    chron1?.push(.finish)
+    settle { !chat.isResponding }
+    check("group: both done", !chat.isResponding && visible(chronicler).first?.text == "Day one, then day two" && runner.turns.count == 4)
+
+    // Mentions target; unmentioned messages are read later.
+    chat.send("@chronicler when do we leave?", context: context)
+    settle()
+    check("group: a mention targets only that agent", runner.turns.count == 5 && runner.turns[4].agent == "Chronicler")
+    let chron2 = runner.turns[4]
+    check("group: unmentioned messages arrive through the cursor", chron2.request.prompt.hasSuffix(
+        "Cartographer: Route A via the pass\nUser: @chronicler when do we leave?\n\nThe user wrote to you."))
+    // A ping wakes an idle agent.
+    chron2.reply("At dawn. @Cartographer, which road?")
+    settle { runner.turns.count == 6 }
+    let carto2 = runner.turns.last
+    check("group: an agent's mention wakes an idle participant", carto2?.agent == "Cartographer" && chat.hops == 1
+          && carto2?.request.prompt.hasSuffix("Chronicler: Day one, then day two\nUser: @chronicler when do we leave?\nChronicler: At dawn. @Cartographer, which road?\n\n@Chronicler mentioned you.") == true)
+    carto2?.reply("The coast road.")
+    settle { !chat.isResponding }
+    check("group: a reply without mentions wakes no one", runner.turns.count == 6 && !chat.isResponding)
+
+    // Pings queue behind a running turn.
+    chat.send("Both of you: anything else?", context: context)
+    settle()
+    let carto3 = runner.last("Cartographer")!, chron3 = runner.last("Chronicler")!
+    carto3.reply("@Chronicler check the tides.")
+    settle()
+    check("group: a ping doesn't interrupt", !chron3.wasCancelled && runner.of("Chronicler").count == 3
+          && chat.thread(for: chronicler.id).inbox == [cartographer.id])
+    chron3.reply("Nothing.")
+    settle { runner.of("Chronicler").count == 4 }
+    let chron4 = runner.last("Chronicler")
+    check("group: the queued ping runs after the turn", runner.of("Chronicler").count == 4
+          && chron4?.request.prompt.hasSuffix("Cartographer: @Chronicler check the tides.\n\n@Cartographer mentioned you.") == true)
+
+    // Passing.
+    chron4?.stream("[[pa")
+    settle()
+    let passing = visible(chronicler).last
+    check("pass: hidden while it streams", chat.items.contains { $0.author == chronicler.id && $0.text == "[[pa" && $0.isPass } && passing?.text != "[[pa")
+    chron4?.stream("ss]]")
+    chron4?.push(.finish)
+    settle { !chat.isResponding }
+    check("pass: dropped at the end, waking no one", !chat.items.contains { $0.text.contains("[[pa") } && runner.turns.count == 9 && !chat.isResponding)
+
+    // Interrupting an agent.
+    chat.send("@Cartographer draw the map", context: context)
+    settle()
+    let carto4 = runner.last("Cartographer")!
+    carto4.stream("Sketching… @Chronicler, look")
+    settle()
+    chat.send("@Cartographer no, the inland one", context: context)
+    settle { runner.of("Cartographer").count == 5 }
+    let carto5 = runner.last("Cartographer")
+    check("interrupt: the running turn is cancelled before the new one starts", carto4.wasCancelled && carto5 !== carto4 && carto5?.previousReturned == true)
+    check("interrupt: the new prompt says so", carto5?.request.prompt.hasSuffix(
+        "User: @Cartographer no, the inland one\n\nThe user interrupted your previous reply. The user wrote to you.") == true)
+    check("interrupt: a cut-off reply pings no one", runner.of("Chronicler").count == 4)
+    carto5?.reply("Inland it is.")
+    settle { !chat.isResponding }
+
+    // Self and outsider mentions.
+    chat.send("@Chronicler sum up", context: context)
+    settle()
+    runner.last("Chronicler")?.reply("@Chronicler here. @Outsider would know. @Lore Keeper too.")
+    settle()
+    check("mentions: of yourself or of agents outside the chat are ignored", runner.turns.count == 12 && !chat.isResponding)
+    chat.send("@Outsider hello", context: context)
+    settle()
+    check("mentions: a user mention of a non-participant goes to everyone", runner.turns.count == 14)
+    runner.turns[12].reply("Hi.")
+    runner.turns[13].reply("Hi.")
+    settle { !chat.isResponding }
+
+    // The hop budget.
+    chat.send("Debate it", context: context)
+    settle()
+    var rounds = 0
+    while chat.isResponding, rounds < 40 {
+        for turn in runner.turns where turn.isRunning {
+            turn.reply(turn.agent == "Cartographer" ? "@Chronicler no." : "@Cartographer yes.")
+        }
+        settle { true }
+        settle(0.05)
+        rounds += 1
+    }
+    check("hops: mentions stop after the budget", !chat.isResponding && chat.hops == AgentConversation.hopBudget && runner.turns.count == 16 + 8)
+    let waiting = chat.thread(for: cartographer.id).inbox + chat.thread(for: chronicler.id).inbox
+    check("hops: leftover pings wait", !waiting.isEmpty)
+    let left = chat.thread(for: cartographer.id).inbox.isEmpty ? (chronicler, cartographer) : (cartographer, chronicler)
+    let before = runner.turns.count
+    chat.send("@\(left.1.name) one more thing", context: context)
+    settle()
+    check("hops: a human message resets the budget and delivers waiting pings",
+          chat.hops == 1 && runner.turns.count == before + 2 && runner.last(left.0.name)?.request.prompt.hasSuffix("@\(left.1.name) mentioned you.") == true)
+
+    // Stop.
+    check("stop: agents running", chat.runningAgents.count == 2)
+    chat.thread(for: cartographer.id).inbox = [chronicler.id]
+    let cursors = (chat.thread(for: cartographer.id).cursor, chat.thread(for: chronicler.id).cursor)
+    chat.stop()
+    settle { !chat.isResponding }
+    settle()
+    check("stop: cancels every thread and drops queued turns", !chat.isResponding && runner.turns.count == before + 2
+          && runner.turns.suffix(2).allSatisfy(\.wasCancelled) && chat.thread(for: cartographer.id).inbox.isEmpty)
+    check("stop: unread stays unread", chat.thread(for: cartographer.id).cursor == cursors.0 && chat.thread(for: chronicler.id).cursor == cursors.1)
+
+    // Multi-word names.
+    chat.addParticipant(keeper.id, workspace: workspace)
+    chat.send("@lore keeper, any legends?", context: context)
+    settle()
+    check("mentions: multi-word names target their agent", runner.turns.count == before + 3 && runner.last("Lore Keeper") != nil)
+    let keeperPrompt = runner.last("Lore Keeper")?.request.prompt ?? ""
+    check("catch-up: a late agent's first turn is capped", keeperPrompt.contains("earlier messages in this chat are omitted")
+          && keeperPrompt.hasSuffix("User: @lore keeper, any legends?\n\nThe user wrote to you."))
+    runner.last("Lore Keeper")?.reply("One.")
+    settle { !chat.isResponding }
+
+    // Saving.
+    chat.thread(for: chronicler.id).inbox = [keeper.id]
+    let record = chat.record
+    let decoded = (try? ChatArchive.decode(ChatArchive.encode(record)))
+    let restored = decoded.flatMap(AgentConversation.init(record:))
+    check("save: participants, workspace and authors round-trip", restored?.participants == chat.participants
+          && restored?.workspace == chat.workspace && restored?.items.map(\.author) == chat.items.map(\.author)
+          && restored?.items.map(\.seq) == chat.items.map(\.seq))
+    check("save: threads keep cursors and inboxes", record.threads[chronicler.id.uuidString]?.inbox == [keeper.id]
+          && restored?.thread(for: chronicler.id).inbox == [keeper.id]
+          && restored?.thread(for: cartographer.id).cursor == chat.thread(for: cartographer.id).cursor
+          && restored?.generic.cursor == chat.generic.cursor)
+    check("save: the record encodes again the same", restored?.record == decoded)
+
+    // An old file, from before agents.
+    let old = #"""
+    {"schema": 1, "id": "\#(UUID().uuidString)", "backend": "claude-code:opus", "lastActivity": "2026-11-01T10:00:00.000Z",
+     "isUnread": false, "threads": {"generic": {"cliSessionID": "abc"}},
+     "items": [{"id": "\#(UUID().uuidString)", "kind": "user", "text": "Hi", "status": "done"},
+               {"id": "\#(UUID().uuidString)", "kind": "assistant", "text": "Hello", "status": "done"},
+               {"id": "\#(UUID().uuidString)", "kind": "tool", "text": "Read a.md", "status": "done"},
+               {"id": "\#(UUID().uuidString)", "kind": "assistant", "text": "It says hi.", "status": "done"},
+               {"id": "\#(UUID().uuidString)", "kind": "user", "text": "Thanks", "status": "done"}]}
+    """#
+    let legacy = (try? ChatArchive.decode(Data(old.utf8))).flatMap(AgentConversation.init(record:))
+    check("save: files from before agents still load", legacy?.participants == [] && legacy?.workspace == nil && legacy?.generic.cliSessionID == "abc"
+          && legacy?.items.map(\.seq) == [0, 1, nil, 1, 2] && legacy?.generic.cursor == 3)
+
+    // A deleted agent, and a missing workspace.
+    var orphaned = record
+    let ghost = UUID()
+    orphaned.participants = [ghost, chronicler.id]
+    let withGhost = AgentConversation(record: orphaned)
+    let ghostRunner = ScriptedRunner()
+    withGhost?.runner = ghostRunner
+    check("removed: a deleted agent shows as removed", withGhost?.name(of: ghost) == "Removed agent"
+          && withGhost?.liveParticipants.map(\.id) == [chronicler.id])
+    withGhost?.send("everyone?", context: context)
+    settle()
+    check("removed: routing skips it", ghostRunner.turns.map(\.agent) == ["Chronicler"])
+    withGhost?.stop()
+    var gone = record
+    gone.workspace = fixture.appendingPathComponent("No Such Folder")
+    let homeless = AgentConversation(record: gone)
+    let homelessRunner = ScriptedRunner()
+    homeless?.runner = homelessRunner
+    homeless?.send("Anyone?", context: context)
+    settle()
+    check("removed: a chat whose workspace is gone loads, and the generic assistant answers",
+          homeless != nil && homeless?.participantNames == "Removed agent, Removed agent and Removed agent" && homelessRunner.turns.map(\.agent) == ["generic"])
+    homeless?.stop()
+
+    // Removing participants.
+    let small = AgentConversation(backend: .codex(model: "gpt-5"))
+    let smallRunner = ScriptedRunner()
+    small.runner = smallRunner
+    small.addParticipant(cartographer.id, workspace: workspace)
+    small.send("Hello", context: context)
+    settle()
+    check("one agent: a message to it is direct", smallRunner.turns.first?.request.prompt.hasSuffix("User: Hello\n\nThe user wrote to you.") == true)
+    check("codex: instructions ride in the first prompt", smallRunner.turns.first?.request.prompt.contains("# You are Cartographer") == true)
+    small.removeParticipant(cartographer.id)
+    settle { !small.isResponding }
+    check("remove: a leaving agent stops", smallRunner.turns.first?.wasCancelled == true && small.participants.isEmpty)
+    small.send("Still there?", context: context)
+    settle()
+    check("remove: with no agents left the generic assistant answers", smallRunner.turns.last?.agent == "generic")
+    small.stop()
+
+    let apple = AgentConversation(backend: .apple)
+    apple.addParticipant(cartographer.id, workspace: workspace)
+    check("apple: agents can't join", apple.participants.isEmpty)
+    check("claude code: the system prompt is passed through",
+          ClaudeCodeRunner.arguments(model: "haiku", sessionID: nil, extraDirectory: nil, systemPrompt: "Be Cartographer.", mcp: .empty)
+            .arguments.split(separator: "--append-system-prompt").last?.first == "Be Cartographer.")
+    _ = outsider
+}
+
 print(failures == 0 ? "ALL WORKSPACE TESTS PASS" : "\(failures) FAILURES")
 exit(failures == 0 ? 0 : 1)

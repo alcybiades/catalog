@@ -17,6 +17,8 @@ enum AgentStreamEvent {
     /// A tool is about to write this file: unsaved edits to it go first.
     case willModify(URL)
     case failure(String)
+    /// The Messages API conversation so far (Claude API), kept by the thread.
+    case history([[String: Any]])
 }
 
 /// Shared instructions for the subscription CLIs.
@@ -39,12 +41,16 @@ enum AgentCLIPrompt {
 /// Runs Claude Code headless (`claude -p … --output-format stream-json`),
 /// signed in with the user's Claude subscription.
 enum ClaudeCodeRunner {
+    /// `systemPrompt` is appended to Claude Code's own on every run, so a
+    /// resumed session follows the latest one.
     static func run(prompt: String, model: String, sessionID: String?, directory: URL, extraDirectory: URL?,
-                    mcp: MCPLaunch = .empty, onEvent: @MainActor (AgentStreamEvent) -> Void) async throws {
+                    systemPrompt: String = AgentCLIPrompt.instructions, mcp: MCPLaunch = .empty,
+                    onEvent: @MainActor (AgentStreamEvent) -> Void) async throws {
         guard let claude = ShellEnvironment.executable("claude") else {
             throw AssistantError.api("Claude Code isn’t installed. Install it, then sign in from the model menu.")
         }
-        let (arguments, environment) = arguments(model: model, sessionID: sessionID, extraDirectory: extraDirectory, mcp: mcp)
+        let (arguments, environment) = arguments(model: model, sessionID: sessionID, extraDirectory: extraDirectory,
+                                                 systemPrompt: systemPrompt, mcp: mcp)
         // An API key in the environment would bill the API instead of the subscription.
         let process = CLIProcess(claude, arguments, directory: directory, input: prompt, removing: ["ANTHROPIC_API_KEY"],
                                  adding: environment)
@@ -156,7 +162,7 @@ enum ClaudeCodeRunner {
 
     /// The command line, and the environment holding MCP secrets that the
     /// `--mcp-config` JSON names as `${VAR}`.
-    static func arguments(model: String, sessionID: String?, extraDirectory: URL?,
+    static func arguments(model: String, sessionID: String?, extraDirectory: URL?, systemPrompt: String = AgentCLIPrompt.instructions,
                           mcp: MCPLaunch) -> (arguments: [String], environment: [String: String]) {
         // Headless runs can't ask, so tools that would prompt are denied unless allowed here.
         var allowed = ["WebSearch", "WebFetch"]
@@ -170,7 +176,7 @@ enum ClaudeCodeRunner {
             environment = claude.environment
         }
         arguments += ["--allowedTools", allowed.joined(separator: ","),
-                      "--append-system-prompt", AgentCLIPrompt.instructions]
+                      "--append-system-prompt", systemPrompt]
         if let sessionID { arguments += ["--resume", sessionID] }
         if let extraDirectory { arguments += ["--add-dir", extraDirectory.path] }
         return (arguments, environment)

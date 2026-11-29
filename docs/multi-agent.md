@@ -86,31 +86,50 @@ instructions (`AgentCLIPrompt.instructions`).
 ## Runtime
 
 ```
-AgentConversation
+AgentConversation (AgentConversation.swift)
   participants: [UUID]              agent ids, in the order added; the workspace is fixed once the first is added
   workspace: URL?
-  items: [Item]                     shared transcript; Item gains `author: UUID?` (nil = human or generic assistant)
-  threads: [ThreadKey: AgentThread] ThreadKey = agent id, or .generic
+  items: [Item]                     shared transcript; Item has `author: UUID?` (nil = human or generic assistant)
+                                    and `seq: Int?`, its message's number in the chat's log
+  generic: AgentThread              the assistant without a profile
+  threads: [UUID: AgentThread]      one per agent, kept after it leaves in case it returns
+  hops                              agent-triggered turns since the human last wrote
   router logic (below)
 
-AgentThread                         extracted from today's AgentConversation
+AgentThread (AgentThread.swift)     extracted from the old AgentConversation
   the CLI session id / API history, sent-context digests, running Task
-  cursor: Int                       how much of the chat's message log it has seen
-  inbox: [Ping]                     mentions waiting for it
-  isRunning
+  cursor: Int                       how many messages of the chat's log it has read
+  inbox: [UUID]                     who has mentioned it (pings)
+  pendingHuman, wasInterrupted      a human turn waiting for an interrupted one to end
+  isRunning, activeItem             for the UI (spinners, typing indicators)
 ```
+
+The log is the chat's complete messages in completion order: a human
+message, or one agent turn's text (split around its tool rows), numbered when
+it completes. A turn cut off by the human is numbered before the message
+that cut it off. Old chats without numbers are numbered on load (each user
+message, and each run of replies by one author, is one message).
 
 Turns run through a seam so tests (and later a remote host) can replace it:
 
 ```swift
 protocol AgentTurnRunner: Sendable {
-    func run(_ request: AgentTurnRequest, onEvent: @MainActor (AgentStreamEvent) -> Void) async throws
+    @MainActor func run(_ request: AgentTurnRequest, onEvent: @MainActor (AgentStreamEvent) -> Void) async throws
 }
-// AgentTurnRequest: backend, prompt, systemPrompt, sessionID, directory, extraDirectory, images, mcp
+// AgentTurnRequest: backend, prompt, systemPrompt, sessionID, history (API), directory,
+// extraDirectory, images, openFile/openInTab (the API's file tools)
 ```
 
-The default runner wraps `ClaudeCodeRunner` / `CodexRunner` / the API loop;
-they gain a `systemPrompt` parameter (today a constant).
+`DefaultAgentTurnRunner` wraps `ClaudeCodeRunner` / `CodexRunner` / the API
+loop (`ClaudeAPITurn`, which reports its growing history as a `.history`
+event), and launches the MCP servers itself, so requests don't carry them.
+`AgentStore(runner:)` injects it; a conversation's `runner` overrides it.
+The system prompt reaches Claude Code through `--append-system-prompt` and
+the API through `system`, every turn. Codex has no flag that survives
+`exec resume`, so its thread puts the system prompt in the prompt's
+`<context>` block in a new session and again whenever it changes. Agents'
+prompts are rebuilt from `AgentPrompt.system(...)` each turn, and agents run
+in the chat's workspace whatever the window has open.
 
 ### Routing rules
 
@@ -133,7 +152,23 @@ they gain a `systemPrompt` parameter (today a constant).
 6. **Passing.** An agent with nothing useful to add replies with exactly
    `[[pass]]`; that item is hidden (also while it streams) and wakes no one.
 7. **Hop budget.** At most 8 agent-triggered turns per human message per chat.
-   After that, pings wait unread until the human writes again.
+   After that, pings wait unread until the human writes again; then every
+   agent with waiting pings gets a turn (under the new budget), whether or
+   not the new message names it.
+
+Details as built: an @mention matches the longest participant name after an
+"@" that starts a word (names may have spaces), ignoring case and
+diacritics; mentions of oneself, of agents outside the chat, or in a reply
+cut off by the human or Stop are ignored. A human message with no
+participant mentioned goes to all of them ("The user wrote to everyone in
+the chat."); one that names agents, or a chat with one agent, is direct
+("The user wrote to you."). A thread's catch-up is capped at the latest 30
+messages and ~24k characters, with a line saying how many were omitted.
+The generic thread's prompt stays the bare question unless it has missed
+messages (agents that have left) or was interrupted. `stop()` cancels every
+thread, drops waiting human turns and inboxes, and leaves cursors alone.
+Agents deleted from the workspace stay in `participants`, show as "Removed
+agent", and are skipped; with no live agents the generic thread answers.
 8. Etiquette in the system prompt: reply to the human directly; @mention
    another agent only when the human's objective needs their role; do not
    thank, acknowledge or chat; `[[pass]]` when the message is not for your role.
@@ -159,9 +194,22 @@ The Apple on-device backend does not support agents.
   monogram on a color derived from the name), name, description.
 - **Get Info**: avatar, name, tagline, instructions (editable), memory files
   (click opens them in a tab), Show in Finder, Delete.
-- **Transcript**: an agent's messages and tool rows carry its avatar and name;
-  several agents can stream at once; typing @ in the input completes
-  participant names.
+- **Transcript**: an agent's messages and tool rows carry its avatar and name
+  (once per run of items by the same agent); several agents can stream at
+  once, each with a typing indicator carrying its avatar; @mentions of agents
+  show bold (in the link color in replies). Typing @ in the input lists the
+  chat's agents above the field (arrows, Return or Tab, Escape). The
+  placeholder says who the message goes to ("Message Lorekeeper…",
+  "Message the group…"). Send stays available while agents work, beside Stop.
+- **Titles**: a chat with agents is titled with their names until its first
+  message, then by that message as before; the header's subtitle lists the
+  agents. In the chat list a group shows two avatars overlapping diagonally.
+- **Apple Intelligence**: the picker explains it can't run agents; choosing
+  it in a chat with agents starts a new chat.
+- **Persistence**: `ChatRecord` stays schema 1 with optional additions:
+  `participants`, `workspace`, `item.author`, `item.seq`, and per-agent
+  threads (keyed by the agent id's uuidString) with `cursor`, `inbox` and
+  `interrupted`.
 
 ## Later (not v1)
 

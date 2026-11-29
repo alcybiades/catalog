@@ -1,10 +1,11 @@
 import Foundation
 
 /// A chat as stored on disk: `Application Support/Catalog/Chats/<id>.json`
-/// (a temporary folder in test mode). Each model session lives in a thread;
-/// today every chat has one, keyed `generic` (the assistant without an
-/// agent profile). Later fields (participants, a workspace, per-agent
-/// threads keyed by agent id) are optional additions to schema 1.
+/// (a temporary folder in test mode). Each model session lives in a thread:
+/// `generic` (the assistant without an agent profile), and one per agent,
+/// keyed by the agent id's uuidString. Participants, the workspace, item
+/// authors and message numbers, and threads' cursors and inboxes are
+/// optional additions to schema 1, so files from before them still load.
 struct ChatRecord: Codable, Equatable {
     static let schemaVersion = 1
     static let genericThread = "generic"
@@ -17,6 +18,10 @@ struct ChatRecord: Codable, Equatable {
     var isUnread: Bool
     var items: [Item]
     var threads: [String: Thread]
+    /// Agent ids, in the order added.
+    var participants: [UUID]?
+    /// The folder the agents live in, fixed by the first one added.
+    var workspace: URL?
 
     struct Item: Codable, Equatable {
         var id: UUID
@@ -28,6 +33,10 @@ struct ChatRecord: Codable, Equatable {
         var status: String
         var url: URL?
         var media: [Media]?
+        /// The agent that wrote it; nil for the user and the generic assistant.
+        var author: UUID?
+        /// Its message's number in the chat's log, which cursors count.
+        var seq: Int?
     }
 
     struct Media: Codable, Equatable {
@@ -41,6 +50,12 @@ struct ChatRecord: Codable, Equatable {
     struct Thread: Codable, Equatable {
         var cliSessionID: String?
         var history: [JSONValue]?
+        /// How many messages it has read.
+        var cursor: Int?
+        /// Agents whose mentions wait for it.
+        var inbox: [UUID]?
+        /// The user cut off its last turn.
+        var interrupted: Bool?
     }
 }
 
@@ -195,7 +210,7 @@ enum ChatSummary {
     /// The last message, as plain text on one line: "You: " before the
     /// user's own, Markdown removed, cut to `limit` characters.
     static func preview(of items: [AgentConversation.Item], limit: Int = 140) -> String {
-        guard let item = items.last(where: { ($0.kind == .user || $0.kind == .assistant)
+        guard let item = items.last(where: { ($0.kind == .user || $0.kind == .assistant) && !$0.isPass
             && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else { return "" }
         var text = plainText(item.text)
         if item.kind == .user { text = "You: " + text }

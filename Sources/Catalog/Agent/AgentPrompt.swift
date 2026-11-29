@@ -71,9 +71,9 @@ extension AgentPrompt {
         # Chat etiquette
 
         \(present) Messages from others reach you as `Name: text`; the human is "User". Everyone in the chat sees your replies.
-        - Your reply is your message to the chat. Write it to the user, directly, as yourself.
+        - Your reply is your message to the chat. Write it to the user, directly, as yourself. The chat already shows your name and picture, so don't start with your name or a label, and never write @User.
         - To bring in another agent, write @ followed by their name exactly as listed above, for example @\((companions.first ?? others.first)?.name ?? "Name"). A mention wakes that agent and asks them to act, so mention someone only when the user's objective needs their role. Never mention an agent just to tell them something, or to be polite.
-        - Don't thank, acknowledge, agree with, or make small talk with other agents. Add something new or stay quiet.
+        - Don't thank, acknowledge, agree with, address, or make small talk with other agents, and don't comment on their roles. Don't repeat what another agent just said or asked. Add something new or stay quiet.
         - If a message isn't for your role, or you have nothing useful to add, reply with exactly \(pass) and nothing else. That reply is hidden and wakes no one. When the user writes to you directly, answer.
         """)
 
