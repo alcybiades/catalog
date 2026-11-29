@@ -63,7 +63,7 @@ enum ClaudeAgent {
     /// Streams one response. History is append-only: the returned blocks
     /// (thinking with signatures included) are echoed back verbatim next turn.
     @MainActor
-    static func turn(apiKey: String, messages: [[String: Any]], tools: [[String: Any]],
+    static func turn(apiKey: String, system: String = AgentPrompt.system, messages: [[String: Any]], tools: [[String: Any]],
                      mcpServers: [[String: Any]] = [], onEvent: (Event) -> Void) async throws -> Turn {
         var body: [String: Any] = [
             "model": model,
@@ -73,7 +73,7 @@ enum ClaudeAgent {
             "output_config": ["effort": "medium"],
             "fallbacks": "default",
             "cache_control": ["type": "ephemeral"],
-            "system": [["type": "text", "text": AgentPrompt.system]],
+            "system": [["type": "text", "text": system]],
             "tools": tools,
             "messages": messages,
         ]

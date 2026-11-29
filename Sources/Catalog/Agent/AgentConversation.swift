@@ -1,0 +1,707 @@
+import Foundation
+import AppKit
+import CryptoKit
+
+/// One chat: a shared transcript and the threads that write to it. With
+/// no participants the generic assistant answers, exactly as before agents;
+/// otherwise the chat's agents do, routed by the rules in
+/// docs/multi-agent.md. Each thread keeps its own model session (Claude
+/// Code and Codex resume theirs by id; the API thread keeps the history),
+/// and several may stream into the transcript at once, each updating only
+/// the items it added.
+@MainActor @Observable
+final class AgentConversation: Identifiable {
+    struct Item: Identifiable, Equatable {
+        enum Kind: String, Equatable { case user, assistant, tool, error }
+        enum Status: String, Equatable { case running, done, failed }
+        var id = UUID()
+        var kind: Kind
+        var text: String
+        /// User messages: what was open. Tools: the outcome.
+        var detail: String?
+        var status: Status = .done
+        var url: URL?
+        /// Images and videos shown with the item: from a tool's result, or
+        /// referenced in a reply.
+        var media: [AgentMedia] = []
+        /// The agent that wrote it; nil for the user and the generic assistant.
+        var author: UUID?
+        /// Its message's number in the chat's log (see `messages(from:for:)`),
+        /// set once the message is complete.
+        var seq: Int?
+
+        /// An agent's reply that is, so far, `[[pass]]` or the start of it:
+        /// hidden while it streams, dropped when the turn ends.
+        var isPass: Bool {
+            guard kind == .assistant, author != nil else { return false }
+            return AgentPrompt.pass.hasPrefix(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+    }
+
+    /// Stable across launches: the chat's file name.
+    let id: UUID
+    /// Fixed once the conversation has messages.
+    var backend: AgentBackend
+    private(set) var items: [Item] = [] {
+        didSet { itemsChanged() }
+    }
+    /// Agent ids, in the order added. Empty: the generic assistant answers.
+    private(set) var participants: [UUID] = []
+    /// The folder the agents live in and work from, fixed by the first one added.
+    private(set) var workspace: URL?
+    /// The generic assistant's session.
+    let generic = AgentThread(agentID: nil)
+    /// Each agent's session, kept after it leaves in case it comes back.
+    private(set) var threads: [UUID: AgentThread] = [:]
+    /// When a message was last sent or received: the chat list's order.
+    var lastActivity: Date
+    /// Replies arrived while the chat wasn't on screen.
+    var isUnread = false
+    @ObservationIgnored weak var store: AgentStore?
+    /// The window the latest message came from: its tab is the one the
+    /// context described, and its tools open files there.
+    @ObservationIgnored weak var origin: AgentSession?
+    /// Runs this chat's turns, in place of the store's (tests).
+    @ObservationIgnored var runner: AgentTurnRunner?
+
+    /// Agent-triggered turns since the user last wrote.
+    @ObservationIgnored private(set) var hops = 0
+    /// At most this many turns start from mentions per message from the
+    /// user; the rest wait in inboxes until the user writes again.
+    static let hopBudget = 8
+    /// A staged transcript (scripting) shows as responding without a turn.
+    private var staged = false
+    @ObservationIgnored private var lastContextKey: String?
+    /// What the user's latest message carried: turns that mentions start use it too.
+    @ObservationIgnored private var latestContext: AgentContext?
+    /// The next message's number in the log.
+    @ObservationIgnored private var nextSeq = 0
+
+    init(backend: AgentBackend, id: UUID = UUID(), lastActivity: Date = Date()) {
+        self.backend = backend
+        self.id = id
+        self.lastActivity = lastActivity
+    }
+
+    private func itemsChanged() {
+        guard let store else { return }
+        if isResponding {
+            store.conversationReceivedOutput(self)
+        } else {
+            store.scheduleSave(self)
+        }
+    }
+
+    /// Any thread is working.
+    var isResponding: Bool { staged || generic.isRunning || threads.values.contains { $0.isRunning } }
+
+    /// The agents working right now.
+    var runningAgents: Set<UUID> { Set(threads.values.filter(\.isRunning).compactMap(\.agentID)) }
+
+    /// No messages and no agents: a new session can reuse it.
+    var isBlank: Bool { items.isEmpty && participants.isEmpty }
+
+    private var turnRunner: AgentTurnRunner { runner ?? store?.runner ?? DefaultAgentTurnRunner() }
+
+    // MARK: Participants
+
+    /// The roster of the chat's workspace.
+    var roster: AgentRoster? { workspace.map(AgentRoster.roster(for:)) }
+
+    func profile(_ id: UUID) -> AgentProfile? { roster?.agent(id: id) }
+
+    /// Participants whose agent still exists, in order; deleted ones sit out.
+    var liveParticipants: [AgentProfile] { participants.compactMap(profile) }
+
+    /// An agent deleted from the workspace still shows, as "Removed agent".
+    func name(of id: UUID) -> String { profile(id)?.name ?? "Removed agent" }
+
+    /// "Cartographer and Chronicler".
+    var participantNames: String { Self.list(participants.map(name(of:))) }
+
+    func thread(for agent: UUID) -> AgentThread {
+        if let thread = threads[agent] { return thread }
+        let thread = AgentThread(agentID: agent)
+        threads[agent] = thread
+        return thread
+    }
+
+    /// Adds the agent, or removes it if it's in the chat.
+    func toggleParticipant(_ agent: UUID, workspace: URL) {
+        if participants.contains(agent) { removeParticipant(agent) } else { addParticipant(agent, workspace: workspace) }
+    }
+
+    /// Joins `agent` from `workspace`, which the first agent fixes as the
+    /// chat's. A new thread's cursor is 0, so its first turn catches up on
+    /// the chat so far; the generic assistant is no longer addressed.
+    func addParticipant(_ agent: UUID, workspace: URL) {
+        guard !participants.contains(agent), backend != .apple else { return }
+        if self.workspace == nil { self.workspace = workspace.standardizedFileURL }
+        participants.append(agent)
+        _ = thread(for: agent)
+        store?.scheduleSave(self)
+    }
+
+    /// Stops the agent and takes it out; with none left the generic assistant answers again.
+    func removeParticipant(_ agent: UUID) {
+        participants.removeAll { $0 == agent }
+        if let thread = threads[agent] {
+            thread.pendingHuman = nil
+            thread.inbox.removeAll()
+            thread.task?.cancel()
+        }
+        store?.scheduleSave(self)
+    }
+
+    // MARK: Routing
+
+    /// The user's message. It goes to the agents it @mentions, else to
+    /// every participant, else to the generic assistant; a target that is
+    /// still replying is cut off first. The hop budget starts over, so
+    /// mentions left waiting by the last message get their turns too.
+    func send(_ question: String, context: AgentContext) {
+        let question = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !question.isEmpty else { return }
+        staged = false
+        let live = liveParticipants
+        let mentioned = AgentMentions.mentioned(in: question, among: live.map { ($0.id, $0.name) })
+        let targets = live.isEmpty ? [generic] : (mentioned.isEmpty ? live.map(\.id) : mentioned).map(thread(for:))
+        // What a target being cut off has said comes before the message in the log.
+        for thread in targets where thread.isRunning { seal(thread) }
+        let key = Self.key(for: context)
+        lastActivity = Date()
+        isUnread = false
+        items.append(Item(kind: .user, text: question, detail: key == lastContextKey ? nil : context.label, seq: takeSeq()))
+        lastContextKey = key
+        latestContext = context
+        hops = 0
+        for thread in targets { request(thread, direct: live.count <= 1 || !mentioned.isEmpty) }
+        for profile in live where !targets.contains(where: { $0.agentID == profile.id }) { schedule(thread(for: profile.id)) }
+    }
+
+    /// Stops every thread and drops the turns mentions had queued. What
+    /// they haven't read stays unread, for their next turn.
+    func stop() {
+        staged = false
+        for thread in [generic] + threads.values {
+            thread.pendingHuman = nil
+            thread.inbox.removeAll()
+            if thread.isRunning {
+                thread.wasInterrupted = true
+                thread.task?.cancel()
+            }
+        }
+    }
+
+    /// The user wrote to `thread`. If it's replying, that turn is cancelled
+    /// and the new one starts once it has actually finished.
+    private func request(_ thread: AgentThread, direct: Bool) {
+        thread.pendingHuman = direct || thread.pendingHuman == true
+        if thread.isRunning {
+            thread.wasInterrupted = true
+            thread.task?.cancel()
+        } else {
+            schedule(thread)
+        }
+    }
+
+    /// Starts `thread`'s next turn if it's free and has one: the user's
+    /// message, or mentions while the hop budget lasts. Mentions never
+    /// interrupt; a busy agent gets them when its turn ends.
+    private func schedule(_ thread: AgentThread) {
+        guard !thread.isRunning else { return }
+        if let agent = thread.agentID, !participants.contains(agent) || profile(agent) == nil {
+            thread.pendingHuman = nil
+            thread.inbox.removeAll()
+            return
+        }
+        var reason = AgentTurnPrompt.Reason(human: thread.pendingHuman, interrupted: thread.wasInterrupted)
+        if reason.human == nil {
+            guard !thread.inbox.isEmpty, hops < Self.hopBudget else { return }
+            hops += 1
+        }
+        var seen = Set<UUID>()
+        reason.mentionedBy = thread.inbox.filter { seen.insert($0).inserted }.map(name(of:))
+        thread.pendingHuman = nil
+        thread.inbox.removeAll()
+        startTurn(thread, reason: reason)
+    }
+
+    /// The chat's log from message `cursor` on, leaving out `thread`'s own:
+    /// complete messages in order, an agent's turn (its text split around
+    /// tool rows) counting as one.
+    func messages(from cursor: Int, for thread: AgentThread) -> [AgentTurnPrompt.Message] {
+        var texts: [Int: (name: String, parts: [String])] = [:]
+        for item in items {
+            guard let seq = item.seq, seq >= cursor else { continue }
+            let own = thread.agentID.map { item.author == $0 } ?? (item.kind == .assistant && item.author == nil)
+            guard !own else { continue }
+            let name = item.kind == .user ? "User" : item.author.map(name(of:)) ?? "Assistant"
+            texts[seq, default: (name, [])].parts.append(item.text)
+        }
+        return texts.keys.sorted().map { AgentTurnPrompt.Message(name: texts[$0]!.name, text: texts[$0]!.parts.joined(separator: "\n\n")) }
+    }
+
+    /// Numbers what `thread`'s running turn has said so far as its message.
+    private func seal(_ thread: AgentThread) {
+        let ids = Set(thread.turnItems)
+        let indices = items.indices.filter { ids.contains(items[$0].id) && items[$0].kind == .assistant && items[$0].seq == nil
+            && !items[$0].isPass && !items[$0].text.isEmpty }
+        guard !indices.isEmpty else { return }
+        let seq = takeSeq()
+        for index in indices { items[index].seq = seq }
+    }
+
+    private func takeSeq() -> Int {
+        defer { nextSeq += 1 }
+        return nextSeq
+    }
+
+    // MARK: Turns
+
+    private func startTurn(_ thread: AgentThread, reason: AgentTurnPrompt.Reason) {
+        let profile = thread.agentID.flatMap(profile)
+        var context = latestContext ?? AgentContext(kind: .home, title: "Catalog", workingDirectory: workspace ?? AgentSession.defaultDirectory)
+        // Agents work in their workspace, whatever the window has open.
+        if profile != nil, let workspace { context.workingDirectory = workspace }
+        let unseen = messages(from: thread.cursor, for: thread)
+        // The generic assistant's plain turn reads as it always has: just the question.
+        let question = profile == nil && unseen.count == 1 && unseen[0].name == "User" && !reason.interrupted ? unseen[0].text : nil
+        let body = question ?? AgentTurnPrompt.body(unseen, reason: reason)
+        thread.cursor = nextSeq
+        thread.began()
+        let backend = backend
+        thread.task = Task { [weak self] in
+            guard let self else { return }
+            do {
+                if backend == .apple {
+                    guard profile == nil else { throw AssistantError.api(AgentBackend.agentsUnsupported) }
+                    if let reason = AppleAssistant.unavailableReason { throw AssistantError.appleUnavailable(reason) }
+                    try await runApple(thread, context: context)
+                } else {
+                    try await runModel(thread, profile: profile, body: body, context: context)
+                }
+            } catch is CancellationError {
+            } catch let error as URLError where error.code == .cancelled {
+            } catch {
+                if !Task.isCancelled { append(Item(kind: .error, text: error.localizedDescription, author: thread.agentID), to: thread) }
+            }
+            finishTurn(thread, cancelled: Task.isCancelled, directory: context.workingDirectory)
+        }
+    }
+
+    /// Wraps up a turn: stopped steps marked, a pass dropped, the reply
+    /// numbered into the log, and (unless cut off) its @mentions of other
+    /// participants delivered as pings. Then whatever waits for the thread runs.
+    private func finishTurn(_ thread: AgentThread, cancelled: Bool, directory: URL) {
+        let ids = Set(thread.turnItems)
+        var updated = items
+        for index in updated.indices where ids.contains(updated[index].id) {
+            if updated[index].status == .running {
+                updated[index].status = .failed
+                updated[index].detail = "Stopped"
+            }
+            // Media the replies mention, once their text is complete.
+            if updated[index].kind == .assistant && updated[index].media.isEmpty {
+                updated[index].media = AgentMediaParser.references(inText: updated[index].text, directory: directory)
+            }
+        }
+        updated.removeAll { ids.contains($0.id) && ($0.isPass || $0.kind == .assistant && $0.text.isEmpty) }
+        let reply = updated.indices.filter { ids.contains(updated[$0].id) && updated[$0].kind == .assistant }
+        let unnumbered = reply.filter { updated[$0].seq == nil }
+        if !unnumbered.isEmpty {
+            let seq = takeSeq()
+            for index in unnumbered { updated[index].seq = seq }
+        }
+        items = updated
+        closeOutHistory(thread)
+        thread.ended()
+        if !cancelled, let author = thread.agentID {
+            let text = reply.map { updated[$0].text }.joined(separator: "\n\n")
+            let others = liveParticipants.filter { $0.id != author }
+            for agent in AgentMentions.mentioned(in: text, among: others.map { ($0.id, $0.name) }) {
+                let target = self.thread(for: agent)
+                target.inbox.append(author)
+                schedule(target)
+            }
+        }
+        schedule(thread)
+        store?.save(self)
+    }
+
+    /// A cancelled tool round leaves tool_use blocks without results; the
+    /// API would reject the next turn, so close them out.
+    private func closeOutHistory(_ thread: AgentThread) {
+        guard let last = thread.history.last, last["role"] as? String == "assistant",
+              let content = last["content"] as? [[String: Any]] else { return }
+        let pending = content.filter { $0["type"] as? String == "tool_use" }.compactMap { $0["id"] as? String }
+        guard !pending.isEmpty else { return }
+        thread.history.append(["role": "user", "content": pending.map {
+            ["type": "tool_result", "tool_use_id": $0, "content": "Stopped by the user.", "is_error": true] as [String: Any]
+        }])
+    }
+
+    private func append(_ item: Item, to thread: AgentThread) {
+        items.append(item)
+        thread.turnItems.append(item.id)
+        thread.activeItem = item.id
+    }
+
+    private func update(_ id: UUID, _ change: (inout Item) -> Void) {
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+        change(&items[index])
+    }
+
+    /// Resumes the CLI's session; when the CLI no longer has it (a chat
+    /// from an earlier launch, or another folder), starts a fresh one.
+    private func runModel(_ thread: AgentThread, profile: AgentProfile?, body: String, context: AgentContext) async throws {
+        let systemPrompt: String
+        if let profile, let workspace {
+            // Rebuilt every turn, so edits to the agent, the roster or the chat apply.
+            systemPrompt = AgentPrompt.system(for: profile, participants: liveParticipants, roster: roster?.agents ?? [], workspace: workspace)
+        } else {
+            systemPrompt = backend == .claudeAPI ? AgentPrompt.system : AgentCLIPrompt.instructions
+        }
+        let isCLI = backend != .claudeAPI
+        if isCLI { try FileManager.default.createDirectory(at: context.workingDirectory, withIntermediateDirectories: true) }
+        let resuming = thread.cliSessionID != nil
+        do {
+            try await runTurn(thread, body: body, context: context, systemPrompt: systemPrompt)
+        } catch AssistantError.api(let message) where isCLI && resuming && AgentCLISession.isMissing(message) && thread.turnItems.isEmpty {
+            thread.resetSession()
+            try await runTurn(thread, body: body, context: context, systemPrompt: systemPrompt)
+        }
+    }
+
+    private func runTurn(_ thread: AgentThread, body: String, context: AgentContext, systemPrompt: String) async throws {
+        var images: [URL] = []
+        if context.kind == .image, let url = context.fileURL {
+            if backend.isCodex || backend == .claudeAPI && thread.sentImages.insert(url.path).inserted { images = [url] }
+        }
+        let contextBlock = backend == .claudeAPI ? contextText(context, thread: thread)
+            : cliContextText(context, thread: thread, systemPrompt: systemPrompt)
+        let request = AgentTurnRequest(backend: backend, prompt: contextBlock + "\n\n" + body, systemPrompt: systemPrompt,
+                                       sessionID: thread.cliSessionID, history: thread.history,
+                                       directory: context.workingDirectory, extraDirectory: Self.extraDirectory(context),
+                                       images: images, openFile: context.fileURL) { [weak self] url in
+            (self?.origin ?? self?.store?.frontmost)?.openFile?(url)
+        }
+        var textItems: [String: UUID] = [:]
+        var toolItems: [String: UUID] = [:]
+        var failure: String?
+        let author = thread.agentID
+        try await turnRunner.run(request) { [weak self] event in
+            guard let self else { return }
+            switch event {
+            case .session(let id):
+                thread.cliSessionID = id
+            case .history(let history):
+                thread.history = history
+            case .text(let key, let delta):
+                if let id = textItems[key] {
+                    update(id) { $0.text += delta }
+                } else {
+                    let item = Item(kind: .assistant, text: delta, author: author)
+                    textItems[key] = item.id
+                    append(item, to: thread)
+                }
+            case .fullText(let key, let text):
+                if let id = textItems[key] {
+                    update(id) { $0.text = text }
+                } else {
+                    let item = Item(kind: .assistant, text: text, author: author)
+                    textItems[key] = item.id
+                    append(item, to: thread)
+                }
+            case .toolStarted(let key, let label):
+                guard toolItems[key] == nil else { return }
+                let item = Item(kind: .tool, text: label, status: .running, author: author)
+                toolItems[key] = item.id
+                append(item, to: thread)
+            case .toolUpdated(let key, let label, let url):
+                if let id = toolItems[key] { update(id) { $0.text = label; $0.url = url ?? $0.url } }
+            case .toolFinished(let key, let failed, let changedFiles):
+                if let id = toolItems[key] {
+                    update(id) {
+                        $0.status = failed ? .failed : .done
+                        $0.text = Self.pastTense($0.text)
+                        if failed { $0.url = nil }
+                    }
+                }
+                // The CLI wrote files itself: refresh open notes and the sidebar.
+                if changedFiles { NotificationCenter.default.post(name: .agentDidModifyFiles, object: nil, userInfo: [:]) }
+            case .toolMedia(let key, let media):
+                if let id = toolItems[key] { update(id) { $0.media = media } }
+            case .mcpStatus(let states):
+                MCPStore.shared.record(cliStatus: states)
+                for (key, state) in states.sorted(by: { $0.key < $1.key }) where state == "needs-auth" || state == "failed" {
+                    // Only Catalog's servers: the user's own Claude Code ones are theirs to manage.
+                    guard let name = MCPStore.shared.displayName(forKey: key), thread.reportedServers.insert(key).inserted else { continue }
+                    append(Item(kind: .error, text: state == "needs-auth"
+                        ? "\(name) needs you to sign in. Choose Sign In beside it in Settings (⌘,) → integrations."
+                        : "\(name) couldn’t connect. Check it in Settings (⌘,) → integrations.", author: author), to: thread)
+                }
+            case .willModify(let url):
+                NotificationCenter.default.post(name: .agentWillModifyFile, object: nil, userInfo: ["url": url])
+            case .failure(let message):
+                failure = message
+            }
+        }
+        if backend != .claudeAPI { NotificationCenter.default.post(name: .agentDidModifyFiles, object: nil, userInfo: [:]) }
+        if let failure { throw AssistantError.api(failure) }
+    }
+
+    private static func pastTense(_ label: String) -> String {
+        for (present, past) in [("Reading ", "Read "), ("Writing ", "Wrote "), ("Editing ", "Edited "), ("Running ", "Ran "),
+                                ("Finding ", "Found "), ("Searching ", "Searched "), ("Fetching ", "Fetched "),
+                                ("Updating ", "Updated "), ("Using ", "Used "), ("Loading ", "Loaded ")] where label.hasPrefix(present) {
+            return past + label.dropFirst(present.count)
+        }
+        return label
+    }
+
+    // MARK: Context
+
+    /// The open file's folder, when it lies outside the working directory.
+    private static func extraDirectory(_ context: AgentContext) -> URL? {
+        guard let file = context.fileURL, context.kind == .note || context.kind == .image else { return nil }
+        let folder = file.deletingLastPathComponent().standardizedFileURL
+        return folder.path.hasPrefix(context.workingDirectory.standardizedFileURL.path) ? nil : folder
+    }
+
+    private static func key(for context: AgentContext) -> String {
+        context.fileURL?.path ?? context.articleURL?.absoluteString ?? "\(context.kind)-\(context.title)"
+    }
+
+    /// The text when it is new to `thread` or changed since it last saw it.
+    private static func freshText(_ body: String?, context: AgentContext, thread: AgentThread) -> String? {
+        guard let body, !body.isEmpty else { return nil }
+        let key = key(for: context)
+        let digest = SHA256.hash(data: Data(body.utf8)).map { String(format: "%02x", $0) }.joined()
+        guard thread.sentDigests[key] != digest else { return nil }
+        thread.sentDigests[key] = digest
+        return body
+    }
+
+    /// The API's context block, plus the article or note text when it is
+    /// new to the thread or has changed since it was last sent.
+    private func contextText(_ context: AgentContext, thread: AgentThread) -> String {
+        let tools = AgentTools(root: context.workingDirectory, openFile: nil) { _ in }
+        var lines = ["<context>", "Working directory: \(context.workingDirectory.path)"]
+        switch context.kind {
+        case .article:
+            lines.append("Open tab: the Wikipedia article “\(context.title)” (\(context.articleURL?.absoluteString ?? ""))")
+        case .note:
+            let path = context.fileURL.map(tools.display) ?? "an unsaved note"
+            lines.append("Open tab: the Markdown note “\(context.title)” at \(path)")
+            if context.fileURL == nil {
+                lines.append("(It has no file yet; you can't edit it with tools. Offer to save a copy if useful.)")
+            }
+        case .image:
+            lines.append("Open tab: the image \(context.fileURL.map(tools.display) ?? context.title) (attached)")
+        case .home, .other:
+            lines.append("Open tab: \(context.title) (nothing is open)")
+        }
+        lines.append("</context>")
+        var text = lines.joined(separator: "\n")
+        if let body = context.text, !body.isEmpty {
+            if let fresh = Self.freshText(body, context: context, thread: thread) {
+                let tag = context.kind == .article ? "article" : "note"
+                text += "\n\n<\(tag) title=\"\(context.title)\">\n\(fresh)\n</\(tag)>"
+            } else {
+                text += "\n(The open tab's text is unchanged since you last saw it.)"
+            }
+        }
+        return text
+    }
+
+    /// The context block for a CLI turn. The CLIs read notes and images
+    /// themselves; article text is included when new or changed. Codex
+    /// gets its instructions here, in a new session and whenever they change.
+    private func cliContextText(_ context: AgentContext, thread: AgentThread, systemPrompt: String) -> String {
+        var lines = ["<context>", "Working directory: \(context.workingDirectory.path)"]
+        switch context.kind {
+        case .article:
+            lines.append("Open tab: the Wikipedia article “\(context.title)” (\(context.articleURL?.absoluteString ?? ""))")
+        case .note:
+            if let url = context.fileURL {
+                lines.append("Open tab: the Markdown note \(url.path) (saved; read it for its current text)")
+            } else {
+                lines.append("Open tab: an unsaved, untitled note (its text is below; it has no file yet)")
+            }
+        case .image:
+            lines.append("Open tab: the image \(context.fileURL?.path ?? context.title)" + (backend.isCodex ? " (attached)" : " (read it to see it)"))
+        case .home, .other:
+            lines.append("Open tab: \(context.title) (nothing is open)")
+        }
+        if backend.isCodex && (thread.cliSessionID == nil || thread.sentInstructions != systemPrompt) {
+            lines.append("")
+            lines.append(systemPrompt)
+            thread.sentInstructions = systemPrompt
+        }
+        lines.append("</context>")
+        var text = lines.joined(separator: "\n")
+        let body = context.kind == .article || (context.kind == .note && context.fileURL == nil) ? context.text : nil
+        if let fresh = Self.freshText(body, context: context, thread: thread) {
+            let tag = context.kind == .article ? "article" : "note"
+            text += "\n\n<\(tag) title=\"\(context.title)\">\n\(fresh)\n</\(tag)>"
+        }
+        return text
+    }
+
+    // MARK: Apple Intelligence
+
+    /// The generic assistant only; agents need a model that can use tools.
+    private func runApple(_ thread: AgentThread, context: AgentContext) async throws {
+        let last = items.lastIndex { $0.kind == .user } ?? items.endIndex
+        let question = last < items.endIndex ? items[last].text : ""
+        let turns = items[..<last].compactMap { item -> ChatTurn? in
+            switch item.kind {
+            case .user: return ChatTurn(role: .user, text: item.text)
+            case .assistant: return ChatTurn(role: .assistant, text: item.text)
+            default: return nil
+            }
+        }
+        let reply = Item(kind: .assistant, text: "")
+        append(reply, to: thread)
+        let source = (context.text ?? "").isEmpty ? "The reader has \(context.title) open." : context.text!
+        for try await text in AppleAssistant.stream(context: source, history: Array(turns), question: question) {
+            update(reply.id) { $0.text = text }
+        }
+    }
+
+    // MARK: Titles
+
+    /// The first message's first line; before one, the agents' names.
+    var title: String {
+        guard let first = items.first(where: { $0.kind == .user })?.text else {
+            return participants.isEmpty ? "New Session" : participantNames
+        }
+        let line = first.split(separator: "\n").first.map(String.init) ?? first
+        return line.count > 48 ? String(line.prefix(48)) + "…" : line
+    }
+
+    static func list(_ names: [String]) -> String {
+        switch names.count {
+        case 0: ""
+        case 1: names[0]
+        case 2: "\(names[0]) and \(names[1])"
+        default: names.dropLast().joined(separator: ", ") + " and " + names.last!
+        }
+    }
+
+    // MARK: Saving
+
+    /// The chat as saved: a running step (cut off by quitting) reads as stopped.
+    var record: ChatRecord {
+        var threads = [ChatRecord.genericThread: generic.record]
+        for (agent, thread) in self.threads { threads[agent.uuidString] = thread.record }
+        return ChatRecord(id: id, backend: backend.storageValue, lastActivity: lastActivity, isUnread: isUnread,
+                          items: items.map { item in
+                              var status = item.status, detail = item.detail
+                              if status == .running { status = .failed; detail = "Stopped" }
+                              return ChatRecord.Item(id: item.id, kind: item.kind.rawValue, text: item.text, detail: detail,
+                                                     status: status.rawValue, url: item.url,
+                                                     media: item.media.isEmpty ? nil : item.media.map { ChatRecord.Media(url: $0.url, kind: $0.kind.rawValue) },
+                                                     author: item.author, seq: item.seq)
+                          },
+                          threads: threads, participants: participants.isEmpty ? nil : participants, workspace: workspace)
+    }
+
+    /// A saved chat; nil when its model is unknown. Its workspace or
+    /// agents may be gone: those load as removed agents.
+    convenience init?(record: ChatRecord) {
+        guard let backend = AgentBackend(storageValue: record.backend) else { return nil }
+        self.init(backend: backend, id: record.id, lastActivity: record.lastActivity)
+        isUnread = record.isUnread
+        participants = record.participants ?? []
+        workspace = record.workspace
+        let loaded = record.items.compactMap { saved -> Item? in
+            guard let kind = Item.Kind(rawValue: saved.kind) else { return nil }
+            var item = Item(id: saved.id, kind: kind, text: saved.text, detail: saved.detail,
+                            status: Item.Status(rawValue: saved.status) ?? .done, url: saved.url,
+                            media: (saved.media ?? []).compactMap { media in
+                                AgentMedia.Kind(rawValue: media.kind).map { AgentMedia(url: media.url, kind: $0) }
+                            },
+                            author: saved.author, seq: saved.seq)
+            if item.status == .running {
+                item.status = .failed
+                item.detail = "Stopped"
+            }
+            return item
+        }
+        items = loaded.contains { $0.seq != nil } ? loaded : Self.numbered(loaded)
+        nextSeq = (items.compactMap(\.seq).max() ?? -1) + 1
+        let genericRecord = record.threads[ChatRecord.genericThread]
+        generic.cliSessionID = genericRecord?.cliSessionID
+        generic.history = (genericRecord?.history ?? []).compactMap { $0.any as? [String: Any] }
+        // Before cursors, the generic session had read everything.
+        generic.cursor = genericRecord?.cursor ?? nextSeq
+        generic.wasInterrupted = genericRecord?.interrupted ?? false
+        for (key, saved) in record.threads {
+            guard let agent = UUID(uuidString: key) else { continue }
+            threads[agent] = AgentThread(agentID: agent, record: saved)
+        }
+        for agent in participants where threads[agent] == nil { threads[agent] = AgentThread(agentID: agent) }
+    }
+
+    /// Numbers the messages of a chat saved before the log: each user
+    /// message, and each run of replies from one author, is one message.
+    static func numbered(_ items: [Item]) -> [Item] {
+        var items = items
+        var seq = -1
+        var previous: Item?
+        for index in items.indices where items[index].kind == .user || items[index].kind == .assistant {
+            let item = items[index]
+            if item.kind == .user || previous?.kind != .assistant || previous?.author != item.author { seq += 1 }
+            items[index].seq = seq
+            previous = item
+        }
+        return items
+    }
+
+    // MARK: Scripting
+
+    /// Scripting (test mode only): shows a canned exchange, as JSON
+    /// `[{"role": "user"|"assistant"|"tool", "text", "detail"?, "url"?, "media"?: [path or URL], "author"?: "Agent name"}]`
+    /// (paths are relative to the JSON file; replies' own media references
+    /// show too), without calling a model. The list may instead be the
+    /// `"items"` of `{"minutesAgo"?: N, "unread"?: Bool, "responding"?: Bool,
+    /// "participants"?: ["Agent name", …]}` to stage the chat list or a group
+    /// chat; agent names resolve in `workspace`'s roster.
+    func loadTranscript(_ url: URL, workspace: URL? = nil) {
+        guard AppState.isTesting, let data = try? Data(contentsOf: url),
+              let json = try? JSONSerialization.jsonObject(with: data) else { return }
+        let options = json as? [String: Any] ?? [:]
+        guard let entries = json as? [[String: Any]] ?? options["items"] as? [[String: Any]] else { return }
+        let roster = workspace.map(AgentRoster.roster(for:))
+        if let workspace, let names = options["participants"] as? [String] {
+            for profile in names.compactMap({ roster?.agent(named: $0) }) { addParticipant(profile.id, workspace: workspace) }
+        }
+        let kinds: [String: Item.Kind] = ["user": .user, "assistant": .assistant, "tool": .tool, "error": .error]
+        let folder = url.deletingLastPathComponent()
+        func resolve(_ path: String) -> URL {
+            path.hasPrefix("http://") || path.hasPrefix("https://") ? URL(string: path)!
+                : URL(fileURLWithPath: path, relativeTo: folder).absoluteURL
+        }
+        let loaded = entries.compactMap { entry -> Item? in
+            guard let kind = (entry["role"] as? String).flatMap({ kinds[$0] }), let text = entry["text"] as? String else { return nil }
+            var item = Item(kind: kind, text: text, detail: entry["detail"] as? String, url: (entry["url"] as? String).map(resolve))
+            item.author = (entry["author"] as? String).flatMap { roster?.agent(named: $0)?.id }
+            item.media = (entry["media"] as? [String] ?? []).compactMap { path in
+                let target = resolve(path)
+                return AgentMedia.from(target) ?? AgentMedia(url: target, kind: .image)
+            }
+            if kind == .assistant, item.media.isEmpty {
+                item.media = AgentMediaParser.references(inText: text, directory: folder)
+            }
+            return item
+        }
+        items = Self.numbered(loaded)
+        nextSeq = (items.compactMap(\.seq).max() ?? -1) + 1
+        for thread in [generic] + threads.values { thread.cursor = nextSeq }
+        if let minutes = options["minutesAgo"] as? Double { lastActivity = Date().addingTimeInterval(-minutes * 60) }
+        if let unread = options["unread"] as? Bool { isUnread = unread }
+        if options["responding"] as? Bool == true { staged = true }
+    }
+}
