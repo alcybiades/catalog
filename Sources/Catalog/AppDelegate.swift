@@ -116,7 +116,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if args.contains("--media"), let controller = keyController, let root = controller.workspace?.root {
             controller.browse(root)
         }
-        if let path = value(after: "--transcript") { AgentStore.shared.current.loadTranscript(URL(fileURLWithPath: path)) }
+        // `--transcript` may repeat, or name a folder of transcripts: one chat each.
+        let transcripts = args.indices.dropLast().filter { args[$0] == "--transcript" }.map { URL(fileURLWithPath: args[$0 + 1]) }
+        if !transcripts.isEmpty { AgentStore.shared.loadTranscripts(transcripts) }
         // `--lightbox N` (test mode) opens the transcript's Nth media item (from 1) large.
         if AppState.isTesting, let number = value(after: "--lightbox").flatMap(Int.init) {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [self] in
@@ -127,6 +129,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if args.contains("--assistant") || args.contains("--assistant-docked") || value(after: "--ask") != nil || value(after: "--transcript") != nil {
             controllers.forEach { $0.setAgentOpen(true, docked: args.contains("--assistant-docked")) }
+        }
+        // `--chat-list` (test mode) opens the assistant's chat list.
+        if AppState.isTesting, args.contains("--chat-list") {
+            if !controllers.contains(where: \.agentOpen) { controllers.forEach { $0.setAgentOpen(true) } }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [self] in keyController?.agent.requestChatList() }
         }
         if let offset = value(after: "--scroll").flatMap(Double.init) {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [self] in keyController?.scrollPage(to: CGFloat(offset)) }
@@ -292,7 +299,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Windows share the assistant, so its replies stop only with the app.
     func applicationWillTerminate(_ notification: Notification) {
-        AgentStore.shared.stopAll()
+        let store = AgentStore.shared
+        let running = store.conversations.filter(\.isResponding)
+        store.stopAll()
+        // Replies cut off by quitting are saved as stopped.
+        store.flush()
+        running.forEach(store.save)
+        store.archive?.waitForWrites()
     }
 
     // MARK: - Windows

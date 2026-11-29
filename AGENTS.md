@@ -40,7 +40,14 @@
   docked one; `--transcript file.json` (test mode only) preloads a canned
   conversation, as in `Support/Showcase/transcript.json`, without calling a
   model (an entry's `"media": [path or URL, …]` shows images and videos under
-  it; replies' own media links show too); `--lightbox N` opens the
+  it; replies' own media links show too). `--transcript` may repeat or name a
+  folder (each `.json` in it, by name) to preload one chat per file, the first
+  current; a file may also be `{"items": [entries], "minutesAgo"?: N,
+  "unread"?: true, "responding"?: true}` to stage the chat list's times, unread
+  dots and spinners. `--chat-list` (test mode) opens the chat list after
+  launch (snapshots save it as `path-child1.png`). Test-mode chats are saved
+  to a per-run temporary folder, never `Application Support/Catalog/Chats`;
+  `--lightbox N` opens the
   transcript's Nth media item in the lightbox (snapshots also save windows
   over the window as `path-child1.png`, …), and `CATALOG_MEDIA_LOG=path` logs
   media loading and lightbox steps; `--mcp-servers file.json` (test mode only)

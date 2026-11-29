@@ -1752,6 +1752,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
 
     private func setChatMode(_ mode: WindowChrome.ChatMode, animated: Bool = true) {
         guard mode != chrome.chatMode else { return }
+        ChatListPopover.dismiss()
         if mode != .closed { agentPrefersDocked = mode == .docked }
         chrome.chatMorphAnimated = animated
         chrome.chatMode = mode
@@ -1903,6 +1904,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         if agent.contextLabel != context.label { agent.contextLabel = context.label }
         if agent.contextKind != context.kind { agent.contextKind = context.kind }
         if agent.workingDirectory != context.workingDirectory { agent.workingDirectory = context.workingDirectory }
+        if agent.workspaceRoot != workspace?.root { agent.workspaceRoot = workspace?.root }
     }
 
     // MARK: - Live reload
