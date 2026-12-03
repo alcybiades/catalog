@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import AVKit
+import PDFKit
 import UniformTypeIdentifiers
 
 /// The media under a message or tool step: one large preview, or a row of
@@ -52,11 +53,12 @@ struct AgentMediaThumbnail: View {
                     Image(decorative: image, scale: 1)
                         .resizable()
                         .interpolation(.high)
-                        .aspectRatio(contentMode: .fill)
+                        // A page shows whole; a photo fills its tile.
+                        .aspectRatio(contentMode: media.kind == .pdf ? .fit : .fill)
                         .transition(.opacity)
                 } else if failed {
                     VStack(spacing: 6) {
-                        Image(systemName: media.kind == .video ? "film" : "photo")
+                        Image(systemName: media.kind == .video ? "film" : media.kind == .pdf ? "doc.richtext" : "photo")
                             .font(.system(size: 20, weight: .light))
                         Text(media.url.lastPathComponent.isEmpty ? (media.url.host() ?? "") : media.url.lastPathComponent)
                             .font(WikiTheme.interface(size: 10.5))
@@ -80,6 +82,17 @@ struct AgentMediaThumbnail: View {
             .aspectRatio(size == nil ? aspect : 1, contentMode: .fit)
             .frame(maxHeight: size == nil ? 240 : nil)
             .clipShape(shape)
+            .overlay(alignment: .bottomLeading) {
+                if media.kind == .pdf, image != nil {
+                    // A page could be an image of one: say it's a PDF.
+                    Text("PDF")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6).padding(.vertical, 2.5)
+                        .background(.black.opacity(0.5), in: Capsule())
+                        .padding(7)
+                }
+            }
             .overlay(shape.strokeBorder(WikiTheme.hairline, lineWidth: 1))
             .overlay(shape.strokeBorder(WikiTheme.foreground.opacity(hovering ? 0.18 : 0), lineWidth: 1))
             .contentShape(shape)
@@ -153,7 +166,8 @@ enum AgentMediaActions {
 // MARK: - Lightbox
 
 /// The conversation's media, large, over the window: images fit and zoom
-/// (pinch, scroll with ⌘, double-click), videos play with controls. Escape
+/// (pinch, scroll with ⌘, double-click), videos play with controls, PDFs
+/// scroll through their pages and zoom. Escape
 /// or a click outside closes it; the arrow keys step through the media.
 @MainActor
 final class AgentLightbox {
@@ -262,6 +276,7 @@ private struct LightboxView: View {
                     switch item.kind {
                     case .image: ZoomableImage(url: file)
                     case .video: VideoPlayerView(url: file)
+                    case .pdf: LightboxPDF(url: file)
                     }
                 } else if loading {
                     ProgressView().controlSize(.large).tint(.white)
@@ -383,6 +398,93 @@ private struct ZoomableImage: NSViewRepresentable {
                     AgentMediaLoader.log("lightbox image \(image.map { "\(Int($0.size.width))x\(Int($0.size.height))" } ?? "failed") fit=\(Int(scroll.contentSize.width))x\(Int(scroll.contentSize.height))")
                 }
             }
+        }
+    }
+}
+
+/// A PDF, scrolling through its pages fit to the width; pinch or ⌘-scroll
+/// zooms. It reads off the main thread and says so when it can't show the file.
+private struct LightboxPDF: View {
+    let url: URL
+    @State private var document: PDFDocument?
+    @State private var problem: String?
+
+    var body: some View {
+        Group {
+            if let document {
+                LightboxPDFView(document: document)
+            } else if let problem {
+                VStack(spacing: 10) {
+                    Image(systemName: "lock.doc").font(.system(size: 26, weight: .light))
+                    Text(problem).font(WikiTheme.interface(size: 13)).multilineTextAlignment(.center)
+                    Button("Open in Default App") { NSWorkspace.shared.open(url) }.buttonStyle(.glass)
+                }
+                .foregroundStyle(.white.opacity(0.85))
+            } else {
+                ProgressView().controlSize(.large).tint(.white)
+            }
+        }
+        .task(id: url) {
+            document = nil
+            problem = nil
+            let loaded = await Task.detached(priority: .userInitiated) { PDFDocument(url: url).map(SendableBox.init) }.value?.value
+            guard !Task.isCancelled else { return }
+            if let loaded, loaded.isLocked {
+                problem = "“\(url.lastPathComponent)” is protected by a password."
+            } else if let loaded, loaded.pageCount > 0 {
+                document = loaded
+            } else {
+                problem = "“\(url.lastPathComponent)” can’t be opened."
+            }
+            AgentMediaLoader.log("lightbox pdf \(loaded.map { "\($0.pageCount) pages\($0.isLocked ? " locked" : "")" } ?? "failed") \(url.lastPathComponent)")
+        }
+    }
+}
+
+private struct SendableBox<T>: @unchecked Sendable {
+    let value: T
+    init(_ value: T) { self.value = value }
+}
+
+private struct LightboxPDFView: NSViewRepresentable {
+    let document: PDFDocument
+
+    func makeNSView(context: Context) -> LightboxPDFNSView {
+        let view = LightboxPDFNSView()
+        view.displayMode = .singlePageContinuous
+        view.displayDirection = .vertical
+        view.displaysPageBreaks = true
+        view.pageBreakMargins = NSEdgeInsets(top: 8, left: 0, bottom: 8, right: 0)
+        view.maxScaleFactor = 8
+        view.pending = document
+        return view
+    }
+
+    func updateNSView(_ view: LightboxPDFNSView, context: Context) {
+        if view.document !== document, view.pending !== document { view.pending = document; view.needsLayout = true }
+    }
+}
+
+/// Takes its document once it has a size, so PDFKit fits the pages to
+/// that width rather than to an empty frame; draws no backdrop of its own.
+final class LightboxPDFNSView: PDFView {
+    var pending: PDFDocument?
+    override func layout() {
+        super.layout()
+        guard let document = pending, bounds.width > 0, bounds.height > 0 else { return }
+        pending = nil
+        self.document = document
+        autoScales = true
+        backgroundColor = .clear
+        for scroll in CatalogPDFView.scrollViews(in: self) {
+            scroll.drawsBackground = false
+            scroll.automaticallyAdjustsContentInsets = false
+            scroll.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
+        }
+        // Start at the first page's top.
+        layoutDocumentView()
+        if let documentView {
+            documentView.scroll(NSPoint(x: 0, y: documentView.isFlipped ? 0 : documentView.bounds.maxY))
         }
     }
 }

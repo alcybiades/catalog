@@ -580,8 +580,8 @@ private final class BrowserItem: NSCollectionViewItem {
     }
 }
 
-/// Finder's pictures of files that aren't images: Quick Look thumbnails (a
-/// page of a note, a PDF's cover) or else the file's icon, cached by
+/// Finder's pictures of files that aren't images or PDFs: Quick Look
+/// thumbnails (a page of a note) or else the file's icon, cached by
 /// version. Type icons stand in while they load.
 enum FileIcons {
     private static let cache: NSCache<NSString, CGImage> = {
@@ -591,11 +591,14 @@ enum FileIcons {
     }()
     private static var imageTypes: [String: Bool] = [:]
 
+    /// Images, and PDFs (their first page), go through ImageLoader's cached
+    /// thumbnail pipeline; everything else asks Quick Look.
     static func isImage(_ node: FileNode) -> Bool {
         guard !node.isDirectory else { return false }
         let ext = node.url.pathExtension.lowercased()
         if let known = imageTypes[ext] { return known }
-        let image = UTType(filenameExtension: ext)?.conforms(to: .image) == true
+        let type = UTType(filenameExtension: ext)
+        let image = type?.conforms(to: .image) == true || type?.conforms(to: .pdf) == true
         imageTypes[ext] = image
         return image
     }

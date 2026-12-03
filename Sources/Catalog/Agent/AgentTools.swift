@@ -13,7 +13,7 @@ extension Notification.Name {
 
 /// What the assistant can see of the window when a message is sent.
 struct AgentContext {
-    enum Kind { case article, note, image, home, other }
+    enum Kind { case article, note, image, pdf, home, other }
 
     var kind: Kind
     var title: String
@@ -27,7 +27,7 @@ struct AgentContext {
     var label: String {
         switch kind {
         case .article: return title
-        case .note, .image: return fileURL?.lastPathComponent ?? title
+        case .note, .image, .pdf: return fileURL?.lastPathComponent ?? title
         case .home, .other: return title
         }
     }
@@ -67,7 +67,7 @@ struct AgentTools {
               "recursive": ("boolean", "Include subfolders (up to 400 entries).")],
              required: []),
         tool("read_file",
-             "Read a text file (Markdown, plain text, code). Images are returned as images.",
+             "Read a text file (Markdown, plain text, code). Images are returned as images, and PDFs as documents.",
              ["path": ("string", "File path, relative to the working directory.")],
              required: ["path"]),
         tool("search_files",
@@ -231,6 +231,14 @@ struct AgentTools {
             }
             return ToolOutcome(content: [AgentImage.block(data)], summary: "Viewed \(display(url))", url: url)
         }
+        if FileKind.classify(url) == .pdf {
+            switch AgentDocument.block(url) {
+            case .success(let block):
+                return ToolOutcome(content: [block], summary: "Read \(display(url))", url: url)
+            case .failure(let problem):
+                throw ToolError(message: "Couldn’t read the PDF \(display(url)): \(problem.message)")
+            }
+        }
         let data = try Data(contentsOf: url)
         guard let text = String(data: data, encoding: .utf8) else {
             throw ToolError(message: "\(display(url)) isn’t a UTF-8 text file (\(data.count) bytes).")
@@ -388,5 +396,36 @@ enum AgentImage {
 
     static func block(_ jpeg: Data) -> [String: Any] {
         ["type": "image", "source": ["type": "base64", "media_type": "image/jpeg", "data": jpeg.base64EncodedString()]]
+    }
+}
+
+/// PDFs sent to Claude: the file itself, base64 in a `document` block,
+/// within the Messages API's limits (32 MB a request, base64 included, and
+/// 600 pages). Locked PDFs can't be read there, so they aren't sent.
+enum AgentDocument {
+    static let maxBytes = 20 * 1024 * 1024
+    static let maxPages = 600
+
+    struct Problem: Error { let message: String }
+
+    /// Why `url` can't be attached, or nil when it can.
+    static func problem(_ url: URL) -> String? {
+        let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber
+        guard let size else { return "it can’t be read" }
+        if size.intValue > maxBytes {
+            return "it’s \(ByteCountFormatter.string(fromByteCount: size.int64Value, countStyle: .file)), over the \(maxBytes / 1024 / 1024) MB that can be attached"
+        }
+        guard let document = CGPDFDocument(url as CFURL) else { return "it’s damaged or not a PDF" }
+        if document.isEncrypted, !document.isUnlocked, !document.unlockWithPassword("") { return "it’s protected by a password" }
+        if document.numberOfPages > maxPages { return "it has \(document.numberOfPages) pages, over the \(maxPages) that can be attached" }
+        if document.numberOfPages == 0 { return "it has no pages" }
+        return nil
+    }
+
+    static func block(_ url: URL) -> Result<[String: Any], Problem> {
+        if let problem = problem(url) { return .failure(Problem(message: problem)) }
+        guard let data = try? Data(contentsOf: url) else { return .failure(Problem(message: "it can’t be read")) }
+        return .success(["type": "document", "title": url.lastPathComponent,
+                         "source": ["type": "base64", "media_type": "application/pdf", "data": data.base64EncodedString()]])
     }
 }

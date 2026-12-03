@@ -135,6 +135,12 @@ final class EditorTextView: NSTextView {
             }
             return
         }
+        // A click on an embedded PDF's page opens the PDF in a tab, as a
+        // click on a link does (Option-click places the caret instead).
+        if !event.modifierFlags.contains(.option), let embed = imageEmbed(at: point), embed.isPDF, embed.url.isFileURL {
+            onOpenReference?(FileReference.encode(embed.url.path))
+            return
+        }
         // Command-click anywhere on an embedded quote opens its source; a
         // plain click edits the quoted text like any other.
         if event.modifierFlags.contains(.command), !event.modifierFlags.contains(.option),
@@ -1753,11 +1759,12 @@ final class EditorTextView: NSTextView {
             item.target = self
             item.representedObject = url
         }
-        add("Copy Image", #selector(copyEmbeddedImage(_:)))
+        let noun = PDFThumbnail.isPDF(url) ? "PDF" : "Image"
+        add("Copy \(noun)", #selector(copyEmbeddedImage(_:)))
         add("Copy as Embedded Quote", #selector(copyEmbeddedImageQuote(_:)))
         menu.addItem(.separator())
         if url.isFileURL {
-            add("Open Image", #selector(openEmbeddedImage(_:)))
+            add("Open \(noun)", #selector(openEmbeddedImage(_:)))
             add("Reveal in Finder", #selector(revealEmbeddedImage(_:)))
         } else {
             add("Copy Image Address", #selector(copyEmbeddedImageAddress(_:)))

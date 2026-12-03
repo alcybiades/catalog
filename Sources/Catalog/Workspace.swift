@@ -150,10 +150,11 @@ enum FileReference {
 
 enum FileKind {
     /// `wiki` tabs hold a Wikipedia page rather than a file; classify never returns it.
-    case markdown, image, unsupported, folder, wiki
+    case markdown, image, pdf, unsupported, folder, wiki
     static func classify(_ url: URL) -> FileKind {
         if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true { return .folder }
         if ["md", "markdown", "txt"].contains(url.pathExtension.lowercased()) { return .markdown }
+        if PDFThumbnail.isPDF(url) { return .pdf }
         if let type = UTType(filenameExtension: url.pathExtension), type.conforms(to: .image) { return .image }
         return .unsupported
     }

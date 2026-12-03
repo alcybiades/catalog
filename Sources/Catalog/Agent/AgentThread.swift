@@ -22,6 +22,9 @@ struct AgentTurnRequest {
     var extraDirectory: URL?
     /// Images attached to the message.
     var images: [URL]
+    /// PDFs attached to the message (the Claude API only; the CLIs read
+    /// them from disk).
+    var documents: [URL] = []
     /// The open note or image, which the API's tools may edit wherever it is.
     var openFile: URL?
     /// Opens a file in a tab (the API's file tools).
@@ -65,7 +68,9 @@ enum ClaudeAPITurn {
     static func run(_ request: AgentTurnRequest, apiKey: String, mcp: MCPLaunch,
                     onEvent: @MainActor (AgentStreamEvent) -> Void) async throws {
         var history = request.history
-        var content: [[String: Any]] = [["type": "text", "text": request.prompt]]
+        // Documents go before the text that asks about them.
+        var content: [[String: Any]] = request.documents.compactMap { try? AgentDocument.block($0).get() }
+        content.append(["type": "text", "text": request.prompt])
         for url in request.images {
             if let image = NSImage(contentsOf: url), let jpeg = AgentImage.jpeg(image) { content.append(AgentImage.block(jpeg)) }
         }

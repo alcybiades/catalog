@@ -189,8 +189,10 @@ final class ImageLoader {
                     self.memory.insert(cached, for: version); return cached
                 }
                 guard operation?.isCancelled == false,
-                      let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
-                      let image = Self.decode(source, pixels: pixels), operation?.isCancelled == false else { return nil }
+                      let image = PDFThumbnail.isPDF(url) ? PDFThumbnail.render(url, pixels: pixels)
+                        : CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)
+                            .flatMap({ Self.decode($0, pixels: pixels) }),
+                      operation?.isCancelled == false else { return nil }
                 self.record { $0.thumbnailDecodes += 1 }
                 self.memory.insert(image, for: version)
                 if let data = Self.png(image), operation?.isCancelled == false { self.disk.write(data, key: version) }
@@ -267,5 +269,65 @@ final class ImageLoader {
         guard let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else { return nil }
         CGImageDestinationAddImage(destination, image, nil)
         return CGImageDestinationFinalize(destination) ? data as Data : nil
+    }
+}
+
+/// A PDF's first page as a picture: the thumbnail pipeline's decoder for
+/// PDFs (browser tiles, note embeds, the assistant's transcript). Runs off
+/// the main thread; CoreGraphics parses only the page it draws.
+enum PDFThumbnail {
+    static func isPDF(_ url: URL) -> Bool {
+        let ext = url.pathExtension.lowercased()
+        if ext == "pdf" { return true }
+        return !ext.isEmpty && UTType(filenameExtension: ext)?.conforms(to: .pdf) == true
+    }
+
+    /// Opens the document, unlocking one that only has an owner password
+    /// (which restricts permissions, not reading). Nil when it can't be
+    /// read: corrupt, empty, or locked with a password.
+    static func document(_ url: URL) -> CGPDFDocument? {
+        guard let document = CGPDFDocument(url as CFURL) else { return nil }
+        if document.isEncrypted, !document.isUnlocked, !document.unlockWithPassword("") { return nil }
+        return document.numberOfPages > 0 ? document : nil
+    }
+
+    /// Pages in the file; nil when it can't be read.
+    static func pageCount(_ url: URL) -> Int? { document(url)?.numberOfPages }
+
+    /// The first page, its longer side `pixels` long, on white (pages are
+    /// often transparent) with a hairline edge, so a white page still
+    /// reads as a page on a light background.
+    static func render(_ url: URL, pixels: Int) -> CGImage? {
+        guard let page = document(url)?.page(at: 1) else { return nil }
+        return render(page, pixels: pixels)
+    }
+
+    static func render(_ page: CGPDFPage, pixels: Int) -> CGImage? {
+        let box = page.getBoxRect(.cropBox)
+        let quarterTurns = (((Int(page.rotationAngle) % 360) + 360) % 360) / 90
+        let size = quarterTurns % 2 == 1 ? CGSize(width: box.height, height: box.width) : box.size
+        guard size.width > 0, size.height > 0 else { return nil }
+        let scale = CGFloat(max(1, pixels)) / max(size.width, size.height)
+        let width = max(1, Int((size.width * scale).rounded())), height = max(1, Int((size.height * scale).rounded()))
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        context.interpolationQuality = .high
+        context.saveGState()
+        context.scaleBy(x: CGFloat(width) / size.width, y: CGFloat(height) / size.height)
+        // The target is the (rotated) box's own size, so this only turns
+        // and moves the page; the scale above sizes it.
+        context.concatenate(page.getDrawingTransform(.cropBox, rect: CGRect(origin: .zero, size: size),
+                                                     rotate: 0, preserveAspectRatio: true))
+        context.clip(to: box)
+        context.drawPDFPage(page)
+        context.restoreGState()
+        let line = max(1, CGFloat(min(width, height)) / 400)
+        context.setStrokeColor(CGColor(gray: 0, alpha: 0.16))
+        context.setLineWidth(line)
+        context.stroke(CGRect(x: 0, y: 0, width: width, height: height).insetBy(dx: line / 2, dy: line / 2))
+        return context.makeImage()
     }
 }

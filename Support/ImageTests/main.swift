@@ -143,5 +143,68 @@ check("cancelled cells never receive late images", offscreenCallbacks == 0)
 print(String(format: "12 original-to-thumbnail decodes: %.3fs; cached thumbnail bytes: %d", Date().timeIntervalSince(begin), loader.cachedThumbnailBytes))
 check("original request cancellation is supported", { let request = loader.original(original) { _ in check("cancelled original callback suppressed", false) }; request.cancel(); return request.isCancelled }())
 RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+
+// PDFs: the first page, through the same cached, cancellable pipeline.
+/// Writes a PDF of `pages` US Letter pages; page 1 is red at the top.
+func writePDF(_ url: URL, pages: Int, rotate: Int = 0, password: String? = nil) {
+    var box = CGRect(x: 0, y: 0, width: 612, height: 792)
+    var info: [CFString: Any] = [:]
+    if let password { info[kCGPDFContextUserPassword] = password; info[kCGPDFContextOwnerPassword] = password }
+    let context = CGContext(url as CFURL, mediaBox: &box, info as CFDictionary)!
+    for index in 0..<pages {
+        let pageInfo: [CFString: Any] = rotate != 0 ? ["Rotate" as CFString: rotate] : [:]
+        context.beginPDFPage(pageInfo as CFDictionary)
+        context.setFillColor(CGColor(red: index == 0 ? 0.9 : 0.1, green: 0.1, blue: 0.1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 692, width: 612, height: 100))
+        context.endPDFPage()
+    }
+    context.closePDF()
+}
+let pdf = fixture.appendingPathComponent("Paper.pdf")
+writePDF(pdf, pages: 3)
+check("PDFs are recognised by extension, any case", PDFThumbnail.isPDF(pdf) && PDFThumbnail.isPDF(URL(fileURLWithPath: "/x/A.PDF"))
+      && !PDFThumbnail.isPDF(original))
+check("PDF page count", PDFThumbnail.pageCount(pdf) == 3)
+var pdfThumb: CGImage?
+loaded = false
+let decodesBeforePDF = loader.statistics.thumbnailDecodes
+loader.thumbnail(pdf, pixels: 384) { pdfThumb = $0; loaded = true }
+waitFor("PDF thumbnail", { loaded })
+check("PDF thumbnail is the page's shape, longer side bounded", pdfThumb?.height == 384 && pdfThumb?.width == 297)
+check("PDF thumbnail decodes once through the loader", loader.statistics.thumbnailDecodes == decodesBeforePDF + 1)
+func pdfPixel(_ image: CGImage?, x: Int, y: Int) -> (r: Int, g: Int, b: Int)? {
+    guard let image, let data = NSBitmapImageRep(cgImage: image).colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return nil }
+    return (Int(data.redComponent * 255), Int(data.greenComponent * 255), Int(data.blueComponent * 255))
+}
+let top = pdfPixel(pdfThumb, x: 150, y: 20), bottom = pdfPixel(pdfThumb, x: 150, y: 300)
+check("PDF thumbnail draws the first page upright", (top?.r ?? 0) > 180 && (top?.g ?? 255) < 80)
+check("PDF thumbnail fills transparent pages with white", (bottom?.r ?? 0) > 240 && (bottom?.g ?? 0) > 240 && (bottom?.b ?? 0) > 240)
+loaded = false
+loader.thumbnail(pdf, pixels: 384) { loaded = $0 != nil }
+waitFor("PDF memory hit", { loaded })
+check("PDF thumbnails come from the cache the second time", loader.statistics.thumbnailDecodes == decodesBeforePDF + 1)
+var cancelledPDF = false
+loader.thumbnail(pdf, pixels: 512) { _ in cancelledPDF = true }.cancel()
+RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+check("cancelled PDF thumbnails never deliver", !cancelledPDF)
+
+let landscape = fixture.appendingPathComponent("Rotated.pdf")
+writePDF(landscape, pages: 1, rotate: 90)
+let rotatedPage = PDFThumbnail.render(landscape, pixels: 400)
+check("a rotated page renders turned", rotatedPage?.width == 400 && rotatedPage?.height == 309)
+
+let corrupt = fixture.appendingPathComponent("Broken.pdf")
+try Data("%PDF-1.7 this is not really a PDF".utf8).write(to: corrupt)
+loaded = false
+var corruptThumb: CGImage? = CGImage?.none
+loader.thumbnail(corrupt, pixels: 256) { corruptThumb = $0; loaded = true }
+waitFor("corrupt PDF thumbnail", { loaded })
+check("a corrupt PDF has no thumbnail and no page count", corruptThumb == nil && PDFThumbnail.pageCount(corrupt) == nil)
+
+let locked = fixture.appendingPathComponent("Locked.pdf")
+writePDF(locked, pages: 2, password: "secret")
+check("a password-locked PDF has no thumbnail and no page count",
+      PDFThumbnail.render(locked, pixels: 256) == nil && PDFThumbnail.pageCount(locked) == nil)
+
 print(failures == 0 ? "ALL IMAGE TESTS PASS" : "\(failures) FAILURES")
 exit(failures == 0 ? 0 : 1)

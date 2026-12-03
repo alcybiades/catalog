@@ -279,7 +279,14 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
         let isRoot = node === root
         let identifier = NSUserInterfaceItemIdentifier(isRoot ? "root" : "file")
         let cell = outlineView.makeView(withIdentifier: identifier, owner: self) as? SidebarFileCell ?? makeCell(identifier, isRoot: isRoot)
-        cell.imageView?.image = NSImage(systemSymbolName: node.isDirectory ? "folder" : (FileKind.classify(node.url) == .image ? "photo" : "doc"), accessibilityDescription: nil)
+        let symbol: String
+        switch node.isDirectory ? .folder : FileKind.classify(node.url) {
+        case .folder: symbol = "folder"
+        case .image: symbol = "photo"
+        case .pdf: symbol = "doc.richtext"
+        default: symbol = "doc"
+        }
+        cell.imageView?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         cell.imageView?.contentTintColor = node.isDirectory ? (Theme.heading ?? Theme.foreground) : Theme.secondary
         cell.textField?.stringValue = node.url.lastPathComponent
         cell.textField?.font = Theme.interfaceFont(size: 13.5)

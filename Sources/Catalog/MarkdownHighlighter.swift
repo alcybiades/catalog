@@ -244,7 +244,24 @@ final class CodeBackgroundLayoutManager: NSLayoutManager {
                              hints: [.interpolation: NSImageInterpolation.high.rawValue])
             NSGraphicsContext.current?.restoreGraphicsState()
             if embed.isVideo { Self.drawPlayBadge(centeredIn: drawRect) }
+            if embed.isPDF { Self.drawPageBadge(pages: embed.pageCount, in: drawRect) }
         }
+    }
+
+    /// A PDF's first page says it's a PDF, and how long, in its corner.
+    private static func drawPageBadge(pages: Int, in rect: NSRect) {
+        let text = pages > 1 ? "PDF · \(pages) pages" : "PDF"
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 10.5, weight: .semibold),
+            .foregroundColor: NSColor.white,
+        ]
+        let size = (text as NSString).size(withAttributes: attributes)
+        let badge = NSRect(x: rect.minX + 8, y: rect.maxY - 8 - (size.height + 5),
+                           width: ceil(size.width) + 14, height: ceil(size.height) + 5)
+        guard badge.width < rect.width - 16, badge.height < rect.height - 16 else { return }
+        NSColor.black.withAlphaComponent(0.55).setFill()
+        NSBezierPath(roundedRect: badge, xRadius: badge.height / 2, yRadius: badge.height / 2).fill()
+        (text as NSString).draw(at: NSPoint(x: badge.minX + 7, y: badge.minY + 2.5), withAttributes: attributes)
     }
 
     /// A video's poster frame wears a play button, so it isn't mistaken for a still.
@@ -336,11 +353,29 @@ final class ImageEmbed: NSObject {
     let url: URL
     /// A video's poster frame.
     let isVideo: Bool
-    init(image: NSImage, size: NSSize, url: URL, isVideo: Bool = false) {
+    /// A PDF's first page; clicking it opens the PDF.
+    let isPDF: Bool
+    /// The PDF's pages, shown on a badge when there's more than one.
+    let pageCount: Int
+    init(image: NSImage, size: NSSize, url: URL, isVideo: Bool = false, isPDF: Bool = false, pageCount: Int = 1) {
         self.image = image
         self.size = size
         self.url = url
         self.isVideo = isVideo
+        self.isPDF = isPDF
+        self.pageCount = pageCount
+    }
+
+    /// The size an embed draws at: its pixels at the screen's scale, no
+    /// wider than `Theme.maxImageWidth` (narrower lines shrink it further
+    /// as it's drawn).
+    static func displaySize(pixelWidth: Int, pixelHeight: Int, scale: CGFloat) -> NSSize {
+        var size = NSSize(width: CGFloat(pixelWidth) / scale, height: CGFloat(pixelHeight) / scale)
+        if size.width > Theme.maxImageWidth {
+            let factor = Theme.maxImageWidth / size.width
+            size = NSSize(width: Theme.maxImageWidth, height: size.height * factor)
+        }
+        return size
     }
 }
 
@@ -485,7 +520,7 @@ final class MarkdownHighlighter {
         return result
     }
 
-    /// The local images a note embeds (`![alt](path)` and `![[name]]`),
+    /// The local images and PDFs a note embeds (`![alt](path)` and `![[name]]`),
     /// resolved with `resolveWiki` for wiki embeds; existing files only.
     static func embeddedImages(in text: String, from source: URL, resolveWiki: (String) -> URL?) -> [URL] {
         var urls: [URL] = []
@@ -505,7 +540,7 @@ final class MarkdownHighlighter {
         }
         var seen = Set<String>()
         return urls.filter { url in
-            FileManager.default.fileExists(atPath: url.path) && FileKind.classify(url) == .image
+            FileManager.default.fileExists(atPath: url.path) && [.image, .pdf].contains(FileKind.classify(url))
                 && seen.insert(url.standardizedFileURL.path).inserted
         }
     }
@@ -590,6 +625,18 @@ final class MarkdownHighlighter {
             generator.generateCGImageAsynchronously(for: CMTime(seconds: 0.5, preferredTimescale: 600)) { image, _, _ in
                 DispatchQueue.main.async { finish(image) }
             }
+        } else if PDFThumbnail.isPDF(url) {
+            // A PDF embeds as its first page, through the same cached
+            // thumbnail pipeline, with its page count read off the main thread.
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let pages = PDFThumbnail.pageCount(url)
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    let finish = self.embedLoaded(key: key, url: url, isVideo: false, pdfPages: pages ?? 0)
+                    guard pages != nil else { finish(nil); return }
+                    ImageLoader.shared.thumbnail(url, pixels: 768, completion: finish)
+                }
+            }
         } else {
             ImageLoader.shared.thumbnail(url, pixels: 768, completion: finish)
         }
@@ -627,20 +674,17 @@ final class MarkdownHighlighter {
     }
 
     /// Records a finished load (or failure) and asks for a re-render.
-    private func embedLoaded(key: String, url: URL, isVideo: Bool) -> (CGImage?) -> Void {
+    /// `pdfPages` is set for a PDF: its page count.
+    private func embedLoaded(key: String, url: URL, isVideo: Bool, pdfPages: Int? = nil) -> (CGImage?) -> Void {
         return { [weak self] cgImage in
             guard let self else { return }
             imagesInFlight.remove(key)
             if let cgImage {
-                let scale = NSScreen.main?.backingScaleFactor ?? 2
-                var size = NSSize(width: CGFloat(cgImage.width) / scale,
-                                  height: CGFloat(cgImage.height) / scale)
-                if size.width > Theme.maxImageWidth {
-                    let factor = Theme.maxImageWidth / size.width
-                    size = NSSize(width: Theme.maxImageWidth, height: size.height * factor)
-                }
+                let size = ImageEmbed.displaySize(pixelWidth: cgImage.width, pixelHeight: cgImage.height,
+                                                  scale: NSScreen.main?.backingScaleFactor ?? 2)
                 let image = NSImage(cgImage: cgImage, size: size)
-                loadedEmbeds[key] = ImageEmbed(image: image, size: size, url: url, isVideo: isVideo)
+                loadedEmbeds[key] = ImageEmbed(image: image, size: size, url: url, isVideo: isVideo,
+                                               isPDF: pdfPages != nil, pageCount: pdfPages ?? 1)
             } else {
                 failedImagePaths.insert(key)
             }
