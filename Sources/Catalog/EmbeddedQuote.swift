@@ -188,7 +188,7 @@ enum EmbeddedQuote {
 
     static func isMedia(_ url: URL) -> Bool {
         guard let type = UTType(filenameExtension: url.pathExtension) else { return false }
-        return type.conforms(to: .image) || type.conforms(to: .audiovisualContent)
+        return type.conforms(to: .image) || type.conforms(to: .audiovisualContent) || type.conforms(to: .pdf)
     }
 
     static func isVideo(_ url: URL) -> Bool {
@@ -354,6 +354,7 @@ enum EmbeddedQuote {
         let path = lower.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? lower
         let file = URL(fileURLWithPath: path.removingPercentEncoding ?? path)
         if isVideo(file) { return "film" }
+        if PDFThumbnail.isPDF(file) { return "doc.richtext" }
         if isMedia(file) { return "photo" }
         return "doc.text"
     }

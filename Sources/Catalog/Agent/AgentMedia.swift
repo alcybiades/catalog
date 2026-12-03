@@ -4,10 +4,10 @@ import ImageIO
 import AVFoundation
 import UniformTypeIdentifiers
 
-/// An image or video the agent produced or pointed to, shown inline in
+/// An image, video or PDF the agent produced or pointed to, shown inline in
 /// the transcript: a remote URL or a local file.
 struct AgentMedia: Identifiable, Hashable {
-    enum Kind: String, Hashable { case image, video }
+    enum Kind: String, Hashable { case image, video, pdf }
     var url: URL
     var kind: Kind
     var id: String { url.absoluteString }
@@ -19,6 +19,7 @@ struct AgentMedia: Identifiable, Hashable {
         let ext = ext.lowercased()
         if imageExtensions.contains(ext) { return .image }
         if videoExtensions.contains(ext) { return .video }
+        if ext == "pdf" { return .pdf }
         return nil
     }
 
@@ -26,6 +27,7 @@ struct AgentMedia: Identifiable, Hashable {
         let mime = mime.lowercased()
         if mime.hasPrefix("image/") { return .image }
         if mime.hasPrefix("video/") { return .video }
+        if mime == "application/pdf" || mime == "application/x-pdf" { return .pdf }
         return nil
     }
 
@@ -41,11 +43,11 @@ enum AgentMediaParser {
     private static let markdownLink = try! NSRegularExpression(pattern: #"(?<!!)\[[^\]\n]*\]\(\s*<?([^)\s>]+)>?\s*\)"#)
     private static let bareURL = try! NSRegularExpression(pattern: #"https?://[^\s<>()\[\]"'`]+"#)
     private static let localPath = try! NSRegularExpression(
-        pattern: #"(?:^|(?<=[\s(`"'“]))((?:~|\.{0,2})?/?[^\s`"'()<>“”]*\.(?:png|jpe?g|webp|gif|heic|tiff|bmp|mp4|mov|m4v|webm))(?=$|[\s)`"'”.,;:!?])"#,
+        pattern: #"(?:^|(?<=[\s(`"'“]))((?:~|\.{0,2})?/?[^\s`"'()<>“”]*\.(?:png|jpe?g|webp|gif|heic|tiff|bmp|mp4|mov|m4v|webm|pdf))(?=$|[\s)`"'”.,;:!?])"#,
         options: [.caseInsensitive, .anchorsMatchLines])
     /// A path in backticks, which may hold spaces.
     private static let quotedPath = try! NSRegularExpression(
-        pattern: #"`([^`\n]+\.(?:png|jpe?g|webp|gif|heic|tiff|bmp|mp4|mov|m4v|webm))`"#, options: .caseInsensitive)
+        pattern: #"`([^`\n]+\.(?:png|jpe?g|webp|gif|heic|tiff|bmp|mp4|mov|m4v|webm|pdf))`"#, options: .caseInsensitive)
     /// Claude Code's note of where it cached an image block it just showed.
     private static let cachedImageNote = try! NSRegularExpression(pattern: #"\[Image: source: [^\]]+\]"#)
 
@@ -151,11 +153,27 @@ enum AgentMediaParser {
                     } else if let base64, let data = Data(base64Encoded: base64), let file = save(data, mime: mime, in: cache) {
                         add([AgentMedia(url: file, kind: .image)])
                     }
+                case "document":
+                    // Claude's PDF block: base64 or a URL.
+                    let source = block["source"] as? [String: Any]
+                    let mime = source?["media_type"] as? String ?? "application/pdf"
+                    guard AgentMedia.kind(ofMIME: mime) == .pdf else { break }
+                    if let url = source?["url"] as? String, let remote = URL(string: url) {
+                        add([AgentMedia(url: remote, kind: .pdf)])
+                    } else if let base64 = source?["data"] as? String, let data = Data(base64Encoded: base64),
+                              let file = save(data, mime: mime, in: cache) {
+                        add([AgentMedia(url: file, kind: .pdf)])
+                    }
                 case "text":
                     add(references(inResultText: block["text"] as? String ?? "", directory: directory))
                 case "resource_link", "resource":
                     let resource = block["resource"] as? [String: Any] ?? block
-                    if let uri = resource["uri"] as? String, let url = URL(string: uri) {
+                    // An embedded MCP resource carries its bytes.
+                    if let blob = resource["blob"] as? String, let mime = resource["mimeType"] as? String,
+                       let kind = AgentMedia.kind(ofMIME: mime), let data = Data(base64Encoded: blob),
+                       let file = save(data, mime: mime, in: cache) {
+                        add([AgentMedia(url: file, kind: kind)])
+                    } else if let uri = resource["uri"] as? String, let url = URL(string: uri) {
                         let kind = (resource["mimeType"] as? String).flatMap(AgentMedia.kind(ofMIME:)) ?? AgentMedia.kind(ofExtension: url.pathExtension)
                         if let kind { add([AgentMedia(url: url, kind: kind)]) }
                     }
@@ -192,6 +210,7 @@ enum AgentMediaParser {
                 if lower.contains("upload") || lower.contains("input") || lower.contains("reference") { continue }
                 var keyHint = hint
                 if lower.contains("video") || lower.contains("mp4") { keyHint = .video }
+                else if lower.contains("pdf") { keyHint = .pdf }
                 else if lower.contains("image") || lower.contains("img") || lower.contains("thumbnail") || lower.contains("picture") { keyHint = .image }
                 let mime = (dictionary["mimeType"] as? String ?? dictionary["mime_type"] as? String ?? dictionary["content_type"] as? String)
                     .flatMap(AgentMedia.kind(ofMIME:))
@@ -258,7 +277,8 @@ actor AgentMediaLoader {
     func localFile(_ media: AgentMedia) async -> URL? {
         if media.url.isFileURL { return FileManager.default.fileExists(atPath: media.url.path) ? media.url : nil }
         let name = SHA256.hash(data: Data(media.url.absoluteString.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
-        let ext = media.url.pathExtension.isEmpty ? (media.kind == .video ? "mp4" : "png") : media.url.pathExtension.lowercased()
+        let fallback = switch media.kind { case .video: "mp4"; case .pdf: "pdf"; case .image: "png" }
+        let ext = media.url.pathExtension.isEmpty ? fallback : media.url.pathExtension.lowercased()
         let target = Self.directory.appendingPathComponent("\(name).\(ext)")
         if FileManager.default.fileExists(atPath: target.path) { return target }
         if let running = downloads[media.url] { return await running.value }
@@ -299,6 +319,8 @@ actor AgentMediaLoader {
                 generator.appliesPreferredTrackTransform = true
                 generator.maximumSize = CGSize(width: pixels, height: pixels)
                 return try? await generator.image(at: CMTime(seconds: 0.3, preferredTimescale: 600)).image
+            case .pdf:
+                return PDFThumbnail.render(file, pixels: pixels)
             }
         }.value
         if let image { thumbnails.setObject(Box(image), forKey: key, cost: image.bytesPerRow * image.height) }

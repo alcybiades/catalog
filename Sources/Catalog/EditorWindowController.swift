@@ -226,6 +226,12 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         sidebar.translatesAutoresizingMaskIntoConstraints = false
         divider.translatesAutoresizingMaskIntoConstraints = false
         preview.translatesAutoresizingMaskIntoConstraints = false
+        // A PDF's page, page count and outline arrive as it loads and scrolls.
+        preview.pdf.onChange = { [weak self] in
+            guard let self, self.currentDocument.kind == .pdf else { return }
+            self.updateStatus()
+            self.updatePageActions()
+        }
         container.addSubview(sidebarBackdrop)
         container.addSubview(sidebar)
         container.addSubview(divider)
@@ -611,6 +617,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         switch currentDocument.kind {
         case .markdown: window?.makeFirstResponder(textView)
         case .wiki: window?.makeFirstResponder(currentDocument.wiki?.hostView)
+        case .pdf: window?.makeFirstResponder(preview.pdf.pdfView)
         default: window?.makeFirstResponder(preview)
         }
     }
@@ -923,6 +930,19 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
             return
         }
         statusPill.link = nil
+        // A PDF's status is its page (the page indicator) and its size.
+        if doc.kind == .pdf {
+            var parts = [doc.name]
+            if let page = preview.pdf.page {
+                parts.append(page.count == 1 ? "1 page" : "page \(page.number) of \(page.count)")
+            }
+            if let url = doc.url, let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber {
+                parts.append(ByteCountFormatter.string(fromByteCount: size.int64Value, countStyle: .file))
+            }
+            let status = parts.joined(separator: " · ")
+            if statusLabel.stringValue != status { statusLabel.stringValue = status }
+            return
+        }
         let words = doc.storage.string
             .split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
         let status = "\(doc.name) · \(words)w"
@@ -1495,9 +1515,9 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         }
         pageGlass.setShowing(scrolled)
         // The home page has nothing to list or share.
-        let hasActions = doc.kind == .markdown || doc.kind == .image || doc.wiki?.route != nil
+        let hasActions = doc.kind == .markdown || doc.kind == .image || doc.kind == .pdf || doc.wiki?.route != nil
         pageActions.isHidden = !hasActions || viewing
-        statusPill.isHidden = !(doc.kind == .markdown || doc.wiki?.article != nil) || viewing
+        statusPill.isHidden = !(doc.kind == .markdown || doc.kind == .pdf || doc.wiki?.article != nil) || viewing
         updateChatDock()
         backButton.isHidden = doc.wiki?.canGoBack != true || viewing
         // Search shows with Back, on articles: the home page has its own.
@@ -1583,6 +1603,12 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
             chrome.hasOutline = false
             chrome.outline = []
             chrome.share = doc.url.map { .url($0) } ?? .none
+        case .pdf:
+            // Contents lists the PDF's bookmarks, when it has any.
+            let outline = preview.pdf.outline.map { OutlineEntry(id: $0.id, title: $0.title, level: $0.level) }
+            chrome.hasOutline = !outline.isEmpty
+            if chrome.outline != outline { chrome.outline = outline }
+            chrome.share = doc.url.map { .url($0) } ?? .none
         case .wiki:
             let article = doc.wiki?.article
             let outline = article?.sections.map { OutlineEntry(id: $0.id, title: $0.title, level: $0.level) } ?? []
@@ -1598,6 +1624,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
                 page.scrollTarget = entry?.id ?? "top"
                 return
             }
+            if self.currentDocument.kind == .pdf { self.preview.pdf.go(toOutline: entry?.id); return }
             guard let entry, let location = Int(entry.id) else { self.scrollToLocation(0); return }
             self.scrollToLocation(location)
         }
@@ -1687,7 +1714,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
     @objc func copyAsEmbeddedQuote(_ sender: Any?) {
         let doc = currentDocument
         if let page = doc.wiki, page.copyQuote(selection: wikiSelection()) { return }
-        if doc.kind == .image, let url = doc.url {
+        if doc.kind == .image || doc.kind == .pdf, let url = doc.url {
             EmbeddedQuote.write(EmbeddedQuote.mediaQuote(file: url), to: .general)
             return
         }
@@ -1787,7 +1814,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
     /// the floating panel shows over any page.
     private func updateChatDock() {
         let doc = currentDocument
-        let hasBar = doc.kind == .markdown || doc.kind == .image || doc.kind == .wiki
+        let hasBar = doc.kind == .markdown || doc.kind == .image || doc.kind == .pdf || doc.kind == .wiki
         let showsButton = hasBar && doc.wiki?.viewer == nil && chrome.chatMode == .closed
         chatHost.isHidden = !(showsButton || chrome.chatFloating)
     }
@@ -1894,6 +1921,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
                                 text: includingText ? doc.storage.string : nil, workingDirectory: directory)
         case .image:
             return AgentContext(kind: .image, title: doc.name, fileURL: doc.url, workingDirectory: directory)
+        case .pdf:
+            return AgentContext(kind: .pdf, title: doc.name, fileURL: doc.url, workingDirectory: directory)
         case .unsupported, .folder:
             return AgentContext(kind: .other, title: doc.name, fileURL: doc.url, workingDirectory: directory)
         }
@@ -2277,7 +2306,7 @@ extension EditorWindowController: NSMenuItemValidation {
             // In a Wikipedia tab without a selection, the section is quoted.
             let wholeSection = currentDocument.wiki != nil && wikiSelection() == nil
             item.title = wholeSection ? "Copy Section as Embedded Quote" : "Copy as Embedded Quote"
-            return currentDocument.wiki?.article != nil || currentDocument.kind == .image
+            return currentDocument.wiki?.article != nil || currentDocument.kind == .image || currentDocument.kind == .pdf
         default:
             return true
         }

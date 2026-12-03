@@ -27,9 +27,19 @@ enum ImageClipboard {
     }
 
     /// Copies a local image file, read whole (not the on-screen thumbnail).
+    /// A PDF goes on the pasteboard as PDF data, with its file.
     @discardableResult
     static func copy(file url: URL, to pasteboard: NSPasteboard = .general) -> Bool {
         guard let data = try? Data(contentsOf: url) else { return false }
+        if PDFThumbnail.isPDF(url) {
+            // The header may follow a little junk, as PDF readers allow.
+            guard data.prefix(1024).range(of: Data("%PDF".utf8)) != nil else { return false }
+            let item = NSPasteboardItem()
+            item.setData(data, forType: .pdf)
+            item.setString(url.absoluteString, forType: .fileURL)
+            pasteboard.clearContents()
+            return pasteboard.writeObjects([item])
+        }
         return write(data: data, fileURL: url, to: pasteboard)
     }
 
@@ -54,7 +64,11 @@ enum ImageClipboard {
             item.representedObject = url
             items.append(item)
         }
-        if FileKind.classify(url) == .image { add("Copy Image", #selector(MediaActions.copyImage(_:))) }
+        switch FileKind.classify(url) {
+        case .image: add("Copy Image", #selector(MediaActions.copyImage(_:)))
+        case .pdf: add("Copy PDF", #selector(MediaActions.copyImage(_:)))
+        default: break
+        }
         add("Copy as Embedded Quote", #selector(MediaActions.copyQuote(_:)))
         add("Reveal in Finder", #selector(MediaActions.reveal(_:)))
         return items

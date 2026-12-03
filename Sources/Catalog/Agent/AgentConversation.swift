@@ -378,12 +378,19 @@ final class AgentConversation: Identifiable {
         if context.kind == .image, let url = context.fileURL {
             if backend.isCodex || backend == .claudeAPI && thread.sentImages.insert(url.path).inserted { images = [url] }
         }
-        let contextBlock = backend == .claudeAPI ? contextText(context, thread: thread)
+        // The API gets an open PDF once per thread (again if it changes);
+        // the CLIs read it from disk.
+        var documents: [URL] = []
+        if backend == .claudeAPI, context.kind == .pdf, let url = context.fileURL, AgentDocument.problem(url) == nil,
+           thread.sentImages.insert(Self.documentKey(url)).inserted {
+            documents = [url]
+        }
+        let contextBlock = backend == .claudeAPI ? contextText(context, thread: thread, attachedPDF: !documents.isEmpty)
             : cliContextText(context, thread: thread, systemPrompt: systemPrompt)
         let request = AgentTurnRequest(backend: backend, prompt: contextBlock + "\n\n" + body, systemPrompt: systemPrompt,
                                        sessionID: thread.cliSessionID, history: thread.history,
                                        directory: context.workingDirectory, extraDirectory: Self.extraDirectory(context),
-                                       images: images, openFile: context.fileURL) { [weak self] url in
+                                       images: images, documents: documents, openFile: context.fileURL) { [weak self] url in
             (self?.origin ?? self?.store?.frontmost)?.openFile?(url)
         }
         var textItems: [String: UUID] = [:]
@@ -464,9 +471,17 @@ final class AgentConversation: Identifiable {
 
     /// The open file's folder, when it lies outside the working directory.
     private static func extraDirectory(_ context: AgentContext) -> URL? {
-        guard let file = context.fileURL, context.kind == .note || context.kind == .image else { return nil }
+        guard let file = context.fileURL, context.kind == .note || context.kind == .image || context.kind == .pdf else { return nil }
         let folder = file.deletingLastPathComponent().standardizedFileURL
         return folder.path.hasPrefix(context.workingDirectory.standardizedFileURL.path) ? nil : folder
+    }
+
+    /// A PDF sent to a thread, by path and version, so an edited file is
+    /// sent again.
+    private static func documentKey(_ url: URL) -> String {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let modified = (attributes?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        return "pdf|\(url.standardizedFileURL.path)|\(modified)"
     }
 
     private static func key(for context: AgentContext) -> String {
@@ -485,7 +500,7 @@ final class AgentConversation: Identifiable {
 
     /// The API's context block, plus the article or note text when it is
     /// new to the thread or has changed since it was last sent.
-    private func contextText(_ context: AgentContext, thread: AgentThread) -> String {
+    private func contextText(_ context: AgentContext, thread: AgentThread, attachedPDF: Bool = false) -> String {
         let tools = AgentTools(root: context.workingDirectory, openFile: nil) { _ in }
         var lines = ["<context>", "Working directory: \(context.workingDirectory.path)"]
         switch context.kind {
@@ -499,6 +514,15 @@ final class AgentConversation: Identifiable {
             }
         case .image:
             lines.append("Open tab: the image \(context.fileURL.map(tools.display) ?? context.title) (attached)")
+        case .pdf:
+            let name = context.fileURL.map(tools.display) ?? context.title
+            if attachedPDF {
+                lines.append("Open tab: the PDF \(name) (attached)")
+            } else if let url = context.fileURL, let problem = AgentDocument.problem(url) {
+                lines.append("Open tab: the PDF \(name) (not attached: \(problem))")
+            } else {
+                lines.append("Open tab: the PDF \(name) (attached earlier in this conversation)")
+            }
         case .home, .other:
             lines.append("Open tab: \(context.title) (nothing is open)")
         }
@@ -531,6 +555,8 @@ final class AgentConversation: Identifiable {
             }
         case .image:
             lines.append("Open tab: the image \(context.fileURL?.path ?? context.title)" + (backend.isCodex ? " (attached)" : " (read it to see it)"))
+        case .pdf:
+            lines.append("Open tab: the PDF \(context.fileURL?.path ?? context.title) (read it to see it)")
         case .home, .other:
             lines.append("Open tab: \(context.title) (nothing is open)")
         }

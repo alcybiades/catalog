@@ -39,8 +39,8 @@
   browser; `--assistant` shows the floating panel and `--assistant-docked` the
   docked one; `--transcript file.json` (test mode only) preloads a canned
   conversation, as in `Support/Showcase/transcript.json`, without calling a
-  model (an entry's `"media": [path or URL, …]` shows images and videos under
-  it; replies' own media links show too). `--transcript` may repeat or name a
+  model (an entry's `"media": [path or URL, …]` shows images, videos and PDFs
+  under it; replies' own media links show too). `--transcript` may repeat or name a
   folder (each `.json` in it, by name) to preload one chat per file, the first
   current; a file may also be `{"items": [entries], "minutesAgo"?: N,
   "unread"?: true, "responding"?: true}` to stage the chat list's times, unread
@@ -73,6 +73,12 @@
   `CATALOG_MEDIA_LOG=path`, avatar imports log too). Each test-mode launch gets its own preferences suite, so concurrent
   instances keep their own themes. `Support/Showcase/stage.sh [app] [shots]`
   tiles the four README showcase windows, optionally snapshotting each.
+- File kinds (`FileKind.classify`): Markdown and plain-text notes, images, and
+  PDFs open in tabs; anything else hands off to the system. A PDF path passed
+  at launch opens in a tab (PDFKit), and `--browse` on a folder of PDFs shows
+  their first pages. Generate fixture PDFs (CoreGraphics' PDF context, as the
+  tests do) rather than committing binaries; a damaged or password-protected
+  PDF shows its error or locked state.
 - Open notes follow their files live: to check how an outside (assistant)
   edit animates in, launch on a fixture note with `--snapshot-frames`, wait
   for the first snapshot, then overwrite the fixture file from the shell.

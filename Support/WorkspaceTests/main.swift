@@ -7,6 +7,20 @@ var failures = 0
 func check(_ name: String, _ condition: Bool) {
     if condition { print("PASS \(name)") } else { failures += 1; print("FAIL \(name)") }
 }
+/// Writes a US Letter PDF of `pages` pages with CoreGraphics (no committed fixtures).
+func writeFixturePDF(_ url: URL, pages: Int, password: String? = nil) {
+    var box = CGRect(x: 0, y: 0, width: 612, height: 792)
+    var info: [CFString: Any] = [:]
+    if let password { info[kCGPDFContextUserPassword] = password; info[kCGPDFContextOwnerPassword] = password }
+    let context = CGContext(url as CFURL, mediaBox: &box, info as CFDictionary)!
+    for index in 0..<pages {
+        context.beginPDFPage(nil)
+        context.setFillColor(CGColor(red: 0.2, green: 0.3, blue: CGFloat(index) / CGFloat(max(1, pages)), alpha: 1))
+        context.fill(CGRect(x: 72, y: 600, width: 468, height: 120))
+        context.endPDFPage()
+    }
+    context.closePDF()
+}
 let fixture = FileManager.default.temporaryDirectory.appendingPathComponent("write-workspace-\(UUID().uuidString)")
 let root = fixture.appendingPathComponent("Studio")
 try FileManager.default.createDirectory(at: root.appendingPathComponent("Notes/Nested"), withIntermediateDirectories: true)
@@ -1364,7 +1378,78 @@ do {
     check("media: nested video results", AgentMediaParser.references(inToolResult: ["job": ["outputs": [["video": "https://cdn.example.com/x"]]]], directory: nil, cache: cache)
         .map(\.kind) == [.video])
     check("media: plain text results", AgentMediaParser.references(inToolResult: "Done: https://cdn.example.com/a.gif", directory: nil, cache: cache).first?.kind == .image)
+
+    // PDFs: local paths, URLs, links, document blocks and MCP resources.
+    let paper = media.appendingPathComponent("Field Notes.pdf")
+    writeFixturePDF(paper, pages: 2)
+    let pdfText = "The report is at https://cdn.example.com/r/report.pdf, a [scan](https://example.com/s/scan.PDF), and `Media/Field Notes.pdf`."
+    let pdfs = AgentMediaParser.references(inText: pdfText, directory: root)
+    check("media: PDFs by URL, link and quoted path", pdfs.map(\.url.lastPathComponent) == ["scan.PDF", "report.pdf", "Field Notes.pdf"]
+          && pdfs.allSatisfy { $0.kind == .pdf })
+    let plain = media.appendingPathComponent("notes.pdf")
+    writeFixturePDF(plain, pages: 1)
+    check("media: a bare local PDF path counts when it exists",
+          AgentMediaParser.references(inText: "Wrote \(plain.path)", directory: nil).first?.kind == .pdf
+          && AgentMediaParser.references(inText: "Wrote /nowhere/missing.pdf here", directory: root).isEmpty)
+    check("media: PDF kind from extension and MIME", AgentMedia.kind(ofExtension: "PDF") == .pdf && AgentMedia.kind(ofMIME: "application/pdf") == .pdf)
+    let pdfBase64 = try! Data(contentsOf: paper).base64EncodedString()
+    let pdfResults = AgentMediaParser.references(inToolResult: [
+        ["type": "document", "source": ["type": "base64", "media_type": "application/pdf", "data": pdfBase64]],
+        ["type": "resource", "resource": ["uri": "file:///tmp/x.pdf", "mimeType": "application/pdf", "blob": pdfBase64]],
+        ["type": "resource_link", "uri": "https://cdn.example.com/doc/42", "mimeType": "application/pdf"],
+    ], directory: nil, cache: cache)
+    check("media: document blocks and embedded resources save as PDFs", pdfResults.count == 2
+          && pdfResults[0].kind == .pdf && pdfResults[0].url.pathExtension == "pdf" && FileManager.default.fileExists(atPath: pdfResults[0].url.path)
+          && pdfResults[1].url.absoluteString == "https://cdn.example.com/doc/42" && pdfResults[1].kind == .pdf)
+    check("media: pdf-named keys count without an extension",
+          AgentMediaParser.references(inToolResult: ["result": ["pdf_url": "https://cdn.example.com/render/77"]], directory: nil, cache: cache)
+            .map(\.kind) == [.pdf])
     _ = media
+}
+
+// MARK: - PDFs
+
+do {
+    let paper = fixture.appendingPathComponent("Paper.pdf")
+    writeFixturePDF(paper, pages: 3)
+    check("PDFs classified", FileKind.classify(paper) == .pdf && FileKind.classify(URL(fileURLWithPath: "/x/Upper.PDF")) == .pdf)
+    check("a Document for a PDF is a PDF tab", Document(url: paper).kind == .pdf)
+    check("PDFs are media: quotable and given the media menu", EmbeddedQuote.isMedia(paper)
+          && ImageClipboard.menuItems(for: paper).map(\.title) == ["Copy PDF", "Copy as Embedded Quote", "Reveal in Finder"])
+    check("a PDF's quote source line shows a document", EmbeddedQuote.symbolName(for: "Media/Paper.pdf") == "doc.richtext")
+    let board = NSPasteboard(name: .init("catalog-pdf-test-\(UUID().uuidString)"))
+    check("Copy PDF puts the PDF and its file on the pasteboard", ImageClipboard.copy(file: paper, to: board)
+          && board.data(forType: .pdf) == (try? Data(contentsOf: paper)) && board.string(forType: .fileURL) == paper.absoluteString)
+    board.releaseGlobally()
+
+    // An embed's size: pixels at the screen's scale, capped at the column.
+    let letter = ImageEmbed.displaySize(pixelWidth: 593, pixelHeight: 768, scale: 2)
+    check("a PDF page embed draws at its thumbnail's point size", letter == NSSize(width: 296.5, height: 384))
+    let wide = ImageEmbed.displaySize(pixelWidth: 768, pixelHeight: 593, scale: 1)
+    check("a wide page embed is capped at the image width, keeping its shape",
+          wide.width == Theme.maxImageWidth && abs(wide.height - 593 * Theme.maxImageWidth / 768) < 0.01)
+
+    // A note embedding a PDF lists it for sharing, like its images.
+    let note = fixture.appendingPathComponent("Embeds.md")
+    let embedded = MarkdownHighlighter.embeddedImages(in: "![](Paper.pdf)\n![[Paper.pdf]]\n![](Missing.pdf)", from: note) { _ in paper }
+    check("embedded PDFs are found once, missing ones skipped", embedded.map(\.lastPathComponent) == ["Paper.pdf"])
+
+    // The Claude API's document block, and its limits.
+    let block = try? AgentDocument.block(paper).get()
+    let source = block?["source"] as? [String: Any]
+    check("API: an open PDF becomes a base64 document block", block?["type"] as? String == "document"
+          && source?["type"] as? String == "base64" && source?["media_type"] as? String == "application/pdf"
+          && (source?["data"] as? String).flatMap { Data(base64Encoded: $0) } == (try? Data(contentsOf: paper)))
+    let broken = fixture.appendingPathComponent("Broken.pdf")
+    try? Data("not a pdf".utf8).write(to: broken)
+    check("API: a damaged PDF isn't attached", AgentDocument.problem(broken) != nil && AgentDocument.problem(paper) == nil)
+    let locked = fixture.appendingPathComponent("Locked.pdf")
+    writeFixturePDF(locked, pages: 1, password: "secret")
+    check("API: a locked PDF isn't attached", AgentDocument.problem(locked)?.contains("password") == true)
+    let tools = AgentTools(root: fixture, openFile: nil) { _ in }
+    let read = awaitTask { await tools.run("read_file", input: ["path": "Paper.pdf"]) }
+    check("API: read_file returns a PDF as a document", read.content.first?["type"] as? String == "document" && !read.isError)
+    check("context: a PDF tab names its file", AgentContext(kind: .pdf, title: "Paper.pdf", fileURL: paper, workingDirectory: fixture).label == "Paper.pdf")
 }
 
 MainActor.assumeIsolated {

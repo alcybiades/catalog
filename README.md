@@ -32,13 +32,23 @@ type. Return opens the article in place, ⌘Return in a background tab, and
 
 ![Wikipedia articles next to a project folder](docs/3.png)
 
-### Browse folders and images
+### Browse folders, images and PDFs
 
 ![A note with an image, and an image gallery](docs/4.png)
 
 The sidebar shows `~/Documents` until you open a folder. **Files** shows the
 folder's file tree, and **Media** shows a gallery of every image under a
 folder. Notes can embed images inline.
+
+Catalog opens Markdown and plain-text notes, images, and PDFs. A PDF opens in
+a tab with PDFKit: its pages scroll continuously, fit to the width, on the
+theme's background. Pinch or press ⌘= / ⌘− to zoom and ⌘0 to fit the width
+again. Text selects and copies, ⌘F finds, Contents lists the PDF's bookmarks,
+and the status line shows the page and the file's size. A password-protected
+PDF asks for its password, and a PDF that changes on disk reloads on the same
+page. In the icon browser and the assistant's replies a PDF shows its first
+page, and `![](report.pdf)` (or `![[report.pdf]]`) in a note embeds that page
+with its page count; click it to open the PDF.
 
 ### Themes
 
@@ -77,6 +87,13 @@ login shell's PATH. If one isn't signed in, the menu offers **Sign In**, which
 runs that tool's login in Terminal; Catalog never handles those credentials.
 Conversations are shared across windows, and the title menu at the top of the
 panel lists them.
+
+The assistant is told which file the open tab shows. With the Claude API, an
+open image is attached, and so is an open PDF (once per conversation, again if
+it changes) when it's under 20 MB and 600 pages and not password-protected;
+its `read_file` tool returns PDFs as documents too. Claude Code and Codex read
+the file themselves. Images, videos and PDFs the assistant mentions or its
+tools return show under its reply; click one to open it large.
 
 ## Tables
 
@@ -142,8 +159,8 @@ To make one, choose **Copy as Embedded Quote** (⇧⌘C) and paste it into a not
   heading to quote its whole section. ⇧⌘C quotes the selected text; with
   nothing selected it quotes the section you're reading (the menu says
   **Copy Section as Embedded Quote**). Right-click a figure to quote it.
-- **For images and videos**, right-click an image in a note, an image tab, the
-  file tree, or the icon browser, or press ⇧⌘C in an image tab. The caption
+- **For images, videos and PDFs**, right-click one in a note, its tab, the
+  file tree, or the icon browser, or press ⇧⌘C in its tab. The caption
   starts as the file name; edit the link text to change it.
 
 The assistant knows the format too: ask it to "quote the History section of
@@ -176,7 +193,7 @@ crash or quit. Your windows, tabs, and folders are restored when you relaunch.
 | ⌘[ ⌘L ⌥⌘R | Wikipedia back / search / random |
 | ⌘Return / ⌘⇧Return in article search | open in a background / new tab |
 | ⌘-click / ⌘⇧-click link | Wikipedia link in a background / new tab |
-| ⌘= / ⌘− | bigger / smaller text |
+| ⌘= / ⌘− | bigger / smaller text (in a PDF: zoom; ⌘0 fits the width) |
 | ⌘F | find |
 
 ## Testing
