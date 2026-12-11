@@ -9,7 +9,7 @@ SOURCES := $(shell find Sources/Catalog -name '*.swift')
 BUNDLE := dist/$(APP).app
 BIN    := .build/release/$(APP)
 
-.PHONY: build app run install clean test benchmark-gallery
+.PHONY: build app run install clean test benchmark-gallery benchmark-video
 
 test:
 	@mkdir -p .build/tests
@@ -39,6 +39,14 @@ test:
 	@xcrun swiftc -o .build/tests/images Sources/Catalog/ImageLoader.swift Sources/Catalog/Model3D.swift Sources/Catalog/GLTF.swift \
 		Support/TestFixtures/MediaFixtures.swift Support/ModelFixtures.swift Support/ImageTests/main.swift
 	@.build/tests/images
+	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/video $(filter-out Sources/Catalog/main.swift,$(SOURCES)) $(wildcard Support/VideoTests/*.swift)
+	@.build/tests/video
+
+# Composition build times and cache throughput on generated fixtures.
+benchmark-video:
+	@mkdir -p .build/tests
+	@xcrun swiftc -D CATALOG_TESTING -O -whole-module-optimization -o .build/tests/video-benchmark $(filter-out Sources/Catalog/main.swift,$(SOURCES)) Support/VideoTests/FixtureMedia.swift Support/VideoBenchmark/main.swift
+	@.build/tests/video-benchmark
 
 benchmark-gallery:
 	@mkdir -p .build/tests

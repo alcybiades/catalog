@@ -97,26 +97,72 @@ One enum, `Codable`, used by gestures, menus, undo names, the assistant's
 tools and tests. Positions in frames; ids are UUID strings.
 
 ```
-importMedia(paths)                    removeMedia(ids)
-addTrack(kind, at?)                   removeTrack(id)            setTrack(id, name?/muted?/hidden?/locked?)
-insertClip(mediaID, track, at, sourceIn?, duration?, mode: overwrite|insert, withLinkedAudio: Bool)
-moveClips(ids, deltaFrames, toTrack?, mode: overwrite|insert)
-trimClip(id, edge: head|tail, toFrame, ripple: Bool)
-splitClips(atFrame, ids? (default: every unlocked clip under the frame))
-deleteClips(ids, ripple: Bool)
-duplicateClips(ids, at?)              pasteClips(clips, at, track)   (copy is a view concern: it serialises clips)
-setClip(id, enabled?/volume?/fadeIn?/fadeOut?/opacity?/crop?/position?/scale?/rotation?)
+importMedia(media: [MediaRef])        removeMedia(ids)           relinkMedia(media: MediaRef)
+addTrack(kind, at?)                   removeTrack(id)            setTrack(id, properties: {name?, muted?, hidden?, locked?})
+insertClip(mediaID, track, at, sourceIn?, duration?, mode: overwrite|insert = overwrite,
+           withLinkedAudio = true, audioTrack?)
+moveClips(ids, deltaFrames, toTrack?, mode = overwrite)
+trimClip(id, edge: head|tail, toFrame, ripple = false)
+splitClips(atFrame, ids? (default: every clip under the frame on an unlocked track))
+deleteClips(ids, ripple = false)
+duplicateClips(ids, at?)              pasteClips(clips: [CopiedClip], at, videoTrack?, audioTrack?)
+setClip(id, properties: {enabled?, volume?, fadeIn?, fadeOut?, opacity?, crop?, position?, scale?, rotation?})
 link(ids) / unlink(ids)
-addTransition(track, leftClip, rightClip, kind, duration)   setTransition(id, kind?/duration?)   removeTransition(id)
-setSettings(width?/height?/fps?)
-batch([EditCommand])                  one undo step, all-or-nothing
+addTransition(track, leftClip, rightClip, kind = crossDissolve, duration, withLinkedAudio = true)
+setTransition(id, kind?, duration?)   removeTransition(id)
+setSettings(width?, height?, fps?)
+batch(commands: [EditCommand])        one undo step, all-or-nothing
 ```
 
-Semantics follow Resolve: **overwrite** replaces what the moved or inserted
-clip covers (trimming or splitting what it lands on); **insert** ripples later
-clips on that track right; linked clips move, trim, split and delete together
-unless unlinked; locked tracks reject edits; snapping is a view concern (the
-view computes the snapped frame, the command carries it).
+As JSON each command is one flat object named by `"op"`, with the labels
+above as keys (`properties` are flattened into it); optional keys may be
+left out:
+
+```json
+{"op": "insertClip", "mediaID": "…", "track": "…", "at": 120, "mode": "insert"}
+{"op": "setClip", "id": "…", "opacity": 0.5, "crop": {"left": 0.1}}
+{"op": "batch", "commands": [{"op": "splitClips", "atFrame": 90}]}
+```
+
+`sourceIn` is `{"value": 1001, "timescale": 30000}` or a number of seconds;
+`fps` is `30` or `"30000/1001"` (`29.97` is accepted). The reducer is pure,
+so `importMedia` takes probed `MediaRef`s (`MediaLibrary.probe`), not paths;
+`EditorSession.importMedia(urls)` and the assistant's `editor_media` probe
+first. `project.applying(command)` returns an `EditResult`: the new project
+and a `ProjectDiff` (ids created, changed and removed). Errors are
+`EditError(message)`, worded for an agent: what was wrong and what's valid.
+
+Semantics follow Resolve:
+- **overwrite** replaces what the moved or inserted clip covers (trimming or
+  splitting what it lands on; the right part of a split clip gets a new id,
+  keeps the fade out and the transition after it, and stays linked to the
+  right parts of its linked clips).
+- **insert** and every **ripple** (ripple trim, ripple delete) move later
+  clips on the edited tracks *and on every unlocked track holding a clip
+  linked to one that moves*, so links never drift. A ripple that shortens
+  closes only as far as every such track has room. Locked tracks never ripple.
+- **linked** clips move, trim, split and delete together unless unlinked; a
+  trim moves every linked clip by the same, most constrained, amount.
+- **trims** clamp to the media's extent, to at least one frame and (unless
+  rippling) to the neighbours. A rippled head trim keeps the clip's start
+  and shifts what follows.
+- **locked** tracks reject every edit (except `setTrack`); a default split
+  skips them.
+- **transitions** are centred on their cut (`duration / 2` frames before
+  it). A cross dissolve needs a handle on both sides and clamps to them; a
+  dip to black needs none. After every command, transitions whose cut is
+  gone are removed and those whose handles shrank are shortened. Splitting
+  inside a transition is refused. A video dissolve also crossfades the
+  clips' linked audio when that's adjacent (`withLinkedAudio`).
+- **setSettings(fps:)** keeps every clip at the same time in seconds.
+- Snapping is a view concern (the view computes the snapped frame, the
+  command carries it).
+
+Helpers on `Project` (`Model/ProjectQueries.swift`): `clip(id)`,
+`track(id)`, `media(id)`, `transition(id)`, `address(ofClip:)`,
+`clips(at: frame)`, `duration`, `cutPoints()`, `linkedClips(of:)`,
+`handles(of: clip)`, `cutHandles(left:right:)` and, on `Track`,
+`clipIndex(at:)`, `freeRanges(in:)`, `isFree(_:)`.
 
 ## Project file (`.cve`)
 
@@ -128,9 +174,14 @@ view computes the snapped frame, the command carries it).
 - Missing media opens "offline" (striped clips, a Relink command).
 - The editor **watches the file**: an outside change (an agent or another
   machine writing it) is validated, diffed against the open project, and
-  applied as one undo step ("Assistant Edit"), like notes do.
-- Autosave (debounced) once the project has a file; untitled projects keep a
-  recovery copy like untitled notes.
+  applied as one undo step ("Assistant Edit"), like notes do. An invalid
+  one sets `EditorSession.notice` and is ignored.
+- Fields at their default value may be omitted and are omitted on save.
+- Autosave (debounced) once the project has a file. Recovery copies for
+  untitled projects are not built yet (window PR).
+- `ProjectFile.read/decode/encode/write`; problems are
+  `ProjectFile.Problem(path, message)`. `ProjectDiff(from:to:)` lists the
+  media, tracks, clips and transitions added, removed and changed.
 
 ## Engine (`Engine/`)
 
@@ -143,7 +194,22 @@ plus per-media caches in `Caches/…/Media/<content key>/`:
   memory-mapped, for instant random access.
 Still images become assets through a tiny generated movie (cached).
 
-**CompositionBuilder**: `Project → AVMutableComposition + AVMutableVideoComposition + AVMutableAudioMix`.
+As built (`actor MediaLibrary`, `MediaLibrary.shared`): `static probe(url) →
+MediaRef`, `load(media) → LoadedMedia` (tracks loaded for synchronous use),
+`thumbnail(media, at: seconds, height:) → CGImage` (stored at 96/192/384 px,
+every 0.5 s or duration/1000), `peaks(media, range:, buckets:) → [Peak]`,
+`scrubAudio(media) → ScrubAudio` (mapped stereo Int16), and
+`prepare(media) → AsyncThrowingStream<Double>` to fill every cache in the
+background. Caches live in `Caches/com.grant.catalog/Media-v1/<key>/`
+(per-run temp folder in test mode), keyed by device, inode, size and
+modification time. A request shared by several tasks generates once and is
+cancelled when all of them are.
+
+**CompositionBuilder**: `CompositionBuilder.build(project, media: [id: LoadedMedia], renderSize?) → BuiltComposition`,
+holding immutable copies (`AVComposition`, `AVVideoComposition?`,
+`AVAudioMix`), `segments[clipID]` (composition track, time ranges, source
+start), `offlineClipIDs`, and `playerItem()`. Video compositions use the
+macOS 26 `Configuration` API.
 - Each timeline track maps to **two** composition tracks (A/B) so adjacent
   clips can overlap for a cross dissolve; clips alternate only where needed.
 - Video: one instruction per span where the set of visible clips is constant;
@@ -151,7 +217,11 @@ Still images become assets through a tiny generated movie (cached).
   crop/position/scale/rotation), crop rectangle and opacity ramps (fades,
   dissolves). Hidden tracks and disabled clips are left out.
 - Audio: one input parameter set per composition audio track with volume and
-  ramps (fades, crossfades, mutes).
+  ramps (fades, crossfades). Muted tracks, like hidden ones and disabled
+  clips, are left out of the composition.
+- A dissolve fades the outgoing clip out over the incoming one (which stays
+  opaque), so it is exact over lower tracks too; audio crossfades are
+  equal-gain. Dip to black fades out before the cut and in after it.
 - The built-in compositor does all of this on the GPU; no custom compositor.
 - Pure and deterministic. Building must stay fast (target: 300 clips < 30 ms).
 
@@ -177,7 +247,18 @@ schedule it. Forward playback at 1×–2× uses `AVPlayer`'s own audio.
 express the settings) with the same composition, video composition and audio
 mix as playback, so the export matches the viewer. Presets: H.264 / HEVC in
 mp4 or mov, ProRes 422 in mov; resolution project or 2160/1080/720; progress,
-cancel, atomic write.
+cancel, atomic write. As built: `Exporter.export(built, preset: ExportPreset,
+to: url) → AsyncThrowingStream<Double>`; another resolution rebuilds the
+composition at that render size (`built.resized(to:)`).
+
+**EditorSession** (`Session/`, `@MainActor @Observable`): `project`,
+`fileURL`, `apply(command, actionName:) throws → EditResult`, `undo()`,
+`redo()`, `selection` (clips, transitions), `playhead`, `snapping`, `tool`,
+`targetVideoTrack`/`targetAudioTrack`, `composition` (cached
+`BuiltComposition`), `changes() → AsyncStream<ProjectChange>` and
+`lastChange`, `importMedia(urls)`, `save()`/`save(to:)` with autosave,
+`EditorSession.open(url)` and `.untitled(with: mediaURL)`, and
+`copySelection`/`cutSelection`/`paste` on a private pasteboard type.
 
 **Proxies** (performance phase, only if measurements need it): background
 all-intra, lower-resolution copies of long-GOP sources, used for scrubbing and
@@ -252,6 +333,16 @@ swapped for originals at rest and on export.
   mix tests check levels at fade and crossfade points.
 - Export tests: duration, frame count, codec, and spot-checked frames.
 - File tests: round trip, relative paths, unknown keys, bad files.
+- As built: `Support/VideoTests/` is its own executable in `make test`.
+  Fixtures carry a row of 16 blocks across the top sixth (white marker,
+  14-bit frame number, black marker) that `FixtureMedia.frameNumber(in:)`
+  reads back, the digits for people, and a plain corner for colour. Tests
+  compare colours against each movie's own decoded frame, since encoding
+  shifts saturated colours.
+- `make benchmark-video` (M-series, release build): composition build
+  0.7 ms for 50 clips, 4 ms for 300, 15 ms for 1000 (each with linked
+  audio, dissolves on most cuts); scrub audio + peaks ≈165× real time;
+  thumbnails ≈80/s.
 - UI checks in `--test-mode` instances with scripting flags, per AGENTS.md.
 
 ## Build order

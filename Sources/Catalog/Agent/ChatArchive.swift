@@ -60,7 +60,7 @@ struct ChatRecord: Codable, Equatable {
 }
 
 /// Any JSON value, so the API history (built from JSON) round-trips.
-enum JSONValue: Codable, Equatable {
+enum JSONValue: Codable, Equatable, Sendable {
     case null
     case bool(Bool)
     case int(Int)
