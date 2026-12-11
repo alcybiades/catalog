@@ -67,6 +67,8 @@ final class FileBrowser: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         grid.backgroundColors = [.clear]
         grid.isSelectable = true
         grid.dataSource = self; grid.delegate = self
+        grid.setDraggingSourceOperationMask(.copy, forLocal: false)
+        grid.setDraggingSourceOperationMask([.copy, .generic], forLocal: true)
         grid.register(BrowserItem.self, forItemWithIdentifier: BrowserItem.identifier)
         grid.onOpen = { [weak self] path in self?.open(path) }
         grid.onCancel = { [weak self] in self?.onToggle?() }
@@ -365,6 +367,11 @@ final class FileBrowser: NSView, NSCollectionViewDataSource, NSCollectionViewDel
     }
     func collectionView(_ collectionView: NSCollectionView, didEndDisplaying item: NSCollectionViewItem, forRepresentedObjectAt indexPath: IndexPath) {
         (item as? BrowserItem)?.stopLoading()
+    }
+    // Tiles drag out as file URLs: into Finder, other apps, or the video editor's media pool.
+    func collectionView(_ collectionView: NSCollectionView, canDragItemsAt indexPaths: Set<IndexPath>, with event: NSEvent) -> Bool { true }
+    func collectionView(_ collectionView: NSCollectionView, pasteboardWriterForItemAt indexPath: IndexPath) -> NSPasteboardWriting? {
+        entries.indices.contains(indexPath.item) ? entries[indexPath.item].url as NSURL : nil
     }
 }
 

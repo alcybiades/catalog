@@ -177,8 +177,10 @@ Helpers on `Project` (`Model/ProjectQueries.swift`): `clip(id)`,
   applied as one undo step ("Assistant Edit"), like notes do. An invalid
   one sets `EditorSession.notice` and is ignored.
 - Fields at their default value may be omitted and are omitted on save.
-- Autosave (debounced) once the project has a file. Recovery copies for
-  untitled projects are not built yet (window PR).
+- Autosave (debounced) once the project has a file. Untitled projects that
+  have been edited keep a recovery copy (`VideoRecoveryStore`, Application
+  Support/VideoRecovery) until saved or discarded; Quit never prompts, and
+  the next launch reopens them, as notes' drafts do.
 - `ProjectFile.read/decode/encode/write`; problems are
   `ProjectFile.Problem(path, message)`. `ProjectDiff(from:to:)` lists the
   media, tracks, clips and transitions added, removed and changed.
@@ -237,11 +239,48 @@ macOS 26 `Configuration` API.
 - The playhead reads the player clock on the display link, so it moves at the
   display's refresh rate.
 
+As built (`Playback/`, window PR):
+- `PlaybackEngine` (the session's `EditorTransport`) keeps **two players, A
+  and B**. An edit is coalesced (one rebuild per run-loop turn, none while
+  a swap is in flight; the newest wins) and then either **updated in place**
+  (when only clip properties carried by the video composition or audio mix
+  changed: opacity, crop, transform, volume, fades, render size; the item's
+  `videoComposition`/`audioMix` are replaced and the paused frame redraws)
+  or **swapped**: paused, the idle player loads the new item and seeks as it
+  loads, and takes over the moment its output has the frame; playing, it
+  prerolls a moment ahead (the lead adapts to how long prerolling took)
+  and both players switch at one host time with `setRate(_:time:atHostTime:)`.
+- `FrameRenderer` runs on its own thread with a `CADisplayLink`: it pulls
+  `AVPlayerItemVideoOutput` frames and sets the display layer's contents to
+  their IOSurface (zero copy), holding the last frame; while a seek or swap
+  waits it polls every 2 ms. A fallback timer covers windows whose display
+  link idles (test windows behind others).
+- `FrameChaser`: the chase only moves on once the landed seek's **frame is
+  on screen** (a seek reports back before its frame is decoded, and seeking
+  again then throws the decode away). Tolerance: zero below 1.5× real
+  time, else a twentieth of a second's travel (2 frames to 0.5 s); exact
+  again 100 ms after the pointer rests.
+- Past `composition.duration` up to `project.duration` the picture is black
+  and a host-time clock runs on to the project's end, then stops (or loops).
+  Reverse and 4×/8× use the player's rate when the item allows
+  (`canPlayReverse`, `canPlayFastForward`, `canPlayFastReverse`), muted,
+  with scrub audio; otherwise host-time stepping through chase seeks.
+- While playing or scrubbing a `ProcessInfo` activity keeps App Nap off.
+
 **ScrubAudioEngine**: audio while scrubbing and in reverse shuttle, as Resolve
 does. `AVAudioEngine` with a player node: each time the scrub position
 changes, mix a short grain (≈ 40–80 ms, windowed) of every audible clip at
 that time from the scrub-audio caches, with clip volume and track mutes, and
 schedule it. Forward playback at 1×–2× uses `AVPlayer`'s own audio.
+As built: an `AVAudioSourceNode` (the newest grain is picked up by the very
+next render; a 256-frame I/O buffer), 48 ms grains starting a quarter
+grain (12 ms) apart with Hann windows scaled by ½ (four overlap to unity),
+each reading the media at the scrub's speed and direction (0.5×–4×, so
+fast is higher and backwards reversed, like tape); between pointer events
+the position carries on at that speed for 50 ms, then the sound stops.
+`ScrubMix` is the pure mixer (volume, fades, crossfades, mutes, disabled
+clips, as `CompositionBuilder`); grains are mixed on a high-priority queue
+into preallocated slots that the render callback sums under an unfair lock.
 
 **Exporter**: `AVAssetExportSession` (or reader/writer where a preset can't
 express the settings) with the same composition, video composition and audio
@@ -259,6 +298,10 @@ composition at that render size (`built.resized(to:)`).
 `lastChange`, `importMedia(urls)`, `save()`/`save(to:)` with autosave,
 `EditorSession.open(url)` and `.untitled(with: mediaURL)`, and
 `copySelection`/`cutSelection`/`paste` on a private pasteboard type.
+The window PR added `beginUndoGroup(name)`/`endUndoGroup()` (a gesture's
+edits apply live but make one undo step; the viewer's drags use it, and
+the timeline's and inspector's can) and `revert(to:)` (Revert to Saved,
+one undoable step).
 
 **Proxies** (performance phase, only if measurements need it): background
 all-intra, lower-resolution copies of long-GOP sources, used for scrubbing and
@@ -286,6 +329,23 @@ swapped for originals at rest and on export.
 - **MediaPoolView**: grid of imported media with thumbnails and durations;
   import by button, drag from Finder, or drag from Catalog's sidebar; hover
   scrub; drag to the timeline; double-click opens it in the viewer as a source.
+  As built: Fit/50/100/200 % (pixels for pixels), timecode entry
+  (`HH:MM:SS:FF`, shorter forms, bare digits in pairs, `+N`/`-N`), loop, and
+  full screen as a borderless window the view (and its picture layer) moves
+  into, transport on hover. The handles act on the selected clip on the
+  highest visible track under the playhead: drag to move (snapping to
+  centre), corners to scale; the crop toggle shows the whole source dashed
+  and edge handles that crop. Each drag is one undo step.
+- **MediaPoolView** as built: thumbnails at a quarter of the media (at most
+  1 s), skimming, duration badges, offline stripes, cache progress lines;
+  the sidebar and icon browser now drag their files out as file URLs.
+  Drags out carry `EditorPasteboard.media` (JSON array of ids, on the first
+  item; `EditorPasteboard.mediaIDs(from:)`) plus each file URL.
+- **Window** (`Window/`): `VideoEditorWindowController` (splits remembered
+  as fractions in `AppState.defaults`, inspector collapsible), the toolbar
+  strip, `ExportSheetController`, `VideoEditorWindows` (one window per
+  project, `VideoEditorLauncher`, session restore), `EditorAssistantContext`
+  (`AgentContext.Kind.videoProject`) and `EditorScripting` (test mode).
 - **InspectorView**: numeric and slider editing of the selected clip.
 - Styled with `WikiTheme` like the rest of the app, in every theme.
 
@@ -319,6 +379,26 @@ swapped for originals at rest and on export.
 | Composition build, 300 clips | < 30 ms |
 | Timeline scroll/zoom | display refresh rate, no main-thread work > 8 ms |
 | Scrub audio latency | < 30 ms |
+
+Measured by `make benchmark-editor` (the test-mode app on a generated
+project: 1080p30 H.264 ×2 with 1 s GOPs, a 30-frame dissolve and a second
+layer over it, then 4K30 HEVC with 2 s GOPs; M3 Max, the window behind
+others on a 60 Hz display, latencies to the vsync that shows the frame):
+
+| | Budget | Measured |
+|---|---|---|
+| Playback, two 1080p layers + dissolve | none dropped | 0 of 594 dropped (4K HEVC: 0 of 294) |
+| Scrub 1080p H.264, pointer → frame | p50 < 25, p95 < 60 ms | p50 9.6, p95 17.4 ms (4K HEVC long GOP: p50 11.5, p95 43 ms) |
+| Edit → frame, in place (opacity, crop…) | < 50 ms | p50 23, max 26 ms |
+| Edit → frame, new item (move a clip), paused | < 50 ms | p50 46 ms, max 103 ms (the first edit after opening) |
+| Edit while playing | no hitch | 0 dropped; the new frame shows ~130 ms later, at the prerolled switch |
+| Scrub audio, position → sound | < 30 ms | p50 17, p95 22 ms (incl. output latency) |
+| Main thread > 8 ms | none | none while playing; one 31 ms stall while scrubbing, when the scrub first enters the 4K HEVC clip (the player sets up its decoder inside `seek`) |
+
+Long-GOP 4K scrubbing met the 1080p budget on this machine, so the proxy
+path below wasn't needed yet; fixture content is simple (solid colour), so
+real camera footage will decode slower, and proxies remain the next step
+if it misses.
 
 ## Testing
 

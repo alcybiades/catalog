@@ -161,6 +161,15 @@ final class EditorSession {
         return result
     }
 
+    /// Replaces the whole project (Revert to Saved) as one undo step. The
+    /// project is validated as a file would be; nothing changes if it's invalid.
+    func revert(to saved: Project, actionName: String = "Revert") throws {
+        guard !isReadOnly else { throw EditError("this project is from a newer version of Catalog and is open read-only") }
+        try ProjectFile.validate(saved)
+        guard saved != project else { return }
+        commit(saved, diff: ProjectDiff(from: project, to: saved), reason: .edit, actionName: actionName)
+    }
+
     func undo() {
         guard !isReadOnly, let step = undoStack.popLast() else { return }
         redoStack.append(Step(project: project, actionName: step.actionName))
@@ -173,8 +182,36 @@ final class EditorSession {
         replace(with: step.project, reason: .redo, actionName: step.actionName)
     }
 
+    // MARK: Gestures
+
+    /// An open gesture's undo step: its name, and whether its step is on the stack yet.
+    @ObservationIgnored private var undoGroup: (actionName: String, opened: Bool)?
+    var isGroupingUndo: Bool { undoGroup != nil }
+
+    /// Starts a gesture (a drag in the viewer): every edit until
+    /// `endUndoGroup` applies at once, for live preview, but together they
+    /// make one undo step named `actionName`. A gesture that changes nothing
+    /// leaves no step.
+    func beginUndoGroup(_ actionName: String) {
+        undoGroup = (actionName, false)
+    }
+
+    func endUndoGroup() {
+        undoGroup = nil
+    }
+
     /// A new state the user can undo: the old one goes on the undo stack.
     private func commit(_ new: Project, diff: ProjectDiff, reason: ProjectChange.Reason, actionName: String) {
+        if reason == .edit, let group = undoGroup {
+            if !group.opened {
+                undoStack.append(Step(project: project, actionName: group.actionName))
+                if undoStack.count > Self.undoLimit { undoStack.removeFirst(undoStack.count - Self.undoLimit) }
+                undoGroup = (group.actionName, true)
+            }
+            redoStack.removeAll()
+            replace(with: new, diff: diff, reason: reason, actionName: group.actionName)
+            return
+        }
         undoStack.append(Step(project: project, actionName: actionName))
         if undoStack.count > Self.undoLimit { undoStack.removeFirst(undoStack.count - Self.undoLimit) }
         redoStack.removeAll()

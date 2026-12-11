@@ -100,6 +100,29 @@
   cover each 3D view with an offscreen still. A `.blend` converts through
   Blender when it's installed (test runs cache the result in a temporary
   folder).
+- Video editor (test mode; see `EditorScripting`): `--video-editor <media or
+  .cve>` opens the editor window alone (snapshots capture it, or the viewer's
+  full-screen window). Once its media has loaded and a frame shows, these
+  run in the order given: `--editor-seek <frame>`, `--editor-play`,
+  `--editor-pause`, `--editor-rate <±1|2|4|8>` (shuttle), `--editor-wait
+  <seconds>`, `--editor-scrub <from>,<to>,<seconds>` (a synthetic scrub
+  through the transport, 120 steps a second), `--editor-apply '<EditCommand
+  JSON>'` (repeatable), `--editor-select <clip id|first|all>`,
+  `--editor-crop` (crop handles), `--editor-zoom fit|50|100|200`,
+  `--editor-fullscreen` (in test mode the full-screen window opens behind
+  others), `--editor-export <path>` (exports through the sheet),
+  `--editor-export-sheet` (shows it), `--editor-inspector-hidden`,
+  `--assistant-docked`; `--editor-quit-after <seconds>` quits. With
+  `CATALOG_EDITOR_LOG=path` the editor logs one line per event (`frame`
+  presentation times and `drop`s while playing, `scrub` request → frame
+  latency per step, `seek`, `swap` edit → frame latency, `scrubaudio`
+  position → sound latency, `build` times, `main` stalls over 8 ms while
+  playing or scrubbing, `export`, `script` steps). `make benchmark-editor`
+  builds the app, generates a fixture project (1080p30 H.264 ×2 with a
+  dissolve and two layers, 4K HEVC) and runs these scenarios against the
+  budgets in `docs/video-editor.md`; `.build/tests/editor-benchmark
+  --fixtures <folder>` only writes the fixture project (`Benchmark.cve`,
+  fixed clip ids such as `clip-v2-overlay`) for UI checks.
 - A freshly built `dist/Catalog.app` lists `~/Documents` in its sidebar before
   any folder passed at launch opens, which can raise a privacy prompt; for
   automated checks, run its executable directly with `CATALOG_TEST_MODE=1` and

@@ -140,7 +140,7 @@ enum FixtureMedia {
 
     // MARK: Writers
 
-    static func writeMovie(_ fixture: Fixture, variableTiming: Bool = false) async throws {
+    static func writeMovie(_ fixture: Fixture, variableTiming: Bool = false, keyFrameInterval: Int = 15, bitRate: Int = 8_000_000) async throws {
         try? FileManager.default.removeItem(at: fixture.url)
         let fileType: AVFileType = fixture.url.pathExtension == "mp4" ? .mp4 : .mov
         let writer = try AVAssetWriter(outputURL: fixture.url, fileType: fileType)
@@ -148,7 +148,7 @@ enum FixtureMedia {
         let stored = fixture.rotated ? PixelSize(width: fixture.size.height, height: fixture.size.width) : fixture.size
         var settings: [String: Any] = [AVVideoCodecKey: fixture.codec!, AVVideoWidthKey: stored.width, AVVideoHeightKey: stored.height]
         if fixture.codec != .proRes422 {
-            settings[AVVideoCompressionPropertiesKey] = [AVVideoAverageBitRateKey: 8_000_000, AVVideoMaxKeyFrameIntervalKey: 15]
+            settings[AVVideoCompressionPropertiesKey] = [AVVideoAverageBitRateKey: bitRate, AVVideoMaxKeyFrameIntervalKey: keyFrameInterval]
         }
         let video = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
         video.expectsMediaDataInRealTime = false
