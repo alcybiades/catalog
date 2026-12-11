@@ -110,6 +110,14 @@ extension TimelineView: NSMenuItemValidation, NSUserInterfaceValidations {
     @objc func zoomTimelineOut(_ sender: Any?) { zoomAroundPlayhead(by: 1 / TimelineZoom.stepFactor) }
     @objc func zoomTimelineToFit(_ sender: Any?) { zoomToFit() }
 
+    /// Zooms and scrolls to show a frame range (the assistant's
+    /// `editor_playback` reveal): `sender` is an `NSDictionary` of `from` and `to` frames.
+    @objc func revealTimelineRange(_ sender: Any?) {
+        guard let range = sender as? NSDictionary, let from = (range["from"] as? NSNumber)?.intValue,
+              let to = (range["to"] as? NSNumber)?.intValue else { return }
+        scale = TimelineZoom.reveal(from: from, to: to, projectFrames: session.project.duration, fps: fps, width: Double(clipAreaSize.width))
+    }
+
     @objc func undo(_ sender: Any?) { session.undo() }
     @objc func redo(_ sender: Any?) { session.redo() }
 

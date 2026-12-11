@@ -52,6 +52,22 @@ func runIntegrationTests(_ fixtures: [String: Fixture], library: MediaLibrary) a
               && session.playhead == 1)
         check("keys: ⌘B is the editor's split", EditorKeys.shortcuts.contains { $0.key == "b" && $0.action == #selector(TimelineView.splitAtPlayhead(_:)) })
 
+        // The assistant's reveal: the range fills the view, padded.
+        let shown = TimelineZoom.reveal(from: 300, to: 600, projectFrames: 9000, fps: .fps30, width: 1000)
+        let visible = shown.visibleFrames(width: 1000)
+        check("reveal: the range shows with padding on both sides", visible.lowerBound < 300 && visible.lowerBound >= 280
+              && visible.upperBound > 600 && visible.upperBound <= 625, "\(visible)")
+        let tiny = TimelineZoom.reveal(from: 100, to: 101, projectFrames: 9000, fps: .fps30, width: 1000)
+        check("reveal: a frame or two stops at frame zoom, centred", tiny.pixelsPerFrame == TimelineZoom.maxPixelsPerFrame
+              && tiny.visibleFrames(width: 1000).contains(100))
+        let whole = TimelineZoom.reveal(from: 0, to: 9000, projectFrames: 9000, fps: .fps30, width: 1000)
+        check("reveal: the whole project stops at the fit zoom",
+              abs(whole.pixelsPerFrame - TimelineZoom.limits(projectFrames: 9000, fps: .fps30, width: 1000).lowerBound) < 1e-12 && whole.originFrame == 0)
+        controller.timeline.perform(NSSelectorFromString("revealTimelineRange:"), with: ["from": 30, "to": 60] as NSDictionary)
+        check("reveal: the timeline takes the tools' call", controller.timeline.scale.x(ofFrame: 30) >= 0
+              && controller.timeline.scale.x(ofFrame: 60) <= Double(controller.timeline.clipAreaSize.width)
+              && controller.timeline.scale.pixelsPerFrame > 10)
+
         // The toolbar's zoom buttons follow the timeline.
         controller.timeline.zoomToFit()
         check("zoom: at fit the timeline can't zoom out", !controller.timeline.validate(#selector(TimelineView.zoomTimelineOut(_:))))

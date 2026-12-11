@@ -25,6 +25,8 @@ struct AgentContext {
     /// The article's or note's text.
     var text: String?
     var workingDirectory: URL
+    /// Tools the window lends its runs (the video editor's); nil elsewhere.
+    var windowTools: AgentWindowTools? = nil
 
     var label: String {
         switch kind {
@@ -143,7 +145,7 @@ struct AgentTools {
         case "open_file": return "Opening \(path)"
         case "read_wikipedia_article": return "Reading “\(input["title"] as? String ?? "")” on Wikipedia"
         case "quote_wikipedia_section": return "Quoting “\(input["title"] as? String ?? "")” from Wikipedia"
-        default: return name
+        default: return EditorAgentTools.label(tool: name, input: input) ?? name
         }
     }
 

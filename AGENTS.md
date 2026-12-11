@@ -118,7 +118,15 @@
   through the timeline's own handlers, so through the transport),
   `--editor-timeline-trim "<clip id>,head|tail,<frames>[,ripple]"` (a trim
   left in progress) and `--editor-timeline-sweep` (the harness's sweep,
-  logged with `CATALOG_TIMELINE_LOG`); `--editor-quit-after <seconds>` quits. With
+  logged with `CATALOG_TIMELINE_LOG`), `--editor-send "Text"` (repeatable:
+  sends it from the window's assistant and waits for the reply); `--editor-quit-after
+  <seconds>` quits. `--editor-mcp-info <file>` writes the assistant tools'
+  MCP endpoint once the editor is ready (`url`, `port`, `token`, the
+  window's `context` summary, and the `claude`/`codex` arguments and
+  environment a run from it would use), so a script can drive the tools
+  over HTTP; `make test-editor-mcp` does that with curl (`EDITOR_MCP_ARGS="--snapshot path.png"` also captures the window after its batch). A test-mode HOME
+  has no Claude Code sign-in, so for a real agent run, run `claude` from
+  your own shell with those arguments against the test instance. With
   `CATALOG_EDITOR_LOG=path` the editor logs one line per event (`frame`
   presentation times and `drop`s while playing, `scrub` request → frame
   latency per step, `seek`, `swap` edit → frame latency, `scrubaudio`

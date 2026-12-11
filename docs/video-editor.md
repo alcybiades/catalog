@@ -413,21 +413,109 @@ swapped for originals at rest and on export.
 
 - The editor window hosts the same assistant panel; its context block names
   the project file, the playhead, the selection and a compact summary of the
-  timeline.
-- Catalog runs a small **MCP server on localhost** (in-process, random port,
-  per-launch bearer token) and gives it to every assistant run started from
-  an editor window. Tools:
-  - `editor_get` → the project (same JSON as the file), playhead, selection;
-  - `editor_apply(commands)` → runs `EditCommand`s as one undo step
-    ("Assistant Edit"); returns the changed ids or the `EditError`;
-  - `editor_media(import paths | list)`;
-  - `editor_view(frame?)` → a JPEG of the composed frame, so the agent can
-    **see** the edit; `editor_view_source(media, seconds)` for source frames;
-  - `editor_playback(seek | play | pause | select)` to pilot the UI;
-  - `editor_export(path, preset)` → progress, then the file.
-- Edits made this way animate in the timeline and are undoable by the user.
+  timeline (`EditorAssistantContext`).
 - Because the project is a JSON file, an agent without the tools (another
-  machine, a different CLI) can still edit the file; the watcher applies it.
+  machine, a different CLI) can still edit the file; the watcher applies it
+  as one "Assistant Edit" step.
+
+### Assistant tools (as built, `VideoEditor/Agent/`)
+
+Catalog runs one **MCP server per app** in-process (`EditorAgentHub`,
+`LoopbackHTTPServer`, `MCPRPC`), started the first time an editor run needs
+it. Streamable-HTTP transport: JSON-RPC 2.0 over POST, answered with plain
+`application/json` (no SSE stream; GET is 405, DELETE 200, notifications
+202); `initialize`, `ping`, `tools/list`, `tools/call` (and empty
+`resources/list`, `prompts/list`). Network.framework only.
+
+- **Security.** Bound to `127.0.0.1` on an ephemeral port (`acceptLocalOnly`,
+  non-loopback peers dropped); a 32-byte bearer token made per app launch is
+  required on every request (constant-time compare); `Host` must be
+  `127.0.0.1:<port>` or `localhost:<port>` and any `Origin` must be that same
+  loopback origin (DNS-rebinding and cross-origin pages get 403 before the
+  token is looked at); headers ≤ 32 KB, bodies ≤ 16 MB, ≤ 64 connections.
+  The token reaches the CLIs through the environment (`MCPLaunch`'s
+  `${VAR}` / `env_http_headers`), never their arguments.
+- **Routing.** Each editor window registers its session
+  (`EditorAgentHub.register`, from `VideoEditorWindowController`); runs from
+  it get `http://127.0.0.1:<port>/mcp/<window id>`. Tool calls hop to the
+  main actor and act on that live `EditorSession`, so edits animate in the
+  timeline and undo like the user's own. A closed window's id is 404.
+- **Injection.** The window's `AgentContext.windowTools` (`AgentWindowTools`)
+  carries the tools; only editor windows set it, so runs from notes,
+  articles or other windows never get them. `DefaultAgentTurnRunner` adds the
+  server to the user's MCP servers for **Claude Code** (`--mcp-config` entry
+  `catalog-editor`, `mcp__catalog-editor` in `--allowedTools`) and **Codex**
+  (`-c mcp_servers.catalog-editor.url=…`, `env_http_headers`,
+  `default_tools_approval_mode`, the mechanism the user's servers already
+  use). The **Claude API** loop calls the same tools in-process (same
+  definitions). **Apple Intelligence** has no tools; its prompt says they are
+  unavailable. The system prompt (also workspace agents' profiles in the
+  editor panel) gets `EditorAgentHub.instructions(for:)`: use `editor_get`
+  before editing, `editor_apply` rather than editing the `.cve` by hand,
+  `editor_view` to check. Transcript rows show only the frames the tools
+  return, not paths inside their JSON.
+
+Tools (all positions are frames at the project fps; any frame argument also
+takes timecode `HH:MM:SS:FF`; results are compact JSON with keys in a fixed
+order):
+
+- `editor_get {detail?: overview|clips|full, tracks?, from?, to?, clips?, media?, limit?}`
+  → project (file, size, fps, duration in frames and timecode), playhead,
+  selection, undo names, the pool (id, path relative to the project folder,
+  kind, duration in seconds and frames, fps, size, sound, uses, offline) and
+  each track's clips (id, track, media, start/end/duration, timecode,
+  sourceIn/out seconds, **handles** head/tail in frames, link, fades,
+  opacity, crop, transform; `full` adds the exact rational sourceIn and the
+  linked clip ids) and transitions (kind, duration, clips, cut, frame range).
+  At most 150 clips by default, with a note saying how to narrow.
+- `editor_apply {commands, actionName?, dryRun?, undo?}` → applies the list
+  in order **atomically as one undo step** named `actionName` (default
+  "Assistant Edit"): every command is first run on a copy, so a failure
+  applies nothing and says "command N (op) failed: <EditError>"; the result
+  is committed with `EditorSession.revert(to:actionName:)`. A command may
+  carry `"as": "name"`; later commands use `"$name"` (the clip on the target
+  track for `insertClip`, the transition, the track…) and `"$name.audio"`,
+  `.video`, `.transition`, `.track`, `.media`. Returns the labels, created /
+  changed / removed ids by kind, the affected clips and transitions as they
+  now are, the duration, and notes (a dissolve shortened to its handles).
+  `undo: true` undoes the tools' last change only if it is still the latest.
+- `editor_media {action: list|probe|import, paths?}` → pool items; probe
+  reads files without adding them; import adds them as one "Import Media"
+  step. Paths are relative to the project's folder (else the workspace) or
+  absolute. Each result has its id, status (imported, alreadyInPool, probed,
+  error), duration, frames, fps, size, audio channels and sample rate.
+- `editor_view {frame? | from, to, count (2–16), width?}` → a JPEG of the
+  composed frame (default: the playhead; 640 px wide), or a labelled contact
+  sheet, rendered with `AVAssetImageGenerator` at zero tolerance from the
+  session's composition, plus which clips (frame in clip, source time,
+  fades) and transitions (progress) are visible there. Past the end: black.
+- `editor_playback {action: state|seek|play|pause|select|reveal, …}` → the
+  playhead, play state and selection. `reveal` sends
+  `revealTimelineRange:` (an `NSDictionary` of `from`/`to`) to the timeline
+  if it responds, else `zoomTimelineToFit:` for the whole project, else moves
+  the playhead to the range's start and says so; the tools never depend on
+  the timeline's type. `TimelineView` implements it (`TimelineZoom.reveal`:
+  the range plus a twentieth each side, at least two frames, within the
+  zoom limits). Tool edits arrive on `session.changes()` like any outside
+  change, so they animate into the timeline.
+- `editor_export {action: start|status|cancel, path, codec?, container?, resolution?, overwrite?, exportID?, wait?}`
+  → background `Exporter` jobs with progress; refuses to overwrite without
+  `overwrite`, and never writes over the project or its media.
+
+`EditCommandSchema` is the one table of every op's keys, types and
+LLM-facing descriptions: `editor_apply`'s input schema (`anyOf`, one branch
+per op) is generated from it and its decoding errors name keys and expected
+types; the video tests check it against `EditCommand`'s decoder (every key
+decodes and round-trips through the encoder, required keys are exactly the
+ones the decoder requires, no key is missing from the table).
+
+Testing: `Support/VideoTests/AgentToolTests.swift` (schema, JSON-RPC, the
+server's checks over raw sockets, each tool on a headless session with
+fixtures, which runs get the tools); `make test-editor-mcp` builds the app,
+launches it in test mode with `--editor-mcp-info` on generated 1080p
+fixtures and drives it with curl (import, an insert/split/move/dissolve/
+crop/fade batch, frames read back by their burned-in numbers and colours,
+one undo reverting the batch, the autosaved file).
 
 ## Performance budgets (measured by `make benchmark-video` on fixtures)
 

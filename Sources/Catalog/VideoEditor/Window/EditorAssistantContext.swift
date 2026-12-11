@@ -9,7 +9,8 @@ import Foundation
 
     static func context(for session: EditorSession, title: String, workspace: URL?) -> AgentContext {
         AgentContext(kind: .videoProject, title: title, fileURL: session.fileURL, text: describe(session, title: title),
-                     workingDirectory: workingDirectory(for: session, workspace: workspace))
+                     workingDirectory: workingDirectory(for: session, workspace: workspace),
+                     windowTools: EditorAgentHub.shared.windowTools(for: session))
     }
 
     /// The project file's folder, else the workspace the editor was opened from, else ~/Documents.

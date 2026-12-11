@@ -83,6 +83,21 @@ enum TimelineZoom {
 
     /// The ⌘+ / ⌘− step.
     static let stepFactor = 1.6
+
+    /// The zoom and scroll that show frames `from..<to` with a little
+    /// padding (a twentieth of the range, at least two frames, each side),
+    /// within the zoom limits; a range too short for frame-level zoom is centred.
+    static func reveal(from: Int, to: Int, projectFrames: Int, fps: FrameRate, width: Double) -> TimelineScale {
+        let lower = min(from, to), upper = max(from, to, lower + 1)
+        let padding = max(2, Double(upper - lower) / 20)
+        let span = Double(upper - lower) + 2 * padding
+        let range = limits(projectFrames: projectFrames, fps: fps, width: width)
+        let ppf = min(max(width / span, range.lowerBound), range.upperBound)
+        let visible = width / ppf
+        let origin = Double(lower) - padding - max(0, (visible - span) / 2)
+        return TimelineScale(pixelsPerFrame: ppf,
+                             originFrame: clampedOrigin(origin, projectFrames: projectFrames, pixelsPerFrame: ppf, width: width))
+    }
 }
 
 // MARK: - Ruler

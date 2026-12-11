@@ -27,6 +27,8 @@ struct AgentTurnRequest {
     var documents: [URL] = []
     /// The open note or image, which the API's tools may edit wherever it is.
     var openFile: URL?
+    /// The window's own tools (the video editor's), added to this run only.
+    var windowTools: AgentWindowTools? = nil
     /// Opens a file in a tab (the API's file tools).
     var openInTab: @MainActor (URL) -> Void
 }
@@ -41,7 +43,17 @@ protocol AgentTurnRunner: Sendable {
 struct DefaultAgentTurnRunner: AgentTurnRunner {
     @MainActor func run(_ request: AgentTurnRequest, onEvent: @MainActor (AgentStreamEvent) -> Void) async throws {
         // The MCP servers enabled in Settings, tokens refreshed.
-        let mcp = await MCPStore.shared.launch()
+        var mcp = await MCPStore.shared.launch()
+        // The window's tools reach the CLIs as one more server (the API calls them in-process).
+        if let tools = request.windowTools, request.backend.isCLI {
+            do {
+                let server = try await tools.server()
+                mcp.servers.removeAll { $0.key == server.key }
+                mcp.servers.append(server)
+            } catch {
+                onEvent(.failure("The video editor's tools couldn't start: \(error.localizedDescription)"))
+            }
+        }
         switch request.backend {
         case .claudeCode(let model):
             try await ClaudeCodeRunner.run(prompt: request.prompt, model: model, sessionID: request.sessionID,
@@ -78,13 +90,15 @@ enum ClaudeAPITurn {
         onEvent(.history(history))
 
         let tools = AgentTools(root: request.directory, openFile: request.openFile, openInTab: request.openInTab)
+        let windowTools = request.windowTools
+        let windowToolNames = Set((windowTools?.definitions ?? []).compactMap { $0["name"] as? String })
         // The MCP connector: Anthropic calls remote servers' tools itself.
         let connector = mcp.messagesAPI()
         let names = mcp.displayNames
         for round in 0..<40 {
             var toolKeys: [Int: String] = [:]
             let turn = try await ClaudeAgent.turn(apiKey: apiKey, system: request.systemPrompt, messages: history,
-                                                  tools: AgentTools.definitions + connector.toolsets,
+                                                  tools: AgentTools.definitions + (windowTools?.definitions ?? []) + connector.toolsets,
                                                   mcpServers: connector.servers) { event in
                 switch event {
                 case .blockStarted(let index, "tool_use", let name):
@@ -143,10 +157,17 @@ enum ClaudeAPITurn {
                 if let raw = call[ClaudeAgent.invalidInputKey] as? String {
                     outcome = .failure("The tool input was not valid JSON, so nothing ran. Received: \(raw.prefix(2000))",
                                        summary: "Invalid tool input")
+                } else if let windowTools, windowToolNames.contains(name) {
+                    outcome = await windowTools.call(name, input)
                 } else {
                     outcome = await tools.run(name, input: input)
                 }
                 if let key {
+                    if windowToolNames.contains(name), !outcome.isError,
+                       case let media = AgentMediaParser.references(inToolResult: AgentWindowTools.transcriptContent(outcome.content),
+                                                                    directory: nil, cache: AgentMediaLoader.directory), !media.isEmpty {
+                        onEvent(.toolMedia(key: key, media: media))
+                    }
                     onEvent(.toolUpdated(key: key, label: outcome.summary, url: outcome.url))
                     onEvent(.toolFinished(key: key, failed: outcome.isError, changedFiles: false))
                 }
