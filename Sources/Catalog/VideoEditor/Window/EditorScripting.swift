@@ -14,10 +14,17 @@ import AppKit
 ///   `--editor-inspector-hidden`, `--assistant-docked`;
 /// - `--editor-export <path>` (exports through the sheet),
 ///   `--editor-export-sheet` (shows it without starting);
+/// - `--editor-send "Text"` (test mode, repeatable): sends it from the
+///   window's docked assistant and waits for the reply to finish;
+/// - `--editor-mcp-info <file>` (test mode): once ready, writes the assistant
+///   tools' MCP endpoint as JSON (`url`, `port`, `token`, and the `claude`
+///   arguments and environment a run from this window would use), so a
+///   script can drive the editor over HTTP;
 /// - `--editor-quit-after <seconds>` (test mode): quits that long after launch.
 @MainActor enum EditorScripting {
     static let valueFlags: Set<String> = ["--video-editor", "--editor-seek", "--editor-apply", "--editor-scrub", "--editor-export",
-                                          "--editor-wait", "--editor-select", "--editor-zoom", "--editor-quit-after", "--editor-rate"]
+                                          "--editor-wait", "--editor-select", "--editor-zoom", "--editor-quit-after", "--editor-rate",
+                                          "--editor-mcp-info", "--editor-send"]
     private static let steps: Set<String> = valueFlags.union(["--editor-play", "--editor-pause", "--editor-fullscreen", "--editor-crop",
                                                                "--editor-export-sheet", "--editor-inspector-hidden", "--assistant-docked"])
 
@@ -53,6 +60,9 @@ import AppKit
             try? await Task.sleep(for: .milliseconds(20))
         }
         try? await Task.sleep(for: .milliseconds(300))
+        if AppState.isTesting, let path = value(after: "--editor-mcp-info", in: args) {
+            await writeMCPInfo(for: controller, to: URL(fileURLWithPath: path))
+        }
         EditorLog.shared.log("script", "ready")
         var index = 0
         while index < args.count {
@@ -109,6 +119,14 @@ import AppKit
                 try? await Task.sleep(for: .milliseconds(500))
             case "--editor-export":
                 controller.showExportSheet(autostartTo: URL(fileURLWithPath: value))
+            case "--editor-send":
+                guard AppState.isTesting else { continue }
+                controller.setAgentOpen(true)
+                controller.agent.send(value)
+                let deadline = Date().addingTimeInterval(900)
+                try? await Task.sleep(for: .seconds(1))
+                while controller.agent.isResponding, Date() < deadline { try? await Task.sleep(for: .milliseconds(250)) }
+                EditorLog.shared.log("script", "replied")
             case "--editor-export-sheet":
                 controller.showExportSheet(autostartTo: nil)
                 try? await Task.sleep(for: .milliseconds(300))
@@ -118,6 +136,33 @@ import AppKit
             }
         }
         EditorLog.shared.log("script", "done")
+    }
+
+    /// The assistant tools' endpoint for this window, and the Claude Code
+    /// command line a run from it would use, for scripts (test mode).
+    static func writeMCPInfo(for controller: VideoEditorWindowController, to url: URL) async {
+        let hub = EditorAgentHub.shared
+        let target = hub.register(controller.session)
+        do {
+            let server = try await hub.resolvedServer(for: target)
+            let launch = MCPLaunch(servers: [server])
+            let systemPrompt = AgentCLIPrompt.instructions + "\n\n" + EditorAgentHub.instructions(for: .claudeCode(model: "sonnet"))
+            let claude = ClaudeCodeRunner.arguments(model: "sonnet", sessionID: nil, extraDirectory: nil, systemPrompt: systemPrompt, mcp: launch)
+            let codex = launch.codex()
+            let info: [String: Any] = [
+                "url": server.server.url, "port": Int(hub.port ?? 0), "token": hub.token, "target": target.id,
+                "project": controller.session.fileURL?.path ?? NSNull(),
+                // The <video_project> summary a message from this window carries.
+                "context": EditorAssistantContext.describe(controller.session, title: controller.displayName),
+                "claude": ["arguments": claude.arguments, "environment": claude.environment],
+                "codex": ["arguments": codex.arguments, "environment": codex.environment],
+            ]
+            let data = try JSONSerialization.data(withJSONObject: info, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+            try data.write(to: url, options: .atomic)
+            EditorLog.shared.log("script", "mcp port=\(hub.port ?? 0)")
+        } catch {
+            EditorLog.shared.log("script", "mcp error=\"\(error.localizedDescription)\"")
+        }
     }
 
     /// A pointer dragging the playhead from one frame to another, at 120 steps a second.

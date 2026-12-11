@@ -355,13 +355,15 @@ final class AgentConversation: Identifiable {
     /// Resumes the CLI's session; when the CLI no longer has it (a chat
     /// from an earlier launch, or another folder), starts a fresh one.
     private func runModel(_ thread: AgentThread, profile: AgentProfile?, body: String, context: AgentContext) async throws {
-        let systemPrompt: String
+        var systemPrompt: String
         if let profile, let workspace {
             // Rebuilt every turn, so edits to the agent, the roster or the chat apply.
             systemPrompt = AgentPrompt.system(for: profile, participants: liveParticipants, roster: roster?.agents ?? [], workspace: workspace)
         } else {
             systemPrompt = backend == .claudeAPI ? AgentPrompt.system : AgentCLIPrompt.instructions
         }
+        // The editor window's tools: how to use them, or that this model can't.
+        if let tools = context.windowTools { systemPrompt += "\n\n" + tools.instructions(backend) }
         let isCLI = backend != .claudeAPI
         if isCLI { try FileManager.default.createDirectory(at: context.workingDirectory, withIntermediateDirectories: true) }
         let resuming = thread.cliSessionID != nil
@@ -387,12 +389,13 @@ final class AgentConversation: Identifiable {
         }
         let contextBlock = backend == .claudeAPI ? contextText(context, thread: thread, attachedPDF: !documents.isEmpty)
             : cliContextText(context, thread: thread, systemPrompt: systemPrompt)
-        let request = AgentTurnRequest(backend: backend, prompt: contextBlock + "\n\n" + body, systemPrompt: systemPrompt,
+        var request = AgentTurnRequest(backend: backend, prompt: contextBlock + "\n\n" + body, systemPrompt: systemPrompt,
                                        sessionID: thread.cliSessionID, history: thread.history,
                                        directory: context.workingDirectory, extraDirectory: Self.extraDirectory(context),
                                        images: images, documents: documents, openFile: context.fileURL) { [weak self] url in
             (self?.origin ?? self?.store?.frontmost)?.openFile?(url)
         }
+        if AgentWindowTools.supports(backend) { request.windowTools = context.windowTools }
         var textItems: [String: UUID] = [:]
         var toolItems: [String: UUID] = [:]
         var failure: String?

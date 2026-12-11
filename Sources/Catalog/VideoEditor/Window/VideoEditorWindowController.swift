@@ -362,6 +362,8 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate, N
     // MARK: Assistant
 
     private func configureAgent() {
+        // The assistant's live editing tools act on this window (see EditorAgentHub).
+        EditorAgentHub.shared.register(session, timeline: timeline, workspace: workspace)
         agent.contextProvider = { [weak self] in
             guard let self else { return AgentContext(kind: .other, title: "", workingDirectory: AgentSession.defaultDirectory) }
             return EditorAssistantContext.context(for: self.session, title: self.displayName, workspace: self.workspace)

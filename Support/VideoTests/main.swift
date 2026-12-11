@@ -21,6 +21,7 @@ await runExportTests(fixtures, library: library, directory: fixtureDirectory)
 await runCacheTests(fixtures, directory: fixtureDirectory)
 await runSessionTests(fixtures, library: library, directory: fixtureDirectory)
 await runEditorWindowTests(fixtures, library: library, directory: fixtureDirectory)
+await runAgentToolTests(fixtures, library: library, directory: fixtureDirectory)
 
 try? FileManager.default.removeItem(at: fixtureDirectory)
 try? FileManager.default.removeItem(at: AppState.supportDirectory)
