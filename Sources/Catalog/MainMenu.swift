@@ -73,6 +73,8 @@ extension AppDelegate {
         formatMenu.addItem(withTitle: "Code", action: #selector(EditorTextView.toggleCodeMD(_:)), keyEquivalent: "e")
         formatMenu.addItem(withTitle: "Link", action: #selector(EditorTextView.insertLinkMD(_:)), keyEquivalent: "k")
         formatMenu.addItem(.separator())
+        formatMenu.addItem(withTitle: "Toggle Task", action: #selector(EditorTextView.toggleTaskMD(_:)), keyEquivalent: "\r")
+        formatMenu.addItem(.separator())
         for level in 1...6 {
             let item = formatMenu.addItem(withTitle: "Heading \(level)", action: #selector(EditorTextView.setHeading(_:)), keyEquivalent: "\(level)")
             item.tag = level

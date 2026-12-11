@@ -584,23 +584,37 @@ private struct ItemView: View {
     /// Light Markdown in the editor's colors: bold white, italics lavender,
     /// code amber, and @mentions of agents bold in the link color.
     static func styled(_ markdown: String, mentions: [(id: UUID, name: String)] = []) -> AttributedString {
-        // Inline-only parsing keeps line breaks; draw list markers as bullets.
-        let source = markdown.replacingOccurrences(of: #"(?m)^(\s*)[*+-] (?=\S)"#, with: "$1• ", options: .regularExpression)
+        // Inline-only parsing keeps line breaks; draw list markers as bullets,
+        // and task items as (read-only) boxes, checked ones struck through.
+        let source = markdown
+            .replacingOccurrences(of: #"(?m)^(\s*)(?:[*+-]|\d+[.)]) \[ \] (?=\S)"#, with: "$1\(Self.openBox) ", options: .regularExpression)
+            .replacingOccurrences(of: #"(?m)^(\s*)(?:[*+-]|\d+[.)]) \[[xX]\] (?=\S)"#, with: "$1\(Self.checkedBox) ", options: .regularExpression)
+            .replacingOccurrences(of: #"(?m)^(\s*)[*+-] (?=\S)"#, with: "$1• ", options: .regularExpression)
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)
         var text = (try? AttributedString(markdown: source, options: options)) ?? AttributedString(source)
-        var searchStart = text.startIndex
-        while let range = text[searchStart...].range(of: "• ") {
-            text[range].foregroundColor = WikiTheme.listMarker
-            searchStart = range.upperBound
-        }
         for run in text.runs {
             guard let intent = run.inlinePresentationIntent else { continue }
             if intent.contains(.stronglyEmphasized) { text[run.range].foregroundColor = WikiTheme.bold }
             else if intent.contains(.emphasized) { text[run.range].foregroundColor = WikiTheme.italic }
             if intent.contains(.code) { text[run.range].foregroundColor = WikiTheme.inlineCode }
         }
+        for marker in ["• ", "\(Self.openBox) ", "\(Self.checkedBox) "] {
+            var searchStart = text.startIndex
+            while let range = text[searchStart...].range(of: marker) {
+                text[range].foregroundColor = WikiTheme.listMarker
+                searchStart = range.upperBound
+                guard marker.hasPrefix(Self.checkedBox) else { continue }
+                let lineEnd = text[searchStart...].range(of: "\n")?.lowerBound ?? text.endIndex
+                text[searchStart..<lineEnd].strikethroughStyle = .single
+                text[searchStart..<lineEnd].foregroundColor = WikiTheme.dim
+            }
+        }
         return highlightingMentions(text, mentions: mentions, color: WikiTheme.link)
     }
+
+    /// Task boxes, in text presentation (not emoji).
+    static let openBox = "\u{2610}\u{FE0E}"
+    static let checkedBox = "\u{2611}\u{FE0E}"
 
     /// Bolds each @Name of an agent (in `color`, if given).
     static func highlightingMentions(_ text: AttributedString, mentions: [(id: UUID, name: String)], color: Color?) -> AttributedString {

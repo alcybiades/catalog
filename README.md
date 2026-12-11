@@ -104,6 +104,17 @@ after the last), and a `|` you type is saved as `\|`. Put the caret on the
 delimiter row to edit it. A table wider than the page scrolls sideways: swipe
 over it (or Shift-scroll), or move the caret into a hidden column.
 
+## Task lists
+
+Task items (`- [ ] to do`, `- [x] done`, with any list marker, at any depth)
+show as checkboxes, with done items dimmed and struck through. Click a box, or
+press ⌘Return on its line, to check or uncheck it; with several lines
+selected, ⌘Return checks them all (or unchecks them, if they're all done), and
+on a line that isn't a task it makes one. Return continues a task list with a
+new box, and Return on an empty item ends it. Typing `[] ` at the start of a
+list item (or a line) makes it a task. The file keeps plain Markdown `[ ]` and
+`[x]`, so lists read the same in GitHub and Obsidian.
+
 ## Links and references
 
 With a folder open, type `@` or `[[` to reference any file. Catalog uses
@@ -186,6 +197,7 @@ crash or quit. Your windows, tabs, and folders are restored when you relaunch.
 | ⌘B / ⌘I / ⌘E / ⌘K | bold / italic / code / link |
 | ⇧⌘C | copy as embedded quote |
 | ⌘1–⌘6, ⌘0 | set / clear heading |
+| ⌘Return | check / uncheck a task (or make the line one) |
 | `/` at line start | slash commands |
 | ⌘N ⌘T ⇧⌘T | new window / note / Wikipedia page |
 | ⌥⌘O | open folder |
