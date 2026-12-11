@@ -6,6 +6,19 @@ import Foundation
 enum Timecode {
     /// Whole frames per timecode second: the rate rounded (30 for 29.97).
     static func nominal(_ fps: FrameRate) -> Int { max(1, Int(fps.framesPerSecond.rounded())) }
+    static func base(_ fps: FrameRate) -> Int { nominal(fps) }
+
+    /// A duration as Resolve's inspector shows it.
+    static func duration(_ frames: Int, fps: FrameRate) -> String { string(frames, fps: fps) }
+
+    /// Reads a typed duration: timecode as `frame(from:)` reads it, except
+    /// that bare digits are a plain frame count. Nil for negative or bad text.
+    static func parse(_ text: String, fps: FrameRate) -> Int? {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        if !trimmed.isEmpty, trimmed.allSatisfy(\.isNumber) { return Int(trimmed) }
+        guard let first = trimmed.first, first != "+", first != "-" else { return nil }
+        return frame(from: trimmed, fps: fps)
+    }
 
     /// `HH:MM:SS:FF` for a frame (negative frames get a leading minus).
     static func string(_ frame: Int, fps: FrameRate) -> String {

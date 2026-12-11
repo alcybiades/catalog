@@ -10,6 +10,7 @@ try FileManager.default.createDirectory(at: fixtureDirectory, withIntermediateDi
 
 runReducerTests()
 runCommandJSONTests()
+runTimelineTests()
 runProjectFileTests(in: fixtureDirectory)
 
 let fixtures = try await FixtureMedia.generate(in: fixtureDirectory.appendingPathComponent("Media", isDirectory: true))

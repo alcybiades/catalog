@@ -107,6 +107,9 @@ final class EditorSession {
     @ObservationIgnored private var revision = 0
     @ObservationIgnored private var cachedComposition: (revision: Int, generation: Int, built: BuiltComposition)?
     @ObservationIgnored private var subscribers: [UUID: AsyncStream<ProjectChange>.Continuation] = [:]
+    /// The open undo group: its name, and whether its step is on the stack yet.
+    @ObservationIgnored private var undoGroup: (actionName: String, opened: Bool)?
+    @ObservationIgnored private var undoGroupNesting = 0
 
     init(project: Project = Project(), fileURL: URL? = nil, library: MediaLibrary = .shared) {
         self.project = project
@@ -184,23 +187,25 @@ final class EditorSession {
 
     // MARK: Gestures
 
-    /// An open gesture's undo step: its name, and whether its step is on the stack yet.
-    @ObservationIgnored private var undoGroup: (actionName: String, opened: Bool)?
     var isGroupingUndo: Bool { undoGroup != nil }
 
-    /// Starts a gesture (a drag in the viewer): every edit until
+    /// Starts a gesture (a drag in the viewer, a slider or scrubbed field in
+    /// the inspector, a multi-step insert from the timeline): every edit until
     /// `endUndoGroup` applies at once, for live preview, but together they
-    /// make one undo step named `actionName`. A gesture that changes nothing
-    /// leaves no step.
+    /// make one undo step named `actionName`. A group begun inside another
+    /// joins it; a gesture that changes nothing leaves no step.
     func beginUndoGroup(_ actionName: String) {
-        undoGroup = (actionName, false)
+        undoGroupNesting += 1
+        if undoGroupNesting == 1 { undoGroup = (actionName, false) }
     }
 
     func endUndoGroup() {
-        undoGroup = nil
+        undoGroupNesting = max(0, undoGroupNesting - 1)
+        if undoGroupNesting == 0 { undoGroup = nil }
     }
 
-    /// A new state the user can undo: the old one goes on the undo stack.
+    /// A new state the user can undo: the old one goes on the undo stack
+    /// (once per undo group).
     private func commit(_ new: Project, diff: ProjectDiff, reason: ProjectChange.Reason, actionName: String) {
         if reason == .edit, let group = undoGroup {
             if !group.opened {

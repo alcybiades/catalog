@@ -298,10 +298,12 @@ composition at that render size (`built.resized(to:)`).
 `lastChange`, `importMedia(urls)`, `save()`/`save(to:)` with autosave,
 `EditorSession.open(url)` and `.untitled(with: mediaURL)`, and
 `copySelection`/`cutSelection`/`paste` on a private pasteboard type.
-The window PR added `beginUndoGroup(name)`/`endUndoGroup()` (a gesture's
-edits apply live but make one undo step; the viewer's drags use it, and
-the timeline's and inspector's can) and `revert(to:)` (Revert to Saved,
-one undoable step).
+`beginUndoGroup(name)`/`endUndoGroup()` collapse the applies between them
+into one undo step (`isGroupingUndo` while open): a gesture's edits apply
+live (the viewer's move/scale/crop drags, an inspector field or slider
+scrubbed at pointer rate, an import followed by an insert) but undo in one
+go; a group begun inside another joins it, and one that changes nothing
+leaves no step. `revert(to:)` is Revert to Saved, one undoable step.
 
 **Proxies** (performance phase, only if measurements need it): background
 all-intra, lower-resolution copies of long-GOP sources, used for scrubbing and
@@ -324,6 +326,29 @@ swapped for originals at rest and on export.
     N snapping, ⌘T default transition, ⌘+/⌘−/⇧Z zoom, ⌘L link.
   - Snapping to the playhead, clip edges and markers of other tracks.
   - Transitions show as a band over the cut; drag its edges to change length.
+  - As built (`Views/TimelineView.swift`, `Views/Timeline/`): pure logic in
+    `TimelineGeometry` (time ↔ x, zoom limits, ruler ticks, track layout,
+    culling, filmstrip and waveform tiling) and `TimelineEditing` (snapping,
+    hit zones, gesture → command with the reducer's clamping), tested in
+    `Support/VideoTests/TimelineTests.swift`. Rendering is coalesced: input
+    and observation mark parts dirty and one pass before the run loop sleeps
+    lays out the visible clips (recycled `TimelineClipLayer`s, sublayers made
+    on first use; narrow clips are plain coloured layers). Clip layers sit in
+    anchor coordinates, so scrolling only moves their containers' bounds;
+    the ruler is shape and label layers, the headers one pre-drawn view that
+    scrolls. Thumbnails and waveform tiles (per media, per power-of-two zoom
+    level, 256 pt of source time each, shared by clips and reused across
+    trims; a coarser cached tile stands in while a finer one renders) load
+    off the main thread through `TimelineMediaCache`.
+  - Gestures as built: ⌘⇧-drag inserts (overwrite is the default);
+    Option-drag duplicates; Option on a trim edge ripples; Control held
+    during a drag suspends snapping; ⌘ while dropping inserts; dropping above
+    the video tracks or below the audio ones makes a track. Snapping is to
+    the playhead (preferred), clip edges on every track and the project
+    start; there are no markers yet. Playback pages the view when the
+    playhead nears its edge. Changes from elsewhere (undo, the assistant,
+    the file, `--timeline-apply`) animate for 0.22 s; the view's own
+    gestures don't.
 - **ViewerView**: the program monitor with transport, timecode, zoom-to-fit,
   full screen; on-screen crop and transform handles for the selected clip.
 - **MediaPoolView**: grid of imported media with thumbnails and durations;
@@ -347,6 +372,13 @@ swapped for originals at rest and on export.
   project, `VideoEditorLauncher`, session restore), `EditorAssistantContext`
   (`AgentContext.Kind.videoProject`) and `EditorScripting` (test mode).
 - **InspectorView**: numeric and slider editing of the selected clip.
+  As built: project settings (resolution, frame rate with a confirmation
+  when clips would be re-timed) with nothing selected; position, zoom,
+  rotation, crop, opacity, fades, volume (dB) and enabled for clips (shared
+  values across several, "—" where they differ, each with a reset); kind
+  and length for a transition. Fields drag to scrub (Shift fine, Option
+  coarse) or take typed values; a drag or slider is one undo step. Sections
+  flow into columns when the view is wider than tall.
 - Styled with `WikiTheme` like the rest of the app, in every theme.
 
 ## Assistant (agents drive the editor)
