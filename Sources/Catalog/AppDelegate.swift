@@ -41,6 +41,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
            let seconds = Double(CommandLine.arguments[index + 1]) {
             VideoPane.scriptedTime = seconds
         }
+        // `--document-apps word,pages,default|none` (test mode) stands in
+        // for the installed apps behind a document's Open in… button.
+        DocumentApps.configureForTesting()
         VideoEditorWindows.shared.register()
         if AppState.isTesting, CommandLine.arguments.contains("--video-editor-stub") {
             VideoEditorLauncher.handler = { url, _ in AgentMediaLoader.log("video editor stub opened \(url.lastPathComponent)") }
@@ -431,7 +434,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     /// Flags whose next argument is a value, not a file to open.
-    static let valueFlags: Set<String> = EditorScripting.valueFlags.union(["--snapshot", "--snapshot-delay", "--wiki", "--ask", "--scroll", "--caret", "--assistant-model", "--theme", "--browse", "--view-zoom", "--view-caption", "--wiki-search", "--snapshot-frames", "--snapshot-interval", "--frame", "--transcript", "--swipe", "--resize-sweep", "--mcp-servers", "--lightbox", "--agent-sheet", "--agents-dump", "--send", "--draft", "--video-time"])
+    static let valueFlags: Set<String> = EditorScripting.valueFlags.union(["--snapshot", "--snapshot-delay", "--wiki", "--ask", "--scroll", "--caret", "--assistant-model", "--theme", "--browse", "--view-zoom", "--view-caption", "--wiki-search", "--snapshot-frames", "--snapshot-interval", "--frame", "--transcript", "--swipe", "--resize-sweep", "--mcp-servers", "--lightbox", "--agent-sheet", "--agents-dump", "--send", "--draft", "--video-time", "--document-apps"])
         .union(TimelineHarness.valueFlags)
 
     /// AppKit also delivers path-like launch arguments here, including flag

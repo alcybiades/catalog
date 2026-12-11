@@ -242,6 +242,11 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
             guard let self, self.currentDocument.kind == .model else { return }
             self.updateStatus()
         }
+        // A document's word count arrives once its text has been read.
+        preview.document.onChange = { [weak self] in
+            guard let self, self.currentDocument.kind == .document else { return }
+            self.updateStatus()
+        }
         container.addSubview(sidebarBackdrop)
         container.addSubview(sidebar)
         container.addSubview(divider)
@@ -637,6 +642,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         case .pdf: window?.makeFirstResponder(preview.pdf.pdfView)
         case .video, .audio: window?.makeFirstResponder(preview.video)
         case .model: window?.makeFirstResponder(preview.model.sceneView)
+        case .document: window?.makeFirstResponder(preview.document.focusView)
         default: window?.makeFirstResponder(preview)
         }
     }
@@ -971,6 +977,12 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         // A model's status is its counts, its size and the file's size.
         if doc.kind == .model {
             let status = preview.model.status(name: doc.name)
+            if statusLabel.stringValue != status { statusLabel.stringValue = status }
+            return
+        }
+        // A document's status is its kind, its words (once read) and size.
+        if doc.kind == .document {
+            let status = preview.document.status(name: doc.name)
             if statusLabel.stringValue != status { statusLabel.stringValue = status }
             return
         }
@@ -1568,9 +1580,10 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         pageGlass.setShowing(scrolled)
         // The home page has nothing to list or share.
         let hasActions = doc.kind == .markdown || doc.kind == .image || doc.kind == .pdf || doc.kind.isPlayable
-            || doc.kind == .model || doc.wiki?.route != nil
+            || doc.kind == .model || doc.kind == .document || doc.wiki?.route != nil
         pageActions.isHidden = !hasActions || viewing
         statusPill.isHidden = !(doc.kind == .markdown || doc.kind == .pdf || doc.kind.isPlayable || doc.kind == .model
+            || doc.kind == .document
             || doc.wiki?.article != nil) || viewing
         updateChatDock()
         backButton.isHidden = doc.wiki?.canGoBack != true || viewing
@@ -1653,7 +1666,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
             } else {
                 chrome.share = text.isEmpty ? .none : .text(text)
             }
-        case .image, .video, .audio, .model:
+        case .image, .video, .audio, .model, .document:
             chrome.hasOutline = false
             chrome.outline = []
             chrome.share = doc.url.map { .url($0) } ?? .none
@@ -1768,7 +1781,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
     @objc func copyAsEmbeddedQuote(_ sender: Any?) {
         let doc = currentDocument
         if let page = doc.wiki, page.copyQuote(selection: wikiSelection()) { return }
-        if doc.kind == .image || doc.kind == .pdf || doc.kind.isPlayable || doc.kind == .model, let url = doc.url {
+        if doc.kind == .image || doc.kind == .pdf || doc.kind.isPlayable || doc.kind == .model || doc.kind == .document,
+           let url = doc.url {
             EmbeddedQuote.write(EmbeddedQuote.mediaQuote(file: url), to: .general)
             return
         }
@@ -1869,7 +1883,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
     private func updateChatDock() {
         let doc = currentDocument
         let hasBar = doc.kind == .markdown || doc.kind == .image || doc.kind == .pdf || doc.kind.isPlayable
-            || doc.kind == .model || doc.kind == .wiki
+            || doc.kind == .model || doc.kind == .document || doc.kind == .wiki
         let showsButton = hasBar && doc.wiki?.viewer == nil && chrome.chatMode == .closed
         chatHost.isHidden = !(showsButton || chrome.chatFloating)
     }
@@ -1984,6 +1998,10 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
             return AgentContext(kind: .audio, title: doc.name, fileURL: doc.url, workingDirectory: directory)
         case .model:
             return AgentContext(kind: .model, title: doc.name, fileURL: doc.url, workingDirectory: directory)
+        case .document:
+            // Its words, when they could be read (Word files; Pages files with an embedded PDF).
+            return AgentContext(kind: .document, title: doc.name, fileURL: doc.url,
+                                text: includingText ? preview.document.text : nil, workingDirectory: directory)
         case .unsupported, .folder, .videoProject:
             return AgentContext(kind: .other, title: doc.name, fileURL: doc.url, workingDirectory: directory)
         }
@@ -2368,7 +2386,7 @@ extension EditorWindowController: NSMenuItemValidation {
             let wholeSection = currentDocument.wiki != nil && wikiSelection() == nil
             item.title = wholeSection ? "Copy Section as Embedded Quote" : "Copy as Embedded Quote"
             return currentDocument.wiki?.article != nil || currentDocument.kind == .image || currentDocument.kind == .pdf
-                || currentDocument.kind.isPlayable || currentDocument.kind == .model
+                || currentDocument.kind.isPlayable || currentDocument.kind == .model || currentDocument.kind == .document
         default:
             return true
         }

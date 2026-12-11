@@ -260,6 +260,7 @@ final class CodeBackgroundLayoutManager: NSLayoutManager {
             if embed.isPDF { Self.drawPageBadge(pages: embed.pageCount, in: drawRect) }
             if let duration = embed.duration { Self.drawDurationBadge(duration, in: drawRect) }
             if embed.isModel { Self.drawBadge("3D", in: drawRect) }
+            if let badge = embed.documentBadge { Self.drawBadge(badge, in: drawRect) }
         }
     }
 
@@ -402,8 +403,12 @@ final class ImageEmbed: NSObject {
     let pageCount: Int
     /// A 3D model's render; clicking it opens the model.
     let isModel: Bool
+    /// A Word or Pages document's first page ("Word", "Pages" on its
+    /// badge); clicking it opens the document.
+    let documentBadge: String?
+    var isDocument: Bool { documentBadge != nil }
     init(image: NSImage, size: NSSize, url: URL, isVideo: Bool = false, isPDF: Bool = false, pageCount: Int = 1,
-         duration: Double? = nil, isModel: Bool = false) {
+         duration: Double? = nil, isModel: Bool = false, documentBadge: String? = nil) {
         self.image = image
         self.size = size
         self.url = url
@@ -412,6 +417,7 @@ final class ImageEmbed: NSObject {
         self.isPDF = isPDF
         self.pageCount = pageCount
         self.isModel = isModel
+        self.documentBadge = documentBadge
     }
 
     /// The size an embed draws at: its pixels at the screen's scale, no
@@ -587,7 +593,7 @@ final class MarkdownHighlighter {
         }
         var seen = Set<String>()
         return urls.filter { url in
-            FileManager.default.fileExists(atPath: url.path) && [.image, .pdf, .video, .audio, .model].contains(FileKind.classify(url))
+            FileManager.default.fileExists(atPath: url.path) && [.image, .pdf, .video, .audio, .model, .document].contains(FileKind.classify(url))
                 && seen.insert(url.standardizedFileURL.path).inserted
         }
     }
@@ -739,7 +745,7 @@ final class MarkdownHighlighter {
                 let image = NSImage(cgImage: cgImage, size: size)
                 loadedEmbeds[key] = ImageEmbed(image: image, size: size, url: url, isVideo: isVideo,
                                                isPDF: pdfPages != nil, pageCount: pdfPages ?? 1, duration: duration,
-                                               isModel: ModelFile.isModel(url))
+                                               isModel: ModelFile.isModel(url), documentBadge: DocumentFormat(url: url)?.badge)
             } else {
                 failedImagePaths.insert(key)
             }
