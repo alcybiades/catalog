@@ -31,6 +31,9 @@ struct ProjectChange: Sendable {
     let reason: Reason
     /// The undo name of the step ("Ripple Delete", "Assistant Edit").
     let actionName: String
+    /// One of a gesture's edits (an undo group is open: a slider, a viewer
+    /// drag): views follow it at once instead of animating.
+    var gesture = false
 }
 
 /// The editor's one mutable hub: the project, its file, undo, selection,
@@ -107,8 +110,8 @@ final class EditorSession {
     @ObservationIgnored private var revision = 0
     @ObservationIgnored private var cachedComposition: (revision: Int, generation: Int, built: BuiltComposition)?
     @ObservationIgnored private var subscribers: [UUID: AsyncStream<ProjectChange>.Continuation] = [:]
-    /// The open undo group: the undo depth when it began, and its name.
-    @ObservationIgnored private var undoGroup: (depth: Int, name: String)?
+    /// The open undo group: its name, and whether its step is on the stack yet.
+    @ObservationIgnored private var undoGroup: (actionName: String, opened: Bool)?
     @ObservationIgnored private var undoGroupNesting = 0
 
     init(project: Project = Project(), fileURL: URL? = nil, library: MediaLibrary = .shared) {
@@ -164,6 +167,15 @@ final class EditorSession {
         return result
     }
 
+    /// Replaces the whole project (Revert to Saved) as one undo step. The
+    /// project is validated as a file would be; nothing changes if it's invalid.
+    func revert(to saved: Project, actionName: String = "Revert") throws {
+        guard !isReadOnly else { throw EditError("this project is from a newer version of Catalog and is open read-only") }
+        try ProjectFile.validate(saved)
+        guard saved != project else { return }
+        commit(saved, diff: ProjectDiff(from: project, to: saved), reason: .edit, actionName: actionName)
+    }
+
     func undo() {
         guard !isReadOnly, let step = undoStack.popLast() else { return }
         redoStack.append(Step(project: project, actionName: step.actionName))
@@ -176,13 +188,18 @@ final class EditorSession {
         replace(with: step.project, reason: .redo, actionName: step.actionName)
     }
 
-    /// Starts collapsing edits into one undo step named `actionName`, until
-    /// `endUndoGroup`: a slider or scrubbed field applies at pointer rate
-    /// (so the viewer follows) and undoes in one go. A group begun inside
-    /// another joins it.
+    // MARK: Gestures
+
+    var isGroupingUndo: Bool { undoGroup != nil }
+
+    /// Starts a gesture (a drag in the viewer, a slider or scrubbed field in
+    /// the inspector, a multi-step insert from the timeline): every edit until
+    /// `endUndoGroup` applies at once, for live preview, but together they
+    /// make one undo step named `actionName`. A group begun inside another
+    /// joins it; a gesture that changes nothing leaves no step.
     func beginUndoGroup(_ actionName: String) {
         undoGroupNesting += 1
-        if undoGroupNesting == 1 { undoGroup = (undoStack.count, actionName) }
+        if undoGroupNesting == 1 { undoGroup = (actionName, false) }
     }
 
     func endUndoGroup() {
@@ -193,12 +210,17 @@ final class EditorSession {
     /// A new state the user can undo: the old one goes on the undo stack
     /// (once per undo group).
     private func commit(_ new: Project, diff: ProjectDiff, reason: ProjectChange.Reason, actionName: String) {
-        if let group = undoGroup, reason == .edit, undoStack.count > group.depth {
+        if reason == .edit, let group = undoGroup {
+            if !group.opened {
+                undoStack.append(Step(project: project, actionName: group.actionName))
+                if undoStack.count > Self.undoLimit { undoStack.removeFirst(undoStack.count - Self.undoLimit) }
+                undoGroup = (group.actionName, true)
+            }
             redoStack.removeAll()
-            replace(with: new, diff: diff, reason: reason, actionName: group.name)
+            replace(with: new, diff: diff, reason: reason, actionName: group.actionName)
             return
         }
-        undoStack.append(Step(project: project, actionName: undoGroup.map { $0.name } ?? actionName))
+        undoStack.append(Step(project: project, actionName: actionName))
         if undoStack.count > Self.undoLimit { undoStack.removeFirst(undoStack.count - Self.undoLimit) }
         redoStack.removeAll()
         replace(with: new, diff: diff, reason: reason, actionName: actionName)
@@ -208,7 +230,8 @@ final class EditorSession {
         let old = project
         project = new
         revision += 1
-        let change = ProjectChange(old: old, new: new, diff: diff ?? ProjectDiff(from: old, to: new), reason: reason, actionName: actionName)
+        let change = ProjectChange(old: old, new: new, diff: diff ?? ProjectDiff(from: old, to: new), reason: reason, actionName: actionName,
+                                   gesture: reason == .edit && undoGroup != nil)
         pruneSelection()
         lastChange = change
         for continuation in subscribers.values { continuation.yield(change) }

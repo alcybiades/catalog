@@ -11,13 +11,23 @@ import QuartzCore
 /// load off the main thread and fill in. Edits made elsewhere (undo, the
 /// assistant, the file) animate into place; the user's own drags don't.
 ///
-/// Responder actions (for menus and the toolbar): `cut:`, `copy:`,
-/// `paste:`, `delete:`, `rippleDelete:`, `duplicate:`, `selectAll:`,
-/// `splitAtPlayhead:`, `addTransition:`, `toggleLink:`, `toggleClipEnabled:`,
-/// `toggleSnapping:`, `selectTool:` (tag 0 Selection, 1 Blade),
-/// `zoomTimelineIn:`, `zoomTimelineOut:`, `zoomTimelineToFit:`, `undo:`, `redo:`.
+/// Responder actions (for menus, the toolbar, context menus and keys):
+/// `cut:`, `copy:`, `paste:`, `delete:`, `rippleDelete:`, `duplicate:`,
+/// `selectAll:`, `splitAtPlayhead:`, `addTransition:`, `toggleLink:`,
+/// `toggleClipEnabled:`, `toggleSnapping:`, `selectTool:` (tag 0 Selection,
+/// 1 Blade), `zoomTimelineIn:`, `zoomTimelineOut:`, `zoomTimelineToFit:`,
+/// `undo:`, `redo:`. These are the editor's only implementations: the editor
+/// window hands them here when another part has focus (`commandActions`).
 final class TimelineView: NSView, ThemeRefreshing {
     let session: EditorSession
+
+    /// The actions the editor window routes to the timeline from anywhere in it.
+    static let commandActions: Set<Selector> = [
+        #selector(cut(_:)), #selector(copy(_:)), #selector(paste(_:)), #selector(delete(_:)), #selector(rippleDelete(_:)),
+        #selector(duplicate(_:)), #selector(selectAll(_:)), #selector(splitAtPlayhead(_:)), #selector(addTransition(_:)),
+        #selector(toggleLink(_:)), #selector(toggleClipEnabled(_:)), #selector(toggleSnapping(_:)), #selector(selectTool(_:)),
+        #selector(zoomTimelineIn(_:)), #selector(zoomTimelineOut(_:)), #selector(zoomTimelineToFit(_:)),
+    ]
 
     // MARK: Metrics
 
@@ -29,8 +39,14 @@ final class TimelineView: NSView, ThemeRefreshing {
 
     /// Time ↔ x in the clip area.
     var scale = TimelineScale(pixelsPerFrame: 2) {
-        didSet { if scale != oldValue { markDirty([.clips, .ruler, .playhead, .scrollers]) } }
+        didSet {
+            guard scale != oldValue else { return }
+            markDirty([.clips, .ruler, .playhead, .scrollers])
+            if scale.pixelsPerFrame != oldValue.pixelsPerFrame { onZoomChange?() }
+        }
     }
+    /// Called when the zoom changes (the window's zoom buttons follow it).
+    var onZoomChange: (() -> Void)?
     /// How far the tracks are scrolled down (content y at the clip area's top).
     var scrollY: CGFloat = 0 {
         didSet { if scrollY != oldValue { markDirty([.clips, .headers, .scrollers]) } }
@@ -80,6 +96,8 @@ final class TimelineView: NSView, ThemeRefreshing {
     var imageGenerations: [String: Int] = [:]
     /// The direction a trackpad pan locked to when it began.
     var scrollAxis: ScrollAxis?
+    /// A ripple trim's preview (the reducer's result), for the frame it was made for.
+    var ripplePreview: (key: String, preview: TimelineDragPreview)?
 
     // MARK: Coalescing
 
@@ -367,7 +385,9 @@ final class TimelineView: NSView, ThemeRefreshing {
         rebuildLayout()
         clampScroll()
         TimelineHarness.log(String(format: "%.3f change %@ (%@)%@", CACurrentMediaTime(), change.actionName, "\(change.reason)", direct ? " direct" : " animated"))
-        if direct || drag != nil {
+        // The user's own gestures, and inspector or viewer drags applying at
+        // pointer rate (one undo group), follow at once rather than animating.
+        if direct || drag != nil || change.gesture {
             markDirty(.all)
         } else {
             flush(animation: ChangeAnimation(added: Set(change.diff.added(.clip) + change.diff.added(.transition)),

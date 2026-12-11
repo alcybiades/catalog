@@ -83,38 +83,20 @@ enum TimelineZoom {
 
     /// The ⌘+ / ⌘− step.
     static let stepFactor = 1.6
-}
 
-// MARK: - Timecode
-
-enum Timecode {
-    /// Whole frames per timecode second: 30 for 29.97 (non-drop-frame counting).
-    static func base(_ fps: FrameRate) -> Int { max(1, Int(fps.framesPerSecond.rounded())) }
-
-    /// `HH:MM:SS:FF`.
-    static func string(_ frame: Int, fps: FrameRate) -> String {
-        let base = base(fps)
-        let sign = frame < 0 ? "-" : ""
-        let frame = abs(frame)
-        let frames = frame % base, seconds = frame / base
-        return sign + String(format: "%02d:%02d:%02d:%02d", seconds / 3600, (seconds / 60) % 60, seconds % 60, frames)
-    }
-
-    /// A duration as Resolve's inspector shows it.
-    static func duration(_ frames: Int, fps: FrameRate) -> String { string(frames, fps: fps) }
-
-    /// Reads `HH:MM:SS:FF`, `MM:SS:FF`, `SS:FF` or a plain frame count.
-    static func parse(_ text: String, fps: FrameRate) -> Int? {
-        let trimmed = text.trimmingCharacters(in: .whitespaces)
-        let parts = trimmed.split(separator: ":", omittingEmptySubsequences: false).map { Int($0) }
-        guard !parts.isEmpty, parts.count <= 4, parts.allSatisfy({ $0 != nil && $0! >= 0 }) else { return nil }
-        let values = parts.map { $0! }
-        if values.count == 1 { return values[0] }
-        let base = base(fps)
-        var total = 0
-        let multipliers = [base * 3600, base * 60, base, 1].suffix(values.count)
-        for (value, multiplier) in zip(values, multipliers) { total += value * multiplier }
-        return total
+    /// The zoom and scroll that show frames `from..<to` with a little
+    /// padding (a twentieth of the range, at least two frames, each side),
+    /// within the zoom limits; a range too short for frame-level zoom is centred.
+    static func reveal(from: Int, to: Int, projectFrames: Int, fps: FrameRate, width: Double) -> TimelineScale {
+        let lower = min(from, to), upper = max(from, to, lower + 1)
+        let padding = max(2, Double(upper - lower) / 20)
+        let span = Double(upper - lower) + 2 * padding
+        let range = limits(projectFrames: projectFrames, fps: fps, width: width)
+        let ppf = min(max(width / span, range.lowerBound), range.upperBound)
+        let visible = width / ppf
+        let origin = Double(lower) - padding - max(0, (visible - span) / 2)
+        return TimelineScale(pixelsPerFrame: ppf,
+                             originFrame: clampedOrigin(origin, projectFrames: projectFrames, pixelsPerFrame: ppf, width: width))
     }
 }
 

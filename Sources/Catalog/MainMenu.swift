@@ -27,6 +27,8 @@ extension AppDelegate {
         fileMenu.addItem(withTitle: "New Note", action: #selector(newTab(_:)), keyEquivalent: "t")
         let wikiTab = fileMenu.addItem(withTitle: "New Wikipedia Page", action: #selector(newWikiTab(_:)), keyEquivalent: "T")
         wikiTab.keyEquivalentModifierMask = [.command, .shift]
+        let videoProject = fileMenu.addItem(withTitle: "New Video Project", action: #selector(newVideoProject(_:)), keyEquivalent: "n")
+        videoProject.keyEquivalentModifierMask = [.command, .option]
         fileMenu.addItem(withTitle: "Open…", action: #selector(openDocument(_:)), keyEquivalent: "o")
         let folder = fileMenu.addItem(withTitle: "Open Folder…", action: #selector(openFolder(_:)), keyEquivalent: "o")
         folder.keyEquivalentModifierMask = [.command, .option]
@@ -40,6 +42,12 @@ extension AppDelegate {
         fileMenu.addItem(withTitle: "Save", action: #selector(EditorWindowController.saveDocument(_:)), keyEquivalent: "s")
         let saveAs = fileMenu.addItem(withTitle: "Save As…", action: #selector(EditorWindowController.saveDocumentAs(_:)), keyEquivalent: "S")
         saveAs.keyEquivalentModifierMask = [.command, .shift]
+        fileMenu.addItem(withTitle: "Revert to Saved", action: #selector(VideoEditorWindowController.revertDocumentToSaved(_:)), keyEquivalent: "")
+        fileMenu.addItem(.separator())
+        fileMenu.addItem(withTitle: "Import Media…", action: #selector(VideoEditorWindowController.importMedia(_:)), keyEquivalent: "i")
+            .keyEquivalentModifierMask = [.command, .shift]
+        fileMenu.addItem(withTitle: "Export Video…", action: #selector(VideoEditorWindowController.exportVideo(_:)), keyEquivalent: "E")
+            .keyEquivalentModifierMask = [.command, .shift]
         fileMenu.addItem(.separator())
         fileMenu.addItem(withTitle: "Close Tab", action: #selector(closeTab(_:)), keyEquivalent: "w")
         let closeWindow = fileMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "W")
@@ -58,6 +66,10 @@ extension AppDelegate {
         let quote = editMenu.addItem(withTitle: "Copy as Embedded Quote", action: #selector(EditorTextView.copyAsEmbeddedQuote(_:)), keyEquivalent: "C")
         quote.keyEquivalentModifierMask = [.command, .shift]
         editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Duplicate", action: #selector(TimelineView.duplicate(_:)), keyEquivalent: "d")
+        // No key equivalent: a bare ⌫ in the menu would take Delete from text
+        // fields (the editor handles ⌫ itself, `EditorKeys`).
+        editMenu.addItem(withTitle: "Delete", action: #selector(TimelineView.delete(_:)), keyEquivalent: "")
         editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editMenu.addItem(.separator())
         let find = editMenu.addItem(withTitle: "Find…", action: #selector(NSTextView.performFindPanelAction(_:)), keyEquivalent: "f")
@@ -96,6 +108,38 @@ extension AppDelegate {
         random.keyEquivalentModifierMask = [.command, .option]
         goMenu.addItem(.separator())
         goMenu.addItem(withTitle: "Show Assistant", action: #selector(toggleAgent(_:)), keyEquivalent: "j")
+
+        // Timeline: the video editor's clip commands, sent down the responder
+        // chain to the timeline (`TimelineView`'s actions; the editor window
+        // hands them to it when another part has focus). ⌘B, ⌘T, ⌘L and
+        // ⌘=/⌘− belong to other menus in note windows; `VideoEditorWindow`
+        // routes them here first (`EditorKeys.shortcuts`). Plain keys (⌫, ⇧⌫,
+        // A, B, N, D, ⇧Z) aren't menu key equivalents, so they never take
+        // typing from text fields.
+        let timelineItem = NSMenuItem()
+        mainMenu.addItem(timelineItem)
+        let timelineMenu = NSMenu(title: "Timeline")
+        timelineItem.submenu = timelineMenu
+        timelineMenu.addItem(withTitle: "Split Clips at Playhead", action: #selector(TimelineView.splitAtPlayhead(_:)), keyEquivalent: "b")
+        timelineMenu.addItem(withTitle: "Ripple Delete", action: #selector(TimelineView.rippleDelete(_:)), keyEquivalent: "")
+        timelineMenu.addItem(withTitle: "Add Transition", action: #selector(TimelineView.addTransition(_:)), keyEquivalent: "t")
+        timelineMenu.addItem(.separator())
+        timelineMenu.addItem(withTitle: "Link Clips", action: #selector(TimelineView.toggleLink(_:)), keyEquivalent: "l")
+        timelineMenu.addItem(withTitle: "Disable Clip", action: #selector(TimelineView.toggleClipEnabled(_:)), keyEquivalent: "")
+        timelineMenu.addItem(.separator())
+        let selectionTool = timelineMenu.addItem(withTitle: "Selection Tool", action: #selector(TimelineView.selectTool(_:)), keyEquivalent: "")
+        selectionTool.tag = 0
+        let bladeTool = timelineMenu.addItem(withTitle: "Blade Tool", action: #selector(TimelineView.selectTool(_:)), keyEquivalent: "")
+        bladeTool.tag = 1
+        timelineMenu.addItem(withTitle: "Snapping", action: #selector(TimelineView.toggleSnapping(_:)), keyEquivalent: "")
+        timelineMenu.addItem(.separator())
+        timelineMenu.addItem(withTitle: "Zoom In", action: #selector(TimelineView.zoomTimelineIn(_:)), keyEquivalent: "")
+        timelineMenu.addItem(withTitle: "Zoom Out", action: #selector(TimelineView.zoomTimelineOut(_:)), keyEquivalent: "")
+        timelineMenu.addItem(withTitle: "Zoom to Fit", action: #selector(TimelineView.zoomTimelineToFit(_:)), keyEquivalent: "")
+        timelineMenu.addItem(.separator())
+        timelineMenu.addItem(withTitle: "Show Inspector", action: #selector(VideoEditorWindowController.toggleInspector(_:)), keyEquivalent: "i")
+            .keyEquivalentModifierMask = [.command, .option]
+        timelineMenu.addItem(withTitle: "Viewer Full Screen", action: #selector(VideoEditorWindowController.toggleViewerFullScreen(_:)), keyEquivalent: "")
 
         // Window
         let windowItem = NSMenuItem()

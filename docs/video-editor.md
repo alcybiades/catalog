@@ -177,8 +177,10 @@ Helpers on `Project` (`Model/ProjectQueries.swift`): `clip(id)`,
   applied as one undo step ("Assistant Edit"), like notes do. An invalid
   one sets `EditorSession.notice` and is ignored.
 - Fields at their default value may be omitted and are omitted on save.
-- Autosave (debounced) once the project has a file. Recovery copies for
-  untitled projects are not built yet (window PR).
+- Autosave (debounced) once the project has a file. Untitled projects that
+  have been edited keep a recovery copy (`VideoRecoveryStore`, Application
+  Support/VideoRecovery) until saved or discarded; Quit never prompts, and
+  the next launch reopens them, as notes' drafts do.
 - `ProjectFile.read/decode/encode/write`; problems are
   `ProjectFile.Problem(path, message)`. `ProjectDiff(from:to:)` lists the
   media, tracks, clips and transitions added, removed and changed.
@@ -237,11 +239,48 @@ macOS 26 `Configuration` API.
 - The playhead reads the player clock on the display link, so it moves at the
   display's refresh rate.
 
+As built (`Playback/`, window PR):
+- `PlaybackEngine` (the session's `EditorTransport`) keeps **two players, A
+  and B**. An edit is coalesced (one rebuild per run-loop turn, none while
+  a swap is in flight; the newest wins) and then either **updated in place**
+  (when only clip properties carried by the video composition or audio mix
+  changed: opacity, crop, transform, volume, fades, render size; the item's
+  `videoComposition`/`audioMix` are replaced and the paused frame redraws)
+  or **swapped**: paused, the idle player loads the new item and seeks as it
+  loads, and takes over the moment its output has the frame; playing, it
+  prerolls a moment ahead (the lead adapts to how long prerolling took)
+  and both players switch at one host time with `setRate(_:time:atHostTime:)`.
+- `FrameRenderer` runs on its own thread with a `CADisplayLink`: it pulls
+  `AVPlayerItemVideoOutput` frames and sets the display layer's contents to
+  their IOSurface (zero copy), holding the last frame; while a seek or swap
+  waits it polls every 2 ms. A fallback timer covers windows whose display
+  link idles (test windows behind others).
+- `FrameChaser`: the chase only moves on once the landed seek's **frame is
+  on screen** (a seek reports back before its frame is decoded, and seeking
+  again then throws the decode away). Tolerance: zero below 1.5× real
+  time, else a twentieth of a second's travel (2 frames to 0.5 s); exact
+  again 100 ms after the pointer rests.
+- Past `composition.duration` up to `project.duration` the picture is black
+  and a host-time clock runs on to the project's end, then stops (or loops).
+  Reverse and 4×/8× use the player's rate when the item allows
+  (`canPlayReverse`, `canPlayFastForward`, `canPlayFastReverse`), muted,
+  with scrub audio; otherwise host-time stepping through chase seeks.
+- While playing or scrubbing a `ProcessInfo` activity keeps App Nap off.
+
 **ScrubAudioEngine**: audio while scrubbing and in reverse shuttle, as Resolve
 does. `AVAudioEngine` with a player node: each time the scrub position
 changes, mix a short grain (≈ 40–80 ms, windowed) of every audible clip at
 that time from the scrub-audio caches, with clip volume and track mutes, and
 schedule it. Forward playback at 1×–2× uses `AVPlayer`'s own audio.
+As built: an `AVAudioSourceNode` (the newest grain is picked up by the very
+next render; a 256-frame I/O buffer), 48 ms grains starting a quarter
+grain (12 ms) apart with Hann windows scaled by ½ (four overlap to unity),
+each reading the media at the scrub's speed and direction (0.5×–4×, so
+fast is higher and backwards reversed, like tape); between pointer events
+the position carries on at that speed for 50 ms, then the sound stops.
+`ScrubMix` is the pure mixer (volume, fades, crossfades, mutes, disabled
+clips, as `CompositionBuilder`); grains are mixed on a high-priority queue
+into preallocated slots that the render callback sums under an unfair lock.
 
 **Exporter**: `AVAssetExportSession` (or reader/writer where a preset can't
 express the settings) with the same composition, video composition and audio
@@ -260,8 +299,11 @@ composition at that render size (`built.resized(to:)`).
 `EditorSession.open(url)` and `.untitled(with: mediaURL)`, and
 `copySelection`/`cutSelection`/`paste` on a private pasteboard type.
 `beginUndoGroup(name)`/`endUndoGroup()` collapse the applies between them
-into one undo step (an inspector field or slider scrubbed at pointer rate,
-an import followed by an insert); a group begun inside another joins it.
+into one undo step (`isGroupingUndo` while open): a gesture's edits apply
+live (the viewer's move/scale/crop drags, an inspector field or slider
+scrubbed at pointer rate, an import followed by an insert) but undo in one
+go; a group begun inside another joins it, and one that changes nothing
+leaves no step. `revert(to:)` is Revert to Saved, one undoable step.
 
 **Proxies** (performance phase, only if measurements need it): background
 all-intra, lower-resolution copies of long-GOP sources, used for scrubbing and
@@ -306,41 +348,174 @@ swapped for originals at rest and on export.
     start; there are no markers yet. Playback pages the view when the
     playhead nears its edge. Changes from elsewhere (undo, the assistant,
     the file, `--timeline-apply`) animate for 0.22 s; the view's own
-    gestures don't.
+    gestures don't, nor do a gesture's edits from elsewhere
+    (`ProjectChange.gesture`: an inspector slider or viewer drag inside an
+    undo group). A ripple trim previews the reducer's result live, so
+    later clips (and those on linked tracks) slide as the edge moves. Clip
+    names keep clear of the fade handles.
 - **ViewerView**: the program monitor with transport, timecode, zoom-to-fit,
   full screen; on-screen crop and transform handles for the selected clip.
 - **MediaPoolView**: grid of imported media with thumbnails and durations;
   import by button, drag from Finder, or drag from Catalog's sidebar; hover
   scrub; drag to the timeline; double-click opens it in the viewer as a source.
+  As built: Fit/50/100/200 % (pixels for pixels), timecode entry
+  (`HH:MM:SS:FF`, shorter forms, bare digits in pairs, `+N`/`-N`), loop, and
+  full screen as a borderless window the view (and its picture layer) moves
+  into, transport on hover. The handles act on the selected clip on the
+  highest visible track under the playhead: drag to move (snapping to
+  centre), corners to scale; the crop toggle shows the whole source dashed
+  and edge handles that crop. Each drag is one undo step.
+- **MediaPoolView** as built: thumbnails at a quarter of the media (at most
+  1 s), skimming, duration badges, offline stripes, cache progress lines;
+  the sidebar and icon browser now drag their files out as file URLs.
+  Drags out carry `EditorPasteboard.media` (JSON array of ids, on the first
+  item; `EditorPasteboard.mediaIDs(from:)`) plus each file URL.
+- **Window** (`Window/`): `VideoEditorWindowController` (splits remembered
+  as fractions in `AppState.defaults`, inspector collapsible), the toolbar
+  strip, `ExportSheetController`, `VideoEditorWindows` (one window per
+  project, `VideoEditorLauncher`, session restore), `EditorAssistantContext`
+  (`AgentContext.Kind.videoProject`) and `EditorScripting` (test mode).
+  The timeline fills the lower area under the toolbar strip; the inspector
+  is the collapsible column right of the viewer (one scrolling column at
+  that width).
+- **Commands and keys, as integrated.** The timeline's responder actions
+  are the only implementation of the clip commands: `cut:`, `copy:`,
+  `paste:`, `delete:`, `rippleDelete:`, `duplicate:`, `selectAll:`,
+  `splitAtPlayhead:`, `addTransition:`, `toggleLink:`, `toggleClipEnabled:`,
+  `toggleSnapping:`, `selectTool:` (tag 0/1), `zoomTimelineIn:/Out:/ToFit:`
+  (`TimelineView.commandActions`). When the viewer, pool or assistant has
+  focus, `VideoEditorWindow.supplementalTarget` hands them to the timeline,
+  so the Timeline and Edit menus, toolbar, context menus and keys act the
+  same anywhere. Tool and snapping live on the session (one source for the
+  toolbar, menus, keys and timeline); the toolbar's zoom buttons follow the
+  timeline's limits (`onZoomChange`). Keys are `EditorKeys`: the
+  transport's (`TransportKeys`: Space, J/K/L, ←/→, ⇧←/⇧→, ↑/↓ cuts,
+  Home/End, F) plus ⌫ delete, ⇧⌫ ripple delete, A/B tools, N snapping, D
+  enable/disable, ⇧Z fit, Esc deselect (timeline), for whichever of the
+  timeline, viewer or window has focus; the pool keeps ⌫ for removing
+  media. ⌘B split, ⌘T transition, ⌘L link/unlink, ⌘D duplicate, ⌘=/⌘−
+  zoom, ⇧⌘E export, ⌥⌘I inspector are matched before the menus
+  (`EditorKeys.shortcuts`); ⌘Z/⇧⌘Z, ⌘X/C/V, ⌘A come from the Edit menu. A
+  text field being edited (inspector, assistant) takes its keys first.
 - **InspectorView**: numeric and slider editing of the selected clip.
   As built: project settings (resolution, frame rate with a confirmation
   when clips would be re-timed) with nothing selected; position, zoom,
   rotation, crop, opacity, fades, volume (dB) and enabled for clips (shared
   values across several, "—" where they differ, each with a reset); kind
   and length for a transition. Fields drag to scrub (Shift fine, Option
-  coarse) or take typed values; a drag or slider is one undo step. Sections
-  flow into columns when the view is wider than tall.
+  coarse) or take typed values; a drag or slider is one undo step (an undo
+  group), applied at pointer rate through the engine's in-place update.
+  Sections flow into columns when the view is wide and short, else stack
+  in one column that scrolls under the title.
 - Styled with `WikiTheme` like the rest of the app, in every theme.
 
 ## Assistant (agents drive the editor)
 
 - The editor window hosts the same assistant panel; its context block names
   the project file, the playhead, the selection and a compact summary of the
-  timeline.
-- Catalog runs a small **MCP server on localhost** (in-process, random port,
-  per-launch bearer token) and gives it to every assistant run started from
-  an editor window. Tools:
-  - `editor_get` → the project (same JSON as the file), playhead, selection;
-  - `editor_apply(commands)` → runs `EditCommand`s as one undo step
-    ("Assistant Edit"); returns the changed ids or the `EditError`;
-  - `editor_media(import paths | list)`;
-  - `editor_view(frame?)` → a JPEG of the composed frame, so the agent can
-    **see** the edit; `editor_view_source(media, seconds)` for source frames;
-  - `editor_playback(seek | play | pause | select)` to pilot the UI;
-  - `editor_export(path, preset)` → progress, then the file.
-- Edits made this way animate in the timeline and are undoable by the user.
+  timeline (`EditorAssistantContext`).
 - Because the project is a JSON file, an agent without the tools (another
-  machine, a different CLI) can still edit the file; the watcher applies it.
+  machine, a different CLI) can still edit the file; the watcher applies it
+  as one "Assistant Edit" step.
+
+### Assistant tools (as built, `VideoEditor/Agent/`)
+
+Catalog runs one **MCP server per app** in-process (`EditorAgentHub`,
+`LoopbackHTTPServer`, `MCPRPC`), started the first time an editor run needs
+it. Streamable-HTTP transport: JSON-RPC 2.0 over POST, answered with plain
+`application/json` (no SSE stream; GET is 405, DELETE 200, notifications
+202); `initialize`, `ping`, `tools/list`, `tools/call` (and empty
+`resources/list`, `prompts/list`). Network.framework only.
+
+- **Security.** Bound to `127.0.0.1` on an ephemeral port (`acceptLocalOnly`,
+  non-loopback peers dropped); a 32-byte bearer token made per app launch is
+  required on every request (constant-time compare); `Host` must be
+  `127.0.0.1:<port>` or `localhost:<port>` and any `Origin` must be that same
+  loopback origin (DNS-rebinding and cross-origin pages get 403 before the
+  token is looked at); headers ≤ 32 KB, bodies ≤ 16 MB, ≤ 64 connections.
+  The token reaches the CLIs through the environment (`MCPLaunch`'s
+  `${VAR}` / `env_http_headers`), never their arguments.
+- **Routing.** Each editor window registers its session
+  (`EditorAgentHub.register`, from `VideoEditorWindowController`); runs from
+  it get `http://127.0.0.1:<port>/mcp/<window id>`. Tool calls hop to the
+  main actor and act on that live `EditorSession`, so edits animate in the
+  timeline and undo like the user's own. A closed window's id is 404.
+- **Injection.** The window's `AgentContext.windowTools` (`AgentWindowTools`)
+  carries the tools; only editor windows set it, so runs from notes,
+  articles or other windows never get them. `DefaultAgentTurnRunner` adds the
+  server to the user's MCP servers for **Claude Code** (`--mcp-config` entry
+  `catalog-editor`, `mcp__catalog-editor` in `--allowedTools`) and **Codex**
+  (`-c mcp_servers.catalog-editor.url=…`, `env_http_headers`,
+  `default_tools_approval_mode`, the mechanism the user's servers already
+  use). The **Claude API** loop calls the same tools in-process (same
+  definitions). **Apple Intelligence** has no tools; its prompt says they are
+  unavailable. The system prompt (also workspace agents' profiles in the
+  editor panel) gets `EditorAgentHub.instructions(for:)`: use `editor_get`
+  before editing, `editor_apply` rather than editing the `.cve` by hand,
+  `editor_view` to check. Transcript rows show only the frames the tools
+  return, not paths inside their JSON.
+
+Tools (all positions are frames at the project fps; any frame argument also
+takes timecode `HH:MM:SS:FF`; results are compact JSON with keys in a fixed
+order):
+
+- `editor_get {detail?: overview|clips|full, tracks?, from?, to?, clips?, media?, limit?}`
+  → project (file, size, fps, duration in frames and timecode), playhead,
+  selection, undo names, the pool (id, path relative to the project folder,
+  kind, duration in seconds and frames, fps, size, sound, uses, offline) and
+  each track's clips (id, track, media, start/end/duration, timecode,
+  sourceIn/out seconds, **handles** head/tail in frames, link, fades,
+  opacity, crop, transform; `full` adds the exact rational sourceIn and the
+  linked clip ids) and transitions (kind, duration, clips, cut, frame range).
+  At most 150 clips by default, with a note saying how to narrow.
+- `editor_apply {commands, actionName?, dryRun?, undo?}` → applies the list
+  in order **atomically as one undo step** named `actionName` (default
+  "Assistant Edit"): every command is first run on a copy, so a failure
+  applies nothing and says "command N (op) failed: <EditError>"; the result
+  is committed with `EditorSession.revert(to:actionName:)`. A command may
+  carry `"as": "name"`; later commands use `"$name"` (the clip on the target
+  track for `insertClip`, the transition, the track…) and `"$name.audio"`,
+  `.video`, `.transition`, `.track`, `.media`. Returns the labels, created /
+  changed / removed ids by kind, the affected clips and transitions as they
+  now are, the duration, and notes (a dissolve shortened to its handles).
+  `undo: true` undoes the tools' last change only if it is still the latest.
+- `editor_media {action: list|probe|import, paths?}` → pool items; probe
+  reads files without adding them; import adds them as one "Import Media"
+  step. Paths are relative to the project's folder (else the workspace) or
+  absolute. Each result has its id, status (imported, alreadyInPool, probed,
+  error), duration, frames, fps, size, audio channels and sample rate.
+- `editor_view {frame? | from, to, count (2–16), width?}` → a JPEG of the
+  composed frame (default: the playhead; 640 px wide), or a labelled contact
+  sheet, rendered with `AVAssetImageGenerator` at zero tolerance from the
+  session's composition, plus which clips (frame in clip, source time,
+  fades) and transitions (progress) are visible there. Past the end: black.
+- `editor_playback {action: state|seek|play|pause|select|reveal, …}` → the
+  playhead, play state and selection. `reveal` sends
+  `revealTimelineRange:` (an `NSDictionary` of `from`/`to`) to the timeline
+  if it responds, else `zoomTimelineToFit:` for the whole project, else moves
+  the playhead to the range's start and says so; the tools never depend on
+  the timeline's type. `TimelineView` implements it (`TimelineZoom.reveal`:
+  the range plus a twentieth each side, at least two frames, within the
+  zoom limits). Tool edits arrive on `session.changes()` like any outside
+  change, so they animate into the timeline.
+- `editor_export {action: start|status|cancel, path, codec?, container?, resolution?, overwrite?, exportID?, wait?}`
+  → background `Exporter` jobs with progress; refuses to overwrite without
+  `overwrite`, and never writes over the project or its media.
+
+`EditCommandSchema` is the one table of every op's keys, types and
+LLM-facing descriptions: `editor_apply`'s input schema (`anyOf`, one branch
+per op) is generated from it and its decoding errors name keys and expected
+types; the video tests check it against `EditCommand`'s decoder (every key
+decodes and round-trips through the encoder, required keys are exactly the
+ones the decoder requires, no key is missing from the table).
+
+Testing: `Support/VideoTests/AgentToolTests.swift` (schema, JSON-RPC, the
+server's checks over raw sockets, each tool on a headless session with
+fixtures, which runs get the tools); `make test-editor-mcp` builds the app,
+launches it in test mode with `--editor-mcp-info` on generated 1080p
+fixtures and drives it with curl (import, an insert/split/move/dissolve/
+crop/fade batch, frames read back by their burned-in numbers and colours,
+one undo reverting the batch, the autosaved file).
 
 ## Performance budgets (measured by `make benchmark-video` on fixtures)
 
@@ -352,6 +527,26 @@ swapped for originals at rest and on export.
 | Composition build, 300 clips | < 30 ms |
 | Timeline scroll/zoom | display refresh rate, no main-thread work > 8 ms |
 | Scrub audio latency | < 30 ms |
+
+Measured by `make benchmark-editor` (the test-mode app on a generated
+project: 1080p30 H.264 ×2 with 1 s GOPs, a 30-frame dissolve and a second
+layer over it, then 4K30 HEVC with 2 s GOPs; M3 Max, the window behind
+others on a 60 Hz display, latencies to the vsync that shows the frame):
+
+| | Budget | Measured |
+|---|---|---|
+| Playback, two 1080p layers + dissolve | none dropped | 0 of 594 dropped (4K HEVC: 0 of 294) |
+| Scrub 1080p H.264, pointer → frame | p50 < 25, p95 < 60 ms | p50 9.6, p95 17.4 ms (4K HEVC long GOP: p50 11.5, p95 43 ms) |
+| Edit → frame, in place (opacity, crop…) | < 50 ms | p50 23, max 26 ms |
+| Edit → frame, new item (move a clip), paused | < 50 ms | p50 46 ms, max 103 ms (the first edit after opening) |
+| Edit while playing | no hitch | 0 dropped; the new frame shows ~130 ms later, at the prerolled switch |
+| Scrub audio, position → sound | < 30 ms | p50 17, p95 22 ms (incl. output latency) |
+| Main thread > 8 ms | none | none while playing; one 31 ms stall while scrubbing, when the scrub first enters the 4K HEVC clip (the player sets up its decoder inside `seek`) |
+
+Long-GOP 4K scrubbing met the 1080p budget on this machine, so the proxy
+path below wasn't needed yet; fixture content is simple (solid colour), so
+real camera footage will decode slower, and proxies remain the next step
+if it misses.
 
 ## Testing
 

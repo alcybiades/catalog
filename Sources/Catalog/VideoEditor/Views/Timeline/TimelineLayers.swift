@@ -220,14 +220,25 @@ final class TimelineClipLayer: TimelineLayer {
         bar.backgroundColor = (a.offline ? NSColor.black.withAlphaComponent(0.35) : (isVideo ? colors.videoBar : colors.audioBar)
             .withAlphaComponent(a.clip.enabled ? 1 : 0.6)).cgColor
 
-        // Name (and link mark), pinned to the visible left edge of the clip.
+        // Name (and link mark), pinned to the visible left edge of the clip,
+        // and kept clear of the fade handles in the bar when they show.
+        let ppf = a.pixelsPerFrame
+        let fadeInWidth = Double(a.clip.fadeIn) * ppf, fadeOutWidth = Double(a.clip.fadeOut) * ppf
+        let handles = a.showsHandles && !a.locked && a.width >= Double(TimelineHitTesting.minWidthForHandles) && !a.ghost
+        let handleInset = 5.0, handleHalf = 4.0
+        let fadeInHandleX = -left + max(fadeInWidth, handleInset), fadeOutHandleX = -left + a.width - max(fadeOutWidth, handleInset)
         let visibleLeft = max(0, a.screenLeft - left)
-        // Clear of the fade-in handle when it shows at the head.
-        var nameX = CGFloat(visibleLeft) + (a.showsHandles && visibleLeft < 1 && a.clip.fadeIn == 0 ? 12 : 5)
+        var nameX = CGFloat(visibleLeft) + 5
+        var nameRight = w - 4
+        if handles, showBar {
+            if fadeInHandleX + handleHalf > visibleLeft { nameX = max(nameX, CGFloat(fadeInHandleX + handleHalf + 3)) }
+            nameRight = min(nameRight, CGFloat(fadeOutHandleX - handleHalf - 3))
+        }
         if let linkImage, a.clip.linkID != nil, showBar, a.width >= 40 {
             linkLayer.isHidden = false
             linkLayer.contents = linkImage
             linkLayer.frame = CGRect(x: nameX, y: 3, width: 10, height: 9)
+            linkLayer.isHidden = nameX + 10 > nameRight
             nameX += 13
         } else {
             linkLayer.isHidden = true
@@ -237,7 +248,7 @@ final class TimelineClipLayer: TimelineLayer {
             nameLayer.isHidden = false
             nameLayer.contents = rendered.image
             nameLayer.contentsScale = text.scale
-            nameLayer.frame = CGRect(x: nameX, y: 1.5, width: min(rendered.size.width, max(0, w - nameX - 4)), height: rendered.size.height)
+            nameLayer.frame = CGRect(x: nameX, y: 1.5, width: min(rendered.size.width, max(0, nameRight - nameX)), height: rendered.size.height)
         } else if !tiny, !showBar, a.width >= 30, h >= 16, let rendered = text.image(label, size: 9.5, color: colors.clipText) {
             nameLayer.isHidden = false
             nameLayer.contents = rendered.image
@@ -302,20 +313,16 @@ final class TimelineClipLayer: TimelineLayer {
         for index in usedTiles..<tileLayers.count { tileLayers[index].isHidden = true; tileLayers[index].contents = nil }
 
         // Fades: a shaded ramp from silence/black up to full, with handles on top.
-        let ppf = a.pixelsPerFrame
-        let fadeInWidth = Double(a.clip.fadeIn) * ppf, fadeOutWidth = Double(a.clip.fadeOut) * ppf
         let rampTop = barH, rampBottom = h
         configureRamp(fadeIn, visible: !tiny && a.clip.fadeIn > 0, from: CGPoint(x: -left, y: rampBottom),
                       to: CGPoint(x: -left + fadeInWidth, y: rampTop), corner: CGPoint(x: -left, y: rampTop), colors: colors)
         configureRamp(fadeOut, visible: !tiny && a.clip.fadeOut > 0, from: CGPoint(x: -left + a.width, y: rampBottom),
                       to: CGPoint(x: -left + a.width - fadeOutWidth, y: rampTop), corner: CGPoint(x: -left + a.width, y: rampTop), colors: colors)
-        let handles = a.showsHandles && !a.locked && a.width >= Double(TimelineHitTesting.minWidthForHandles) && !a.ghost
         fadeInHandle.isHidden = !handles
         fadeOutHandle.isHidden = !handles
         if handles {
-            let inset = 5.0
-            fadeInHandle.position = CGPoint(x: -left + max(fadeInWidth, inset), y: 5)
-            fadeOutHandle.position = CGPoint(x: -left + a.width - max(fadeOutWidth, inset), y: 5)
+            fadeInHandle.position = CGPoint(x: fadeInHandleX, y: 5)
+            fadeOutHandle.position = CGPoint(x: fadeOutHandleX, y: 5)
             for handle in [fadeInHandle, fadeOutHandle] {
                 handle.backgroundColor = NSColor.white.cgColor
                 handle.borderColor = NSColor.black.withAlphaComponent(0.5).cgColor

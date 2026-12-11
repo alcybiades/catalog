@@ -100,6 +100,43 @@
   cover each 3D view with an offscreen still. A `.blend` converts through
   Blender when it's installed (test runs cache the result in a temporary
   folder).
+- Video editor (test mode; see `EditorScripting`): `--video-editor <media or
+  .cve>` opens the editor window alone (snapshots capture it, or the viewer's
+  full-screen window). Once its media has loaded and a frame shows, these
+  run in the order given: `--editor-seek <frame>`, `--editor-play`,
+  `--editor-pause`, `--editor-rate <±1|2|4|8>` (shuttle), `--editor-wait
+  <seconds>`, `--editor-scrub <from>,<to>,<seconds>` (a synthetic scrub
+  through the transport, 120 steps a second), `--editor-apply '<EditCommand
+  JSON>'` (repeatable), `--editor-select <clip id|first|all>`,
+  `--editor-crop` (crop handles), `--editor-zoom fit|50|100|200`,
+  `--editor-fullscreen` (in test mode the full-screen window opens behind
+  others), `--editor-export <path>` (exports through the sheet),
+  `--editor-export-sheet` (shows it), `--editor-inspector-hidden`,
+  `--assistant-docked`, and for the timeline in the window
+  `--editor-timeline-zoom <pixels a second|fit>`, `--editor-timeline-scrub
+  <from>,<to>,<seconds>` (the ruler dragged with synthetic pointer events
+  through the timeline's own handlers, so through the transport),
+  `--editor-timeline-trim "<clip id>,head|tail,<frames>[,ripple]"` (a trim
+  left in progress) and `--editor-timeline-sweep` (the harness's sweep,
+  logged with `CATALOG_TIMELINE_LOG`), `--editor-send "Text"` (repeatable:
+  sends it from the window's assistant and waits for the reply); `--editor-quit-after
+  <seconds>` quits. `--editor-mcp-info <file>` writes the assistant tools'
+  MCP endpoint once the editor is ready (`url`, `port`, `token`, the
+  window's `context` summary, and the `claude`/`codex` arguments and
+  environment a run from it would use), so a script can drive the tools
+  over HTTP; `make test-editor-mcp` does that with curl (`EDITOR_MCP_ARGS="--snapshot path.png"` also captures the window after its batch). A test-mode HOME
+  has no Claude Code sign-in, so for a real agent run, run `claude` from
+  your own shell with those arguments against the test instance. With
+  `CATALOG_EDITOR_LOG=path` the editor logs one line per event (`frame`
+  presentation times and `drop`s while playing, `scrub` request → frame
+  latency per step, `seek`, `swap` edit → frame latency, `scrubaudio`
+  position → sound latency, `build` times, `main` stalls over 8 ms while
+  playing or scrubbing, `export`, `script` steps). `make benchmark-editor`
+  builds the app, generates a fixture project (1080p30 H.264 ×2 with a
+  dissolve and two layers, 4K HEVC) and runs these scenarios against the
+  budgets in `docs/video-editor.md`; `.build/tests/editor-benchmark
+  --fixtures <folder>` only writes the fixture project (`Benchmark.cve`,
+  fixed clip ids such as `clip-v2-overlay`) for UI checks.
 - A freshly built `dist/Catalog.app` lists `~/Documents` in its sidebar before
   any folder passed at launch opens, which can raise a privacy prompt; for
   automated checks, run its executable directly with `CATALOG_TEST_MODE=1` and
@@ -124,7 +161,7 @@
   `--timeline-apply-delay` seconds after launch, default 1.5, then one a
   second, animating as outside edits do; `$clipN`, `$transitionN`, `$mediaN`
   and `$track:V2` stand for ids), `--timeline-drag "clip,frames[,tracks]"`
-  and `--timeline-trim "clip,head|tail,frames"` (a drag left in progress,
+  and `--timeline-trim "clip,head|tail,frames[,ripple]"` (a drag left in progress,
   snapping, to snapshot the preview and snap line), `--timeline-size w,h`
   and `--timeline-quit-after seconds`. The harness takes `--snapshot`,
   `--snapshot-delay` (default 2), `--snapshot-frames` and

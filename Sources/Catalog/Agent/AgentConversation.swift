@@ -355,13 +355,15 @@ final class AgentConversation: Identifiable {
     /// Resumes the CLI's session; when the CLI no longer has it (a chat
     /// from an earlier launch, or another folder), starts a fresh one.
     private func runModel(_ thread: AgentThread, profile: AgentProfile?, body: String, context: AgentContext) async throws {
-        let systemPrompt: String
+        var systemPrompt: String
         if let profile, let workspace {
             // Rebuilt every turn, so edits to the agent, the roster or the chat apply.
             systemPrompt = AgentPrompt.system(for: profile, participants: liveParticipants, roster: roster?.agents ?? [], workspace: workspace)
         } else {
             systemPrompt = backend == .claudeAPI ? AgentPrompt.system : AgentCLIPrompt.instructions
         }
+        // The editor window's tools: how to use them, or that this model can't.
+        if let tools = context.windowTools { systemPrompt += "\n\n" + tools.instructions(backend) }
         let isCLI = backend != .claudeAPI
         if isCLI { try FileManager.default.createDirectory(at: context.workingDirectory, withIntermediateDirectories: true) }
         let resuming = thread.cliSessionID != nil
@@ -387,12 +389,13 @@ final class AgentConversation: Identifiable {
         }
         let contextBlock = backend == .claudeAPI ? contextText(context, thread: thread, attachedPDF: !documents.isEmpty)
             : cliContextText(context, thread: thread, systemPrompt: systemPrompt)
-        let request = AgentTurnRequest(backend: backend, prompt: contextBlock + "\n\n" + body, systemPrompt: systemPrompt,
+        var request = AgentTurnRequest(backend: backend, prompt: contextBlock + "\n\n" + body, systemPrompt: systemPrompt,
                                        sessionID: thread.cliSessionID, history: thread.history,
                                        directory: context.workingDirectory, extraDirectory: Self.extraDirectory(context),
                                        images: images, documents: documents, openFile: context.fileURL) { [weak self] url in
             (self?.origin ?? self?.store?.frontmost)?.openFile?(url)
         }
+        if AgentWindowTools.supports(backend) { request.windowTools = context.windowTools }
         var textItems: [String: UUID] = [:]
         var toolItems: [String: UUID] = [:]
         var failure: String?
@@ -471,7 +474,7 @@ final class AgentConversation: Identifiable {
 
     /// The open file's folder, when it lies outside the working directory.
     private static func extraDirectory(_ context: AgentContext) -> URL? {
-        guard let file = context.fileURL, [.note, .image, .pdf, .video, .audio, .model].contains(context.kind) else { return nil }
+        guard let file = context.fileURL, [.note, .image, .pdf, .video, .audio, .model, .videoProject].contains(context.kind) else { return nil }
         let folder = file.deletingLastPathComponent().standardizedFileURL
         return folder.path.hasPrefix(context.workingDirectory.standardizedFileURL.path) ? nil : folder
     }
@@ -496,6 +499,20 @@ final class AgentConversation: Identifiable {
         guard thread.sentDigests[key] != digest else { return nil }
         thread.sentDigests[key] = digest
         return body
+    }
+
+    /// The tag around the open tab's text in a context block.
+    private static func textTag(_ kind: AgentContext.Kind) -> String {
+        switch kind {
+        case .article: "article"
+        case .videoProject: "video_project"
+        default: "note"
+        }
+    }
+
+    private static func videoProjectLine(_ path: String?, title: String) -> String {
+        let name = path ?? "the untitled project “\(title)” (not saved to a file yet)"
+        return "Open window: Catalog's video editor, editing \(name). A project is a .cve file (JSON: settings, media, video and audio tracks of clips); the editor's state is summarised below."
     }
 
     /// The API's context block, plus the article or note text when it is
@@ -528,6 +545,8 @@ final class AgentConversation: Identifiable {
         case .model:
             // A model is shown, not sent: say which file it is.
             lines.append("Open tab: the 3D model \(context.fileURL.map(tools.display) ?? context.title) (shown in Catalog's 3D viewer; not attached)")
+        case .videoProject:
+            lines.append(Self.videoProjectLine(context.fileURL.map(tools.display), title: context.title))
         case .home, .other:
             lines.append("Open tab: \(context.title) (nothing is open)")
         }
@@ -535,7 +554,7 @@ final class AgentConversation: Identifiable {
         var text = lines.joined(separator: "\n")
         if let body = context.text, !body.isEmpty {
             if let fresh = Self.freshText(body, context: context, thread: thread) {
-                let tag = context.kind == .article ? "article" : "note"
+                let tag = Self.textTag(context.kind)
                 text += "\n\n<\(tag) title=\"\(context.title)\">\n\(fresh)\n</\(tag)>"
             } else {
                 text += "\n(The open tab's text is unchanged since you last saw it.)"
@@ -566,6 +585,8 @@ final class AgentConversation: Identifiable {
             lines.append("Open tab: the \(context.kind == .video ? "video" : "audio file") \(context.fileURL?.path ?? context.title) (open in Catalog's media player)")
         case .model:
             lines.append("Open tab: the 3D model \(context.fileURL?.path ?? context.title) (shown in Catalog's 3D viewer)")
+        case .videoProject:
+            lines.append(Self.videoProjectLine(context.fileURL?.path, title: context.title))
         case .home, .other:
             lines.append("Open tab: \(context.title) (nothing is open)")
         }
@@ -576,9 +597,9 @@ final class AgentConversation: Identifiable {
         }
         lines.append("</context>")
         var text = lines.joined(separator: "\n")
-        let body = context.kind == .article || (context.kind == .note && context.fileURL == nil) ? context.text : nil
+        let body = context.kind == .article || context.kind == .videoProject || (context.kind == .note && context.fileURL == nil) ? context.text : nil
         if let fresh = Self.freshText(body, context: context, thread: thread) {
-            let tag = context.kind == .article ? "article" : "note"
+            let tag = Self.textTag(context.kind)
             text += "\n\n<\(tag) title=\"\(context.title)\">\n\(fresh)\n</\(tag)>"
         }
         return text

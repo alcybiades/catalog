@@ -9,7 +9,7 @@ SOURCES := $(shell find Sources/Catalog -name '*.swift')
 BUNDLE := dist/$(APP).app
 BIN    := .build/release/$(APP)
 
-.PHONY: build app run install clean test benchmark-gallery benchmark-video
+.PHONY: build app run install clean test test-editor-mcp benchmark-gallery benchmark-video benchmark-editor
 
 test:
 	@mkdir -p .build/tests
@@ -47,6 +47,20 @@ benchmark-video:
 	@mkdir -p .build/tests
 	@xcrun swiftc -D CATALOG_TESTING -O -whole-module-optimization -o .build/tests/video-benchmark $(filter-out Sources/Catalog/main.swift,$(SOURCES)) Support/VideoTests/FixtureMedia.swift Support/VideoBenchmark/main.swift
 	@.build/tests/video-benchmark
+
+# The editor's playback budgets (dropped frames, scrub, edit and scrub-audio
+# latency) in the test-mode app, on a generated fixture project.
+benchmark-editor: app
+	@mkdir -p .build/tests
+	@xcrun swiftc -D CATALOG_TESTING -O -whole-module-optimization -o .build/tests/editor-benchmark $(filter-out Sources/Catalog/main.swift,$(SOURCES)) Support/VideoTests/FixtureMedia.swift Support/EditorBenchmark/main.swift
+	@.build/tests/editor-benchmark $(EDITOR_BENCHMARK_ARGS)
+
+# The assistant's editor tools end to end: builds the app, launches it in
+# test mode on generated fixtures and drives its MCP server with curl.
+test-editor-mcp: app
+	@mkdir -p .build/tests
+	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/editor-mcp-test $(filter-out Sources/Catalog/main.swift,$(SOURCES)) Support/VideoTests/FixtureMedia.swift Support/EditorMCPTest/main.swift
+	@.build/tests/editor-mcp-test $(EDITOR_MCP_ARGS)
 
 benchmark-gallery:
 	@mkdir -p .build/tests

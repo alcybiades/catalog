@@ -110,6 +110,14 @@ extension TimelineView: NSMenuItemValidation, NSUserInterfaceValidations {
     @objc func zoomTimelineOut(_ sender: Any?) { zoomAroundPlayhead(by: 1 / TimelineZoom.stepFactor) }
     @objc func zoomTimelineToFit(_ sender: Any?) { zoomToFit() }
 
+    /// Zooms and scrolls to show a frame range (the assistant's
+    /// `editor_playback` reveal): `sender` is an `NSDictionary` of `from` and `to` frames.
+    @objc func revealTimelineRange(_ sender: Any?) {
+        guard let range = sender as? NSDictionary, let from = (range["from"] as? NSNumber)?.intValue,
+              let to = (range["to"] as? NSNumber)?.intValue else { return }
+        scale = TimelineZoom.reveal(from: from, to: to, projectFrames: session.project.duration, fps: fps, width: Double(clipAreaSize.width))
+    }
+
     @objc func undo(_ sender: Any?) { session.undo() }
     @objc func redo(_ sender: Any?) { session.redo() }
 
@@ -220,7 +228,7 @@ extension TimelineView: NSMenuItemValidation, NSUserInterfaceValidations {
         let project = session.project
         let menu = NSMenu()
         menu.autoenablesItems = true
-        func item(_ title: String, _ action: Selector, _ object: Any? = nil) -> NSMenuItem {
+        @discardableResult func item(_ title: String, _ action: Selector, _ object: Any? = nil) -> NSMenuItem {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
             item.target = self
             item.representedObject = object
@@ -299,13 +307,14 @@ extension TimelineView: NSMenuItemValidation, NSUserInterfaceValidations {
 
     // MARK: Drops (media from the pool, files from Finder)
 
-    private func droppedMedia(_ info: NSDraggingInfo) -> (ids: [String], urls: [URL]) {
-        let pasteboard = info.draggingPasteboard
-        if let data = pasteboard.data(forType: EditorPasteboard.media), let ids = try? JSONDecoder().decode([String].self, from: data) {
+    /// What a drop carries: pool media (the pool's format,
+    /// `EditorPasteboard.items(for:)`: ids on the first item, a file URL on
+    /// each), else media files from Finder or Catalog's sidebar.
+    func droppedMedia(from pasteboard: NSPasteboard) -> (ids: [String], urls: [URL]) {
+        if let ids = EditorPasteboard.mediaIDs(from: pasteboard) {
             return (ids.filter { session.project.media($0) != nil }, [])
         }
-        let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
-        return ([], urls)
+        return ([], EditorPasteboard.mediaFileURLs(from: pasteboard))
     }
 
     /// Where a drop at `info`'s location lands: the track (nil for a new
@@ -329,7 +338,7 @@ extension TimelineView: NSMenuItemValidation, NSUserInterfaceValidations {
     }
 
     func dragUpdated(_ info: NSDraggingInfo) -> NSDragOperation {
-        let (ids, urls) = droppedMedia(info)
+        let (ids, urls) = droppedMedia(from: info.draggingPasteboard)
         guard !ids.isEmpty || !urls.isEmpty, !session.isReadOnly else { return [] }
         let target = dropTarget(info)
         let project = session.project
@@ -369,7 +378,7 @@ extension TimelineView: NSMenuItemValidation, NSUserInterfaceValidations {
     }
 
     func performDrop(_ info: NSDraggingInfo) -> Bool {
-        let (ids, urls) = droppedMedia(info)
+        let (ids, urls) = droppedMedia(from: info.draggingPasteboard)
         let target = dropTarget(info)
         dragExited()
         if !ids.isEmpty {
@@ -398,7 +407,7 @@ extension TimelineView: NSMenuItemValidation, NSUserInterfaceValidations {
 
     /// Inserts media at a drop target, making a track first if it's above or below the others.
     @discardableResult
-    private func place(media ids: [String], target: (track: TrackLayout.Row?, newKind: TrackKind?, frame: Int, insert: Bool)) -> Bool {
+    func place(media ids: [String], target: (track: TrackLayout.Row?, newKind: TrackKind?, frame: Int, insert: Bool)) -> Bool {
         var trackID = target.track?.id
         session.beginUndoGroup("Insert")
         defer { session.endUndoGroup() }

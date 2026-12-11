@@ -13,7 +13,9 @@ extension Notification.Name {
 
 /// What the assistant can see of the window when a message is sent.
 struct AgentContext {
-    enum Kind { case article, note, image, pdf, video, audio, model, home, other }
+    /// `videoProject`: a video editor window; `text` is its project summary
+    /// (`EditorAssistantContext`), `fileURL` its `.cve` file if saved.
+    enum Kind { case article, note, image, pdf, video, audio, model, videoProject, home, other }
 
     var kind: Kind
     var title: String
@@ -23,11 +25,13 @@ struct AgentContext {
     /// The article's or note's text.
     var text: String?
     var workingDirectory: URL
+    /// Tools the window lends its runs (the video editor's); nil elsewhere.
+    var windowTools: AgentWindowTools? = nil
 
     var label: String {
         switch kind {
         case .article: return title
-        case .note, .image, .pdf, .video, .audio, .model: return fileURL?.lastPathComponent ?? title
+        case .note, .image, .pdf, .video, .audio, .model, .videoProject: return fileURL?.lastPathComponent ?? title
         case .home, .other: return title
         }
     }
@@ -141,7 +145,7 @@ struct AgentTools {
         case "open_file": return "Opening \(path)"
         case "read_wikipedia_article": return "Reading “\(input["title"] as? String ?? "")” on Wikipedia"
         case "quote_wikipedia_section": return "Quoting “\(input["title"] as? String ?? "")” from Wikipedia"
-        default: return name
+        default: return EditorAgentTools.label(tool: name, input: input) ?? name
         }
     }
 
