@@ -418,6 +418,16 @@ final class EditorTextView: NSTextView {
     /// the clip view was pinned. The opt-out lives on the document view.
     override class var isCompatibleWithResponsiveScrolling: Bool { false }
 
+    /// NSTextView clips its drawing to the text container, so the parts of
+    /// tables reaching into the margins draw after it (see TableScrolling.swift).
+    override func draw(_ dirtyRect: NSRect) {
+        // It also leaves that clip set; keep it to its own drawing.
+        NSGraphicsContext.saveGraphicsState()
+        super.draw(dirtyRect)
+        NSGraphicsContext.restoreGraphicsState()
+        (layoutManager as? CodeBackgroundLayoutManager)?.drawTableMargins(in: dirtyRect, of: self)
+    }
+
     /// Wide tables scroll sideways in their own scroll views, laid over
     /// them (see TableScrolling.swift).
     lazy var tableScrollers = TableScrollers(textView: self)

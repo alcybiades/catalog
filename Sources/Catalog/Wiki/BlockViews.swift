@@ -293,8 +293,14 @@ struct PressableStyle: ButtonStyle {
 struct TableView: View {
     let table: TableData
     let font: ReaderFont
+    /// How far the page lets a table reach past the text column on each
+    /// side (`TableBreakout`); 0 keeps it to the column.
+    @Environment(\.tableBleed) private var bleed
     @State private var showsAll = false
-    @State private var available: CGFloat = 0
+    /// The text column's width here.
+    @State private var column: CGFloat = 0
+    /// The widest the table may show: the column and both margins.
+    private var available: CGFloat { column > 0 ? column + 2 * max(0, bleed.rounded(.down)) : 0 }
     private let collapsedRows = 40
     private let spacing: CGFloat = 18
     private let inset: CGFloat = 16
@@ -337,13 +343,17 @@ struct TableView: View {
                     .foregroundStyle(WikiTheme.secondary)
                     .tint(WikiTheme.link)
             }
-            HorizontalOverflow { grid }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { available = $0 }
-                .background(WikiTheme.wash.opacity(0.035), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(WikiTheme.hairline, lineWidth: 1)
-                }
+            // Wider than the column, the card reaches into the page's
+            // margins; wider still, its grid scrolls sideways within it.
+            TableBreakoutLayout(bleed: bleed) {
+                HorizontalOverflow { grid }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(WikiTheme.wash.opacity(0.035), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(WikiTheme.hairline, lineWidth: 1)
+                    }
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { column = $0 }
             if table.rows.count > collapsedRows {
                 Button {
                     withAnimation(.snappy) { showsAll.toggle() }
@@ -391,6 +401,57 @@ struct TableView: View {
                 .fixedSize()
                 .frame(minWidth: 40, alignment: .leading)
         }
+    }
+}
+
+/// Takes the column's width for itself, as the prose around it does, but
+/// lays its one view out in the `TableBreakout` frame: as wide as the
+/// view wants, reaching into the page's margins (rightward first) up to
+/// `bleed` points each side.
+struct TableBreakoutLayout: Layout {
+    var bleed: CGFloat
+
+    private func frame(column: CGFloat, for view: LayoutSubview) -> TableBreakout.Frame {
+        let natural = view.sizeThatFits(.unspecified).width
+        return TableBreakout.frame(column: column, natural: natural, bleed: bleed)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let view = subviews.first else { return .zero }
+        guard let column = proposal.width, column.isFinite else { return view.sizeThatFits(proposal) }
+        let frame = frame(column: column, for: view)
+        let height = view.sizeThatFits(ProposedViewSize(width: frame.width, height: proposal.height)).height
+        return CGSize(width: column, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let view = subviews.first else { return }
+        let frame = frame(column: bounds.width, for: view)
+        view.place(at: CGPoint(x: bounds.minX + frame.x, y: bounds.minY), anchor: .topLeading,
+                   proposal: ProposedViewSize(width: frame.width, height: bounds.height))
+    }
+}
+
+extension EnvironmentValues {
+    /// How far a page lets its tables reach past the text column on each
+    /// side; 0 (the default) keeps them to it.
+    @Entry var tableBleed: CGFloat = 0
+}
+
+/// Measures the page and tells the tables in it how far they may reach
+/// past its centered column. Only views reading `tableBleed` update as
+/// the page resizes; the rest of the page isn't rebuilt.
+struct TableBleedReader: ViewModifier {
+    var maxColumn: CGFloat
+    var padding: CGFloat
+    @State private var bleed: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.tableBleed, bleed)
+            .onGeometryChange(for: CGFloat.self) { geometry in
+                TableBreakout.bleed(pageWidth: geometry.size.width, maxColumn: maxColumn, padding: padding)
+            } action: { bleed = $0 }
     }
 }
 

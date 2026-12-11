@@ -138,6 +138,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                            dx: Int32(parts[2]), dy: Int32(parts[3]))
             }
         }
+        // `--resize-sweep from,to,steps` (test mode): five seconds in, resizes the
+        // window's width from `from` to `to` and back in `steps` steps each way,
+        // laying out and drawing each at once, and writes each step's time and
+        // the p50/p95/max to `CATALOG_RESIZE_LOG` (default $TMPDIR/catalog-resize.log).
+        if AppState.isTesting, let parts = value(after: "--resize-sweep")?.split(separator: ",").compactMap({ Double($0) }),
+           parts.count == 3, let window = keyController?.window {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+                Self.resizeSweep(window, from: parts[0], to: parts[1], steps: max(1, Int(parts[2])))
+            }
+        }
         // Showcase staging: `--frame x,y,w,h` in points from the primary
         // screen's top-left, `--media` for the open folder's icon browser,
         // `--transcript file.json` for a canned conversation (test mode only),
@@ -352,6 +362,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return create(.null, 1 << 3, UInt32(window.windowNumber), 1)?.takeRetainedValue()
     }
 
+    /// Scripting: steps the window's width from `from` to `to` and back,
+    /// laying out and drawing each step at once (one step per run loop
+    /// turn, so deferred work such as table scroller placement runs
+    /// between steps), timing each, as a live resize would.
+    static func resizeSweep(_ window: NSWindow, from: Double, to: Double, steps: Int) {
+        let widths = (0...steps).map { from + (to - from) * Double($0) / Double(steps) }
+        let sequence = widths + widths.reversed().dropFirst()
+        var times: [Double] = []
+        let start = CACurrentMediaTime()
+        func step(_ index: Int) {
+            guard index < sequence.count else {
+                let total = CACurrentMediaTime() - start
+                let sorted = times.sorted()
+                func percentile(_ p: Double) -> Double { sorted[min(sorted.count - 1, Int(Double(sorted.count - 1) * p))] }
+                var out = times.enumerated().map { String(format: "step %d width %.0f %.2f ms", $0, sequence[$0], $1 * 1000) }
+                out.append(String(format: "steps %d p50 %.2f ms p95 %.2f ms max %.2f ms; wall %.1f ms (%.2f ms a step incl. deferred work)",
+                                  times.count, percentile(0.5) * 1000, percentile(0.95) * 1000, (sorted.last ?? 0) * 1000,
+                                  total * 1000, total * 1000 / Double(times.count)))
+                let path = ProcessInfo.processInfo.environment["CATALOG_RESIZE_LOG"]
+                    ?? (NSTemporaryDirectory() as NSString).appendingPathComponent("catalog-resize.log")
+                try? out.joined(separator: "\n").appending("\n").write(toFile: path, atomically: true, encoding: .utf8)
+                return
+            }
+            var frame = window.frame
+            frame.size.width = sequence[index]
+            let begin = CACurrentMediaTime()
+            window.setFrame(frame, display: true)
+            window.displayIfNeeded()
+            times.append(CACurrentMediaTime() - begin)
+            DispatchQueue.main.async { step(index + 1) }
+        }
+        step(0)
+    }
+
     /// Scripting: a trackpad gesture (began, changes, ended, momentum)
     /// delivered through `window.sendEvent`, as a real one is.
     static func swipe(in window: NSWindow, at point: NSPoint, dx: Int32, dy: Int32) {
@@ -387,7 +431,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     /// Flags whose next argument is a value, not a file to open.
-    static let valueFlags: Set<String> = EditorScripting.valueFlags.union(["--snapshot", "--snapshot-delay", "--wiki", "--ask", "--scroll", "--caret", "--assistant-model", "--theme", "--browse", "--view-zoom", "--view-caption", "--wiki-search", "--snapshot-frames", "--snapshot-interval", "--frame", "--transcript", "--swipe", "--mcp-servers", "--lightbox", "--agent-sheet", "--agents-dump", "--send", "--draft", "--video-time"])
+    static let valueFlags: Set<String> = EditorScripting.valueFlags.union(["--snapshot", "--snapshot-delay", "--wiki", "--ask", "--scroll", "--caret", "--assistant-model", "--theme", "--browse", "--view-zoom", "--view-caption", "--wiki-search", "--snapshot-frames", "--snapshot-interval", "--frame", "--transcript", "--swipe", "--resize-sweep", "--mcp-servers", "--lightbox", "--agent-sheet", "--agents-dump", "--send", "--draft", "--video-time"])
         .union(TimelineHarness.valueFlags)
 
     /// AppKit also delivers path-like launch arguments here, including flag

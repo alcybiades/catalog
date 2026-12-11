@@ -30,6 +30,7 @@ test:
 		Sources/Catalog/TextDiff.swift \
 		Sources/Catalog/EditorTableEditing.swift \
 		Sources/Catalog/TableScrolling.swift \
+		Sources/Catalog/TableBreakout.swift \
 		Sources/Catalog/TaskList.swift \
 		Support/BehaviorTests/main.swift
 	@.build/tests/behavior

@@ -547,6 +547,13 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         if textView.textContainerInset != newInset {
             textView.textContainerInset = newInset
         }
+        // Tables wider than the column reach into the margins, up to the
+        // same padding the text keeps from the page's edges when narrow.
+        if let layout = textView.layoutManager as? CodeBackgroundLayoutManager {
+            let before = layout.tableBleed
+            layout.setTableBleed(horizontal - Theme.padding)
+            if layout.tableBleed != before { textView.needsDisplay = true }
+        }
 
         titleView.font = titleFont
         // NSTextView can seat the first baseline lower than static text

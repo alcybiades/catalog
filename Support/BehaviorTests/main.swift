@@ -1064,6 +1064,141 @@ do {
     checkTrue("a table that fits gets no scroll view", narrow.tableScrollers.scrollViews.isEmpty)
 }
 
+// A table wider than the text column reaches into the page's margins.
+do {
+    func frame(_ column: CGFloat, _ natural: CGFloat, _ bleed: CGFloat) -> String {
+        let f = TableBreakout.frame(column: column, natural: natural, bleed: bleed)
+        return "x=\(f.x) w=\(f.width) scroll=\(f.maxOffset)"
+    }
+    check("a table that fits the column keeps to it", frame(700, 500, 200), "x=0.0 w=700.0 scroll=0.0")
+    check("a table just wider than the column grows rightward, its left edge on the text's",
+          frame(700, 760, 200), "x=0.0 w=760.0 scroll=0.0")
+    check("once the right margin is used up it grows leftward too", frame(700, 1000, 200), "x=-100.0 w=1000.0 scroll=0.0")
+    check("wider than both margins allow, it fills them and scrolls the rest",
+          frame(700, 2000, 200), "x=-200.0 w=1100.0 scroll=900.0")
+    check("without margins to grow into, it scrolls within the column", frame(700, 1000, 0), "x=0.0 w=700.0 scroll=300.0")
+    check("negative margins count as none", frame(700, 1000, -40), "x=0.0 w=700.0 scroll=300.0")
+    check("margins are whole points", frame(700, 2000, 100.7), "x=-100.0 w=900.0 scroll=1100.0")
+    check("the margin a page leaves past its padding",
+          "\(TableBreakout.bleed(pageWidth: 1400, maxColumn: 720, padding: 28)) \(TableBreakout.bleed(pageWidth: 700, maxColumn: 720, padding: 28))",
+          "312.0 0.0")
+
+    let headers: [String] = (1...12).map { "Column \($0)" }
+    let headerLine: String = "| " + headers.joined(separator: " | ") + " |"
+    let delimiterLine: String = "|" + String(repeating: " --- |", count: 12)
+    let cellLine: String = "| " + (1...12).map { "cell \($0)" }.joined(separator: " | ") + " |"
+    let source = "Intro paragraph\n\n\(headerLine)\n\(delimiterLine)\n\(cellLine)\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nAfter"
+    let layout = CodeBackgroundLayoutManager()
+    let container = NSTextContainer(size: NSSize(width: 400, height: CGFloat.greatestFiniteMagnitude))
+    container.lineFragmentPadding = 0
+    layout.addTextContainer(container)
+    let storage = NSTextStorage()
+    storage.addLayoutManager(layout)
+    let tv = EditorTextView(frame: NSRect(x: 0, y: 0, width: 800, height: 2000), textContainer: container)
+    tv.configure()
+    tv.textContainerInset = NSSize(width: 200, height: 10)
+    tv.textStorage?.setAttributedString(NSAttributedString(string: source, attributes: Theme.baseAttributes))
+    tv.rehighlight()
+    let ns = source as NSString
+    let header = ns.range(of: "| Column 1 ").location
+    func fragmentX(_ needle: String) -> CGFloat {
+        layout.ensureLayout(for: container)
+        let glyph = layout.glyphIndexForCharacter(at: ns.range(of: needle).location)
+        return layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minX
+    }
+    guard let block = layout.tableBlock(at: header)?.block, let natural = block.edges.last else {
+        checkTrue("the wide table is styled", false)
+        fatalError()
+    }
+    checkTrue("the fixture's table is wider than the column and both margins", natural > 400 + 2 * 120)
+    let proseBefore = fragmentX("Intro"), afterBefore = fragmentX("After")
+    let smallBefore = fragmentX("| 1 | 2")
+    layout.setTableBleed(120)
+    let window = layout.tableWindow(block)
+    check("the wide table's window spans the column and both margins",
+          "\(window?.left ?? -1) \(window?.view ?? -1)", "-120.0 640.0")
+    check("its rows lay out shifted into the left margin", "\(fragmentX("cell 1"))", "-120.0")
+    check("prose keeps to the column", "\(fragmentX("Intro")) \(fragmentX("After"))", "\(proseBefore) \(afterBefore)")
+    check("a table that fits the column stays put", "\(fragmentX("| 1 | 2"))", "\(smallBefore)")
+    let rowGlyph = layout.glyphIndexForCharacter(at: ns.range(of: "cell 1").location)
+    let row = layout.lineFragmentRect(forGlyphAt: rowGlyph, effectiveRange: nil)
+    checkTrue("its rows' fragments cover the right margin too", row.maxX >= 400 + 120)
+    // A click in the left margin, on the first cell, lands in it.
+    let first = layout.glyphIndex(for: NSPoint(x: -120 + 14, y: row.midY), in: container)
+    let hit = layout.characterIndexForGlyph(at: first)
+    checkTrue("a point in the left margin hits the first cell", NSLocationInRange(hit, ns.range(of: "cell 1")))
+    let cellGlyph = layout.glyphIndexForCharacter(at: ns.range(of: "cell 1").location + 2)
+    let caretX = tv.textContainerOrigin.x + layout.lineFragmentRect(forGlyphAt: cellGlyph, effectiveRange: nil).minX
+        + layout.location(forGlyphAt: cellGlyph).x
+    checkTrue("the caret in the first cell sits in the margin, left of the column", caretX < 200 && caretX > 200 - 120)
+    let selection = NSRange(location: ns.range(of: "paragraph").location, length: ns.range(of: "cell 3").location - ns.range(of: "paragraph").location)
+    var selectionRects: [NSRect] = []
+    layout.enumerateEnclosingRects(forGlyphRange: layout.glyphRange(forCharacterRange: selection, actualCharacterRange: nil),
+                                   withinSelectedGlyphRange: layout.glyphRange(forCharacterRange: selection, actualCharacterRange: nil),
+                                   in: container) { rect, _ in selectionRects.append(rect) }
+    checkTrue("a selection from prose into the table covers both",
+              selectionRects.contains { $0.minX >= 0 && $0.maxY <= row.minY } && selectionRects.contains { $0.minX < 0 })
+    tv.tableScrollers.attach()
+    tv.tableScrollers.update()
+    let overlay = tv.tableScrollers.scrollViews[header]
+    check("its scroll view spans the widened window",
+          "\(overlay?.frame.minX ?? -1) \(overlay?.frame.width ?? -1)", "\(200 - 120.0) 640.0")
+    check("and scrolls only what still doesn't fit",
+          "\((overlay?.documentView?.frame.width ?? 0) - (overlay?.frame.width ?? 0))", "\(natural - 640)")
+    checkTrue("the narrow table gets none", tv.tableScrollers.scrollViews.count == 1)
+    layout.setTableOffset(50, forTableAt: header)
+    check("scrolling it shifts its rows on from the margin", "\(fragmentX("cell 1"))", "-170.0")
+    tv.setSelectedRange(NSRange(location: ns.range(of: "cell 1").location + 2, length: 0))
+    check("the caret in a hidden first cell scrolls it back", "\(layout.tableOffset(at: header, in: tv.textStorage!))", "0.0")
+    // Narrowing the margins moves the table's left edge back toward the text.
+    layout.setTableBleed(30)
+    check("narrower margins: the window shrinks", "\(layout.tableWindow(block)?.left ?? -1) \(layout.tableWindow(block)?.view ?? -1)", "-30.0 460.0")
+    check("and its rows follow", "\(fragmentX("cell 1"))", "-30.0")
+    layout.setTableBleed(0)
+    check("no margins: back in the column", "\(fragmentX("cell 1")) \(layout.tableWindow(block)?.view ?? -1)", "0.0 400.0")
+
+    // A moderately wide table only grows rightward: the margins changing
+    // never lays it out again.
+    let moderateHeader: String = (1...5).map { "Column \($0)" }.joined(separator: " | ")
+    let moderateDelimiter: String = String(repeating: " --- |", count: 5)
+    let moderate = "| \(moderateHeader) |\n|\(moderateDelimiter)\n| a | b | c | d | e |\n"
+    let mLayout = CodeBackgroundLayoutManager()
+    let mContainer = NSTextContainer(size: NSSize(width: 300, height: CGFloat.greatestFiniteMagnitude))
+    mContainer.lineFragmentPadding = 0
+    mLayout.addTextContainer(mContainer)
+    let mStorage = NSTextStorage()
+    mStorage.addLayoutManager(mLayout)
+    let mtv = EditorTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 400), textContainer: mContainer)
+    mtv.configure()
+    mtv.textStorage?.setAttributedString(NSAttributedString(string: moderate, attributes: Theme.baseAttributes))
+    mtv.rehighlight()
+    if let mBlock = mLayout.tableBlock(at: 0)?.block, let mWidth = mBlock.edges.last {
+        let over = (mWidth - 300).rounded(.up)
+        checkTrue("the moderate fixture overflows the column", over > 20)
+        mLayout.setTableBleed(over + 10)
+        check("it grows rightward only", "\(mLayout.tableWindow(mBlock)?.left ?? -1) \(mLayout.tableWindow(mBlock)?.maxOffset ?? -1)", "0.0 0.0")
+        checkTrue("wider margins don't lay it out again", !mLayout.setTableBleed(over + 200))
+        checkTrue("narrower ones that still fit it don't either", !mLayout.setTableBleed(over + 1))
+        let half = (over / 2).rounded(.up)
+        checkTrue("a right margin too narrow for it moves its left edge, laying it out again", mLayout.setTableBleed(half))
+        check("…into the left margin by the rest",
+              "\(mLayout.tableWindow(mBlock)?.left ?? -1) \(mLayout.tableWindow(mBlock)?.maxOffset ?? -1)",
+              "\(-(over - half)) 0.0")
+    } else {
+        checkTrue("the moderate table is styled", false)
+    }
+
+    // A table in an embedded quote keeps to its card.
+    let quoted = makeTV("Text\n\n> \(headerLine)\n> \(delimiterLine)\n> | x |\n> — [Src](Src.md)\n", caret: 0)
+    quoted.rehighlight()
+    var quotedBlock: TableBlock?
+    quoted.textStorage?.enumerateAttribute(.mdTable, in: NSRange(location: 0, length: quoted.textStorage!.length)) { value, _, _ in
+        if let value = value as? TableBlock, value.edges.count > 1 { quotedBlock = value }
+    }
+    checkTrue("a quoted table is styled", quotedBlock != nil)
+    checkTrue("a quoted table doesn't reach into the margins", quotedBlock?.bleeds == false)
+}
+
 
 // MARK: Task list checkboxes
 
