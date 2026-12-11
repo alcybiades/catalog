@@ -15,7 +15,7 @@ extension Notification.Name {
 struct AgentContext {
     /// `videoProject`: a video editor window; `text` is its project summary
     /// (`EditorAssistantContext`), `fileURL` its `.cve` file if saved.
-    enum Kind { case article, note, image, pdf, video, audio, model, videoProject, home, other }
+    enum Kind { case article, note, image, pdf, video, audio, model, document, videoProject, home, other }
 
     var kind: Kind
     var title: String
@@ -31,7 +31,7 @@ struct AgentContext {
     var label: String {
         switch kind {
         case .article: return title
-        case .note, .image, .pdf, .video, .audio, .model, .videoProject: return fileURL?.lastPathComponent ?? title
+        case .note, .image, .pdf, .video, .audio, .model, .document, .videoProject: return fileURL?.lastPathComponent ?? title
         case .home, .other: return title
         }
     }
@@ -242,6 +242,17 @@ struct AgentTools {
             case .failure(let problem):
                 throw ToolError(message: "Couldn’t read the PDF \(display(url)): \(problem.message)")
             }
+        }
+        if FileKind.classify(url) == .document {
+            // A Word file's text (a Pages file's only when it embeds a PDF).
+            guard let text = DocumentFile.plainText(url) else {
+                throw ToolError(message: DocumentFormat(url: url) == .pages
+                    ? "\(display(url)) is a Pages document; its text can’t be read here (it’s shown in Catalog’s viewer)."
+                    : "Couldn’t read the Word document \(display(url)). It may be damaged.")
+            }
+            let limit = 400_000
+            let body = text.count > limit ? String(text.prefix(limit)) + "\n… (truncated at \(limit) characters)" : text
+            return .text(body.isEmpty ? "(no text)" : body, summary: "Read \(display(url))", url: url)
         }
         let data = try Data(contentsOf: url)
         guard let text = String(data: data, encoding: .utf8) else {

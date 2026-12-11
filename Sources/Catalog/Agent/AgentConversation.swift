@@ -474,7 +474,7 @@ final class AgentConversation: Identifiable {
 
     /// The open file's folder, when it lies outside the working directory.
     private static func extraDirectory(_ context: AgentContext) -> URL? {
-        guard let file = context.fileURL, [.note, .image, .pdf, .video, .audio, .model, .videoProject].contains(context.kind) else { return nil }
+        guard let file = context.fileURL, [.note, .image, .pdf, .video, .audio, .model, .document, .videoProject].contains(context.kind) else { return nil }
         let folder = file.deletingLastPathComponent().standardizedFileURL
         return folder.path.hasPrefix(context.workingDirectory.standardizedFileURL.path) ? nil : folder
     }
@@ -506,8 +506,16 @@ final class AgentConversation: Identifiable {
         switch kind {
         case .article: "article"
         case .videoProject: "video_project"
+        case .document: "document"
         default: "note"
         }
+    }
+
+    /// A Word or Pages document, shown read-only; its text follows when it
+    /// could be read.
+    private static func documentLine(_ name: String, hasText: Bool) -> String {
+        "Open tab: the document \(name) (shown read-only in Catalog's document viewer; "
+            + (hasText ? "its text is below" : "its text isn't available") + ")"
     }
 
     private static func videoProjectLine(_ path: String?, title: String) -> String {
@@ -545,6 +553,8 @@ final class AgentConversation: Identifiable {
         case .model:
             // A model is shown, not sent: say which file it is.
             lines.append("Open tab: the 3D model \(context.fileURL.map(tools.display) ?? context.title) (shown in Catalog's 3D viewer; not attached)")
+        case .document:
+            lines.append(Self.documentLine(context.fileURL.map(tools.display) ?? context.title, hasText: context.text?.isEmpty == false))
         case .videoProject:
             lines.append(Self.videoProjectLine(context.fileURL.map(tools.display), title: context.title))
         case .home, .other:
@@ -585,6 +595,8 @@ final class AgentConversation: Identifiable {
             lines.append("Open tab: the \(context.kind == .video ? "video" : "audio file") \(context.fileURL?.path ?? context.title) (open in Catalog's media player)")
         case .model:
             lines.append("Open tab: the 3D model \(context.fileURL?.path ?? context.title) (shown in Catalog's 3D viewer)")
+        case .document:
+            lines.append(Self.documentLine(context.fileURL?.path ?? context.title, hasText: context.text?.isEmpty == false))
         case .videoProject:
             lines.append(Self.videoProjectLine(context.fileURL?.path, title: context.title))
         case .home, .other:
@@ -597,7 +609,8 @@ final class AgentConversation: Identifiable {
         }
         lines.append("</context>")
         var text = lines.joined(separator: "\n")
-        let body = context.kind == .article || context.kind == .videoProject || (context.kind == .note && context.fileURL == nil) ? context.text : nil
+        let body = context.kind == .article || context.kind == .videoProject || context.kind == .document
+            || (context.kind == .note && context.fileURL == nil) ? context.text : nil
         if let fresh = Self.freshText(body, context: context, thread: thread) {
             let tag = Self.textTag(context.kind)
             text += "\n\n<\(tag) title=\"\(context.title)\">\n\(fresh)\n</\(tag)>"

@@ -54,11 +54,12 @@ struct AgentMediaThumbnail: View {
                         .resizable()
                         .interpolation(.high)
                         // A page shows whole; a photo fills its tile.
-                        .aspectRatio(contentMode: media.kind == .pdf || media.kind == .model ? .fit : .fill)
+                        .aspectRatio(contentMode: media.kind == .pdf || media.kind == .model || media.kind == .document ? .fit : .fill)
                         .transition(.opacity)
                 } else if failed {
                     VStack(spacing: 6) {
-                        Image(systemName: media.kind == .video ? "film" : media.kind == .pdf ? "doc.richtext" : media.kind == .model ? "cube" : "photo")
+                        Image(systemName: media.kind == .video ? "film" : media.kind == .pdf ? "doc.richtext" : media.kind == .model ? "cube"
+                              : media.kind == .document ? "doc.text" : "photo")
                             .font(.system(size: 20, weight: .light))
                         Text(media.url.lastPathComponent.isEmpty ? (media.url.host() ?? "") : media.url.lastPathComponent)
                             .font(WikiTheme.interface(size: 10.5))
@@ -83,9 +84,10 @@ struct AgentMediaThumbnail: View {
             .frame(maxHeight: size == nil ? 240 : nil)
             .clipShape(shape)
             .overlay(alignment: .bottomLeading) {
-                if media.kind == .pdf || media.kind == .model, image != nil {
-                    // A page could be an image of one: say it's a PDF (or a model).
-                    Text(media.kind == .model ? "3D" : "PDF")
+                if media.kind == .pdf || media.kind == .model || media.kind == .document, image != nil {
+                    // A page could be an image of one: say it's a PDF (or a model, or a document).
+                    Text(media.kind == .model ? "3D" : media.kind == .document
+                         ? (DocumentFormat(url: media.url)?.badge ?? "DOC") : "PDF")
                         .font(.system(size: 9.5, weight: .bold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 6).padding(.vertical, 2.5)
@@ -278,6 +280,7 @@ private struct LightboxView: View {
                     case .video: VideoPlayerView(url: file)
                     case .pdf: LightboxPDF(url: file)
                     case .model: LightboxModel(url: file)
+                    case .document: LightboxDocument(url: file)
                     }
                 } else if loading {
                     ProgressView().controlSize(.large).tint(.white)
@@ -509,6 +512,26 @@ private struct LightboxModel: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ pane: ModelPane, coordinator: ()) { pane.suspend() }
+}
+
+/// A Word or Pages document through Quick Look, read-only.
+private struct LightboxDocument: NSViewRepresentable {
+    let url: URL
+
+    func makeNSView(context: Context) -> DocumentPane {
+        let pane = DocumentPane(chrome: .lightbox)
+        pane.wantsLayer = true
+        pane.layer?.cornerRadius = 12
+        pane.layer?.masksToBounds = true
+        pane.show(url)
+        return pane
+    }
+
+    func updateNSView(_ pane: DocumentPane, context: Context) {
+        if pane.url != url { pane.show(url) }
+    }
+
+    static func dismantleNSView(_ pane: DocumentPane, coordinator: ()) { pane.suspend() }
 }
 
 private final class DoubleClickImageView: NSImageView {

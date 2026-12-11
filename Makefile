@@ -24,6 +24,7 @@ test:
 		Sources/Catalog/ImageLoader.swift \
 		Sources/Catalog/Model3D.swift \
 		Sources/Catalog/GLTF.swift \
+		Sources/Catalog/DocumentFile.swift \
 		Sources/Catalog/EmbeddedQuote.swift \
 		Sources/Catalog/ImageClipboard.swift \
 		Sources/Catalog/EditorTextView.swift \
@@ -34,10 +35,11 @@ test:
 		Support/BehaviorTests/main.swift
 	@.build/tests/behavior
 	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/workspace $(filter-out Sources/Catalog/main.swift,$(SOURCES)) \
-		Support/TestFixtures/MediaFixtures.swift Support/ModelFixtures.swift Support/WorkspaceTests/main.swift
+		Support/TestFixtures/MediaFixtures.swift Support/TestFixtures/DocumentFixtures.swift Support/ModelFixtures.swift Support/WorkspaceTests/main.swift
 	@.build/tests/workspace
 	@xcrun swiftc -o .build/tests/images Sources/Catalog/ImageLoader.swift Sources/Catalog/Model3D.swift Sources/Catalog/GLTF.swift \
-		Support/TestFixtures/MediaFixtures.swift Support/ModelFixtures.swift Support/ImageTests/main.swift
+		Sources/Catalog/DocumentFile.swift \
+		Support/TestFixtures/MediaFixtures.swift Support/TestFixtures/DocumentFixtures.swift Support/ModelFixtures.swift Support/ImageTests/main.swift
 	@.build/tests/images
 	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/video $(filter-out Sources/Catalog/main.swift,$(SOURCES)) $(wildcard Support/VideoTests/*.swift)
 	@.build/tests/video

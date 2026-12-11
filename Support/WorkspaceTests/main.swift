@@ -1638,6 +1638,207 @@ MainActor.assumeIsolated {
     check("transcript: reply media come from the text", conversation.items[2].media.first?.url.lastPathComponent == "Study 2.png")
 }
 
+// MARK: - Word and Pages documents
+
+MainActor.assumeIsolated {
+    let documents = fixture.appendingPathComponent("Documents")
+    try? FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
+    let report = DocumentFixtures.docx(at: documents.appendingPathComponent("Field Report.docx"), marker: "heron")
+    let memo = DocumentFixtures.doc(at: documents.appendingPathComponent("Memo.doc"))
+    let garden = DocumentFixtures.pagesWithPreviewImage(at: documents.appendingPathComponent("Garden.pages"))
+    let recipes = DocumentFixtures.pagesPackageWithPreviewPDF(at: documents.appendingPathComponent("Recipes.pages"))
+    let broken = DocumentFixtures.corrupt(at: documents.appendingPathComponent("Broken.docx"))
+
+    // Kinds: by extension, any case; a Pages package folder is a document, not a folder.
+    check("documents classified, by extension, any case", [report, memo, garden, broken].allSatisfy { FileKind.classify($0) == .document }
+          && FileKind.classify(URL(fileURLWithPath: "/x/A.DOCX")) == .document && FileKind.classify(URL(fileURLWithPath: "/x/t.dotx")) == .document
+          && FileKind.classify(URL(fileURLWithPath: "/x/a.odt")) == .unsupported && FileKind.classify(URL(fileURLWithPath: "/x/a.rtf")) == .unsupported)
+    check("a Pages package folder is a document", FileKind.classify(recipes) == .document && DocumentFile.isPackage(recipes)
+          && !DocumentFile.isPackage(garden))
+    check("a Document for a Word or Pages file is a document tab", Document(url: report).kind == .document && Document(url: recipes).kind == .document)
+    let listing = FileNode(documents).children
+    check("the sidebar lists a Pages package as a file, not a folder",
+          listing.first { $0.url.lastPathComponent == "Recipes.pages" }?.isDirectory == false)
+    check("formats", DocumentFormat(url: report) == .word && DocumentFormat(url: memo) == .wordLegacy && DocumentFormat(url: garden) == .pages
+          && DocumentFormat(url: report)?.badge == "Word" && DocumentFormat(url: garden)?.badge == "Pages")
+
+    // How each is shown: Quick Look when the structure is right; the fallbacks otherwise.
+    func rendering(_ url: URL, quickLook: Bool = true) -> String {
+        switch DocumentFile.rendering(for: url, quickLook: quickLook) {
+        case .success(.quickLook): "quickLook"
+        case .success(.text): "text"
+        case .success(.embeddedPDF): "pdf"
+        case .success(.embeddedImage): "image"
+        case .failure(let problem): "failed:\(problem)"
+        }
+    }
+    check("a .docx with word/document.xml goes to Quick Look", rendering(report) == "quickLook")
+    check("a Word 97 file (OLE) goes to Quick Look", DocumentFile.isCompoundFile(memo) && rendering(memo) == "quickLook")
+    check("without Quick Look, Word files fall back to their text", rendering(report, quickLook: false) == "text"
+          && rendering(memo, quickLook: false) == "text")
+    check("a Pages zip with only preview.jpg shows the picture", rendering(garden) == "image")
+    check("a Pages package with only QuickLook/Preview.pdf shows the PDF", rendering(recipes) == "pdf")
+    check("a damaged .docx is an error, not Quick Look's generic icon", rendering(broken) == "failed:damaged(Catalog.DocumentFormat.word)"
+          || rendering(broken).hasPrefix("failed:damaged"))
+    check("a missing document says so", rendering(documents.appendingPathComponent("Gone.docx")) == "failed:missing")
+    let fakePages = documents.appendingPathComponent("Fake.pages")
+    try? Data("not a zip".utf8).write(to: fakePages)
+    check("a Pages file that isn't a zip or package is an error", rendering(fakePages).hasPrefix("failed:damaged"))
+    let iwa = documents.appendingPathComponent("Modern.pages")
+    DocumentFixtures.writeZip(at: iwa, entries: [("Index/Document.iwa", Data([0, 1, 2])), ("Metadata/Properties.plist", Data())])
+    check("a Pages zip with IWA archives goes to Quick Look", rendering(iwa) == "quickLook")
+    let rtfDoc = documents.appendingPathComponent("Really RTF.doc")
+    try? Data(#"{\rtf1\ansi Plain {\b bold} words.}"#.utf8).write(to: rtfDoc)
+    check("a .doc that is really RTF shows its text", rendering(rtfDoc) == "text"
+          && DocumentFile.plainText(rtfDoc)?.contains("bold words") == true)
+
+    // Text: the status line's count, find, and the assistant.
+    let text = DocumentFile.plainText(report) ?? ""
+    check("a .docx's text is read (title, list, table)", text.contains("Quarterly Field Report") && text.contains("Two new sites surveyed")
+          && text.contains("North marsh") && text.contains("heron"))
+    check("a Word 97 file's text is read", DocumentFile.plainText(memo)?.contains("Word 97 format") == true)
+    check("a Pages file's text only comes from an embedded PDF", DocumentFile.plainText(recipes)?.contains("pinch of salt") == true
+          && DocumentFile.plainText(garden) == nil && DocumentFile.plainText(iwa) == nil)
+    check("word count", DocumentFile.wordCount("one two\nthree  four") == 4)
+
+    // The zip reader: stored and deflated entries, and missing ones.
+    let zip = ZipArchive(url: report)
+    check("zip: the directory lists Word's parts", zip?.contains("word/document.xml") == true && zip?.contains("word/media/chart.png") == true)
+    check("zip: a stored entry reads back whole", zip?.data("word/media/chart.png") == DocumentFixtures.chartPNG())
+    check("zip: a missing entry is nil, a non-zip has no directory", zip?.data("nope.xml") == nil && ZipArchive(url: broken) == nil)
+    let deflated = documents.appendingPathComponent("Deflated.zip")
+    let staging = documents.appendingPathComponent("staging")
+    try? FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+    let body = String(repeating: "Deflate me, please. ", count: 400)
+    try? body.write(to: staging.appendingPathComponent("body.txt"), atomically: true, encoding: .utf8)
+    let ditto = Process()
+    ditto.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+    ditto.arguments = ["-c", "-k", staging.path, deflated.path]
+    try? ditto.run(); ditto.waitUntilExit()
+    let deflatedZip = ZipArchive(url: deflated)
+    let entry = deflatedZip?.entries.first { $0.name.hasSuffix("body.txt") }
+    check("zip: a deflated entry inflates", entry?.method == 8 && deflatedZip.flatMap { zip in entry.flatMap { zip.data($0.name) } } == Data(body.utf8))
+
+    // Versions: only a save reloads (Quick Look reading the file doesn't).
+    let before = DocumentFile.Version(report)
+    _ = try? Data(contentsOf: report)
+    check("version: reading leaves it unchanged", DocumentFile.Version(report) == before)
+    DocumentFixtures.docx(at: report, title: "Revised Report")
+    check("version: a save changes it", DocumentFile.Version(report) != before)
+    let packageBefore = DocumentFile.Version(recipes)
+    try? FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(120)],
+                                           ofItemAtPath: recipes.appendingPathComponent("QuickLook/Preview.pdf").path)
+    check("version: a package changes when an entry inside does", DocumentFile.Version(recipes) != packageBefore)
+
+    // The open button: Word first for Word files when installed, Pages beside it; Pages for Pages files.
+    let both: (String) -> URL? = { URL(fileURLWithPath: $0 == DocumentApps.wordID ? "/Apps/Word.app" : "/Apps/Pages.app") }
+    let pagesOnly: (String) -> URL? = { $0 == DocumentApps.pagesID ? URL(fileURLWithPath: "/Apps/Pages.app") : nil }
+    let noApps: (String) -> URL? = { _ in nil }
+    let defaultApp: (URL) -> URL? = { _ in URL(fileURLWithPath: "/Apps/TextEdit.app") }
+    let noDefault: (URL) -> URL? = { _ in nil }
+    func titles(_ url: URL, _ locate: (String) -> URL?, _ fallback: (URL) -> URL?) -> [String] {
+        DocumentApps.choices(for: url, locate: locate, defaultApp: fallback).map(\.title)
+    }
+    check("buttons: a .docx with Word and Pages opens in Word, Pages in the menu",
+          titles(report, both, defaultApp) == ["Open in Word", "Open in Pages", "Reveal in Finder"])
+    check("buttons: a .doc follows the same order", titles(memo, both, defaultApp).first == "Open in Word")
+    check("buttons: a .docx without Word opens in Pages", titles(report, pagesOnly, defaultApp) == ["Open in Pages", "Reveal in Finder"])
+    check("buttons: a .pages file opens in Pages even with Word installed", titles(garden, both, defaultApp) == ["Open in Pages", "Reveal in Finder"])
+    check("buttons: neither app: the default app", titles(report, noApps, defaultApp) == ["Open in Default App", "Reveal in Finder"])
+    check("buttons: no app at all: Reveal in Finder", titles(garden, noApps, noDefault) == ["Reveal in Finder"])
+    check("buttons: the app's location rides along", DocumentApps.choices(for: report, locate: both, defaultApp: noDefault).first?.url?.path == "/Apps/Word.app"
+          && DocumentApps.choices(for: report, locate: both, defaultApp: noDefault).first?.kind == .app(bundleID: DocumentApps.wordID))
+
+    // Everywhere media are: quotes, menus, embeds, the transcript, the assistant's context.
+    check("documents are media: quotable, with a document on the quote's source line", EmbeddedQuote.isMedia(report)
+          && EmbeddedQuote.symbolName(for: "Documents/Field Report.docx") == "doc.text" && EmbeddedQuote.symbolName(for: "a/Plan.pages") == "doc.text")
+    check("a document's menu copies, quotes and reveals it",
+          ImageClipboard.menuItems(for: report).map(\.title) == ["Copy Document", "Copy as Embedded Quote", "Reveal in Finder"])
+    let board = NSPasteboard(name: .init("catalog-document-test-\(UUID().uuidString)"))
+    check("Copy Document puts the file on the pasteboard", ImageClipboard.copy(file: report, to: board)
+          && (board.readObjects(forClasses: [NSURL.self]) as? [URL])?.first?.standardizedFileURL == report.standardizedFileURL)
+    board.releaseGlobally()
+    let note = documents.appendingPathComponent("Notes.md")
+    let embedded = MarkdownHighlighter.embeddedImages(in: "![](Field%20Report.docx)\n![[Garden.pages]]\n![](Gone.docx)", from: note) {
+        $0 == "Garden.pages" ? garden : nil
+    }
+    check("embedded documents are found; missing ones skipped", embedded.map(\.lastPathComponent) == ["Field Report.docx", "Garden.pages"])
+    let embed = ImageEmbed(image: NSImage(size: NSSize(width: 4, height: 4)), size: NSSize(width: 4, height: 4), url: report, documentBadge: "Word")
+    check("a document embed says so (for its badge and click-to-open)", embed.isDocument && !embed.isPDF && !embed.isModel)
+    let mentioned = AgentMediaParser.references(inText: "I saved `Documents/Field Report.docx` and https://example.com/d/plan.pages.", directory: fixture)
+    check("media: documents by quoted path and URL", Set(mentioned.map(\.url.lastPathComponent)) == ["Field Report.docx", "plan.pages"]
+          && mentioned.allSatisfy { $0.kind == .document })
+    check("media: document kind from extension and MIME", AgentMedia.kind(ofExtension: "DOCX") == .document
+          && AgentMedia.kind(ofMIME: "application/vnd.openxmlformats-officedocument.wordprocessingml.document") == .document
+          && AgentMedia.kind(ofMIME: "application/msword") == .document)
+    check("context: a document tab names its file",
+          AgentContext(kind: .document, title: "Field Report.docx", fileURL: report, workingDirectory: fixture).label == "Field Report.docx")
+    let tools = AgentTools(root: fixture, openFile: nil) { _ in }
+    let read = awaitTask { await tools.run("read_file", input: ["path": "Documents/Field Report.docx"]) }
+    check("read_file returns a Word document's text", !read.isError && (read.content.first?["text"] as? String)?.contains("Revised Report") == true)
+    let readPages = awaitTask { await tools.run("read_file", input: ["path": "Documents/Modern.pages"]) }
+    check("read_file says a modern Pages file's text can't be read", readPages.isError
+          && (readPages.content.first?["text"] as? String)?.contains("Pages document") == true)
+
+    // The viewer: checks off the main thread, then shows Quick Look or a fallback; lets go on suspend.
+    let pane = DocumentPane()
+    pane.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+    func waitForPane() {
+        let deadline = Date().addingTimeInterval(15)
+        while pane.state == .loading, Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
+    }
+    pane.show(report)
+    check("viewer: loading starts off the main thread", pane.state == .loading)
+    waitForPane()
+    check("viewer: a .docx is shown by Quick Look", pane.state == .ready && pane.rendering == .quickLook && pane.quickLook != nil
+          && pane.quickLook?.previewItem?.previewItemURL == report)
+    let textDeadline = Date().addingTimeInterval(10)
+    while pane.text == nil, Date() < textDeadline { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
+    check("viewer: the status line counts the document's words", pane.status(name: "Field Report.docx").hasPrefix("Field Report.docx · Word document · ")
+          && pane.status(name: "Field Report.docx").contains("w · "))
+    let preview = pane.quickLook
+    pane.suspend()
+    check("viewer: suspending closes Quick Look", pane.quickLook == nil && preview?.superview == nil && pane.url == nil && pane.text == nil)
+    RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+    let lsof = Process()
+    let output = Pipe()
+    lsof.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+    lsof.arguments = ["-n", "-P", "-p", String(ProcessInfo.processInfo.processIdentifier)]
+    lsof.standardOutput = output
+    lsof.standardError = FileHandle.nullDevice
+    try? lsof.run()
+    let openFiles = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    lsof.waitUntilExit()
+    check("viewer: no file handle on the document stays open after its tab lets go",
+          !openFiles.isEmpty && !openFiles.contains("Field Report.docx"))
+    pane.show(garden)
+    waitForPane()
+    check("viewer: a Pages file with only a picture shows it", pane.renderingName == "embedded-image" && pane.focusView === pane)
+    pane.show(recipes)
+    waitForPane()
+    check("viewer: a Pages package with a PDF shows its pages", pane.renderingName == "embedded-pdf" && pane.focusView is CatalogPDFView)
+    pane.show(broken)
+    waitForPane()
+    check("viewer: a damaged document shows its error", pane.state == .failed && pane.quickLook == nil)
+    DocumentPane.forcesFallback = true
+    pane.show(report)
+    waitForPane()
+    check("viewer: the fallback shows a Word file's text on a page", pane.renderingName == "text" && pane.focusView is NSTextView
+          && (pane.focusView as? NSTextView)?.string.contains("Revised Report") == true && (pane.focusView as? NSTextView)?.isEditable == false)
+    DocumentPane.forcesFallback = false
+    // A save alongside (from Pages or Word) shows again; reading the file doesn't.
+    pane.show(report)
+    waitForPane()
+    let shown = pane.quickLook
+    RunLoop.current.run(until: Date().addingTimeInterval(1.0))
+    check("viewer: Quick Look reading the file doesn't reload it", pane.quickLook === shown)
+    DocumentFixtures.docx(at: report, title: "Third Draft")
+    let reloadDeadline = Date().addingTimeInterval(5)
+    while pane.quickLook === shown, Date() < reloadDeadline { RunLoop.current.run(until: Date().addingTimeInterval(0.05)) }
+    check("viewer: a saved change shows again", pane.quickLook !== shown && pane.quickLook != nil)
+    pane.suspend()
+}
+
 // MARK: - Agent profiles
 
 MainActor.assumeIsolated {
