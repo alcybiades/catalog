@@ -31,6 +31,9 @@ struct ArticleScreen: View {
                     .padding(.top, 8)
                     .padding(.bottom, ChatDock.clearance + 16)
             }
+            // Tables reach past the column into the margins, up to the
+            // padding the text keeps from the page's edges.
+            .modifier(TableBleedReader(maxColumn: WikiTheme.maxTextWidth, padding: WikiTheme.padding))
             .scrollEdgeEffectStyle(.soft, for: .top)
             .contentMargins(.top, PageMetrics.contentTop, for: .scrollContent)
             .contentMargins(.top, PageMetrics.contentTop, for: .scrollIndicators)

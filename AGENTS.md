@@ -33,7 +33,13 @@
   animations. `--swipe x,y,dx,dy` (test mode) sends a trackpad gesture with
   momentum through the window at point x,y from its top-left, four seconds
   in (after `--scroll`); with `CATALOG_SCROLL_LOG=path` each step logs where
-  the page, its text origin and each table scroller sit. `--frame x,y,w,h` sets the window frame in points from the
+  the page, its text origin and each table scroller sit. `--resize-sweep
+  from,to,steps` (test mode) steps the window's width from `from` to `to` and
+  back five seconds in (after `--scroll`), laying out and drawing each step at
+  once, and writes each step's time with p50/p95/max (and the wall time per
+  step, including deferred work) to `CATALOG_RESIZE_LOG` (default
+  `$TMPDIR/catalog-resize.log`), e.g. on a note full of wide tables (they reach
+  into the margins, see `TableBreakout`). `--frame x,y,w,h` sets the window frame in points from the
   primary screen's top-left; a folder path argument opens it as the workspace
   (add a note's path to show it too) and `--media` opens it in the icon
   browser; `--assistant` shows the floating panel and `--assistant-docked` the

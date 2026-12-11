@@ -42,6 +42,9 @@ final class CodeBackgroundLayoutManager: NSLayoutManager {
     /// How far each table wider than the page is scrolled sideways, by the
     /// table's first character, per text storage (see TableScrolling.swift).
     var tableOffsets: [ObjectIdentifier: [Int: CGFloat]] = [:]
+    /// How far tables may reach past the text column on each side, into the
+    /// page's margins (`setTableBleed`); 0 keeps them to the column.
+    var tableBleed: CGFloat = 0
     /// Bumped on every text or styling change, so table scrollers only
     /// re-measure the document when something besides a scroll changed.
     var editGeneration = 0
@@ -60,20 +63,22 @@ final class CodeBackgroundLayoutManager: NSLayoutManager {
         drawClippingTables(glyphsToShow, at: origin) { super.drawBackground(forGlyphRange: $0, at: origin) }
     }
 
-    /// A scrolled table's rows lay out shifted left by its offset (and
-    /// widened by as much, so their right edge stays put); clicks, the
-    /// caret and selection all follow the layout.
+    /// A table's rows lay out shifted left by its scroll offset plus however
+    /// far it reaches into the left margin, and widened by as much (plus
+    /// however far it runs past the column on the right), so the fragments
+    /// cover everything it shows; clicks, the caret and selection all follow
+    /// the layout.
     override func setLineFragmentRect(_ fragmentRect: NSRect, forGlyphRange glyphRange: NSRange, usedRect: NSRect) {
-        let offset = tableOffset(forGlyphAt: glyphRange.location)
-        guard offset > 0 else {
+        let (shift, extend) = tableShift(forGlyphAt: glyphRange.location)
+        guard shift > 0 || extend > 0 else {
             super.setLineFragmentRect(fragmentRect, forGlyphRange: glyphRange, usedRect: usedRect)
             return
         }
         var rect = fragmentRect
-        rect.origin.x -= offset
-        rect.size.width += offset
+        rect.origin.x -= shift
+        rect.size.width += shift + extend
         var used = usedRect
-        used.origin.x -= offset
+        used.origin.x -= shift
         super.setLineFragmentRect(rect, forGlyphRange: glyphRange, usedRect: used)
     }
 
@@ -114,12 +119,14 @@ final class CodeBackgroundLayoutManager: NSLayoutManager {
             }
             guard let first = rows.first, let last = rows.last else { return }
             let padding = textContainer.lineFragmentPadding
-            // Rows of a scrolled table lie shifted left by its offset; the
-            // grid moves with them and shows through the unshifted window.
+            // Rows of a scrolled table lie shifted left by its offset (and by
+            // its reach into the left margin); the grid moves with them and
+            // shows through the table's window.
+            guard let tableWindow = self.tableWindow(table) else { return }
             let offset = self.tableOffset(at: block.location, in: textStorage)
             let x0 = first.rect.minX + padding + table.baseIndent
-            let viewX = x0 + offset
-            let viewWidth = first.rect.maxX - padding - table.tailInset - viewX
+            let viewX = tableWindow.left
+            let viewWidth = tableWindow.view
             let top = first.rect.minY + table.topMargin
             let bottom = last.rect.maxY - table.bottomMargin
             guard viewWidth > 4, bottom > top else { return }
@@ -350,9 +357,13 @@ final class TableBlock: NSObject {
     /// outside the frame.
     let topMargin: CGFloat
     let bottomMargin: CGFloat
+    /// Whether it may reach past the text column into the page's margins
+    /// (see `TableBreakout`); a table in an embedded quote keeps to its card.
+    let bleeds: Bool
     init(table: MarkdownTable.Table, edges: [CGFloat] = [], baseIndent: CGFloat = 0, tailInset: CGFloat = 0,
-         topMargin: CGFloat = 0, bottomMargin: CGFloat = 0) {
+         topMargin: CGFloat = 0, bottomMargin: CGFloat = 0, bleeds: Bool = false) {
         self.table = table
+        self.bleeds = bleeds
         self.edges = edges
         self.baseIndent = baseIndent
         self.tailInset = tailInset
@@ -369,6 +380,7 @@ final class TableBlock: NSObject {
         return other.table.alignments == table.alignments && other.table.rows.count == table.rows.count
             && other.edges == edges && other.baseIndent == baseIndent
             && other.tailInset == tailInset && other.topMargin == topMargin && other.bottomMargin == bottomMargin
+            && other.bleeds == bleeds
     }
     override var hash: Int { edges.count &* 31 &+ table.rows.count }
 }
@@ -1082,7 +1094,7 @@ final class MarkdownHighlighter {
         } else {
             guard let scan = MarkdownTable.scan(containing: lineRange.location, in: text, quoted: quoted, limit: limit)
             else { return nil }
-            table = scan.table.map { TableBlock(table: $0) }
+            table = scan.table.map { TableBlock(table: $0, bleeds: !quoted) }
             if let table { styledTables.append(table) }
             if tableCache == nil { tableCache = [:] }
             tableCache?[quoted] = (scan.block, table)
@@ -1166,8 +1178,9 @@ final class MarkdownHighlighter {
     /// characters before it — the first carries the gap to the column's
     /// divider and the last the rest, so a click lands in the nearer cell —
     /// and a row's first cell by its paragraph indent. The source keeps its
-    /// own spacing. Rows never wrap: a table wider than the page clips at
-    /// its edge instead of breaking apart.
+    /// own spacing. Rows never wrap: a table wider than the column reaches
+    /// into the page's margins, and past those scrolls sideways, instead of
+    /// breaking apart.
     private func layOutTable(_ placeholder: TableBlock, in ts: NSTextStorage, style: Style) {
         let table = placeholder.table
         guard NSMaxRange(table.range) <= ts.length else { return }
@@ -1199,7 +1212,7 @@ final class MarkdownHighlighter {
         let block = TableBlock(table: table, edges: edges, baseIndent: firstStyle.firstLineHeadIndent,
                                tailInset: firstStyle.tailIndent < 0 ? -firstStyle.tailIndent : 0,
                                topMargin: firstStyle.paragraphSpacingBefore + margin,
-                               bottomMargin: lastStyle.paragraphSpacing + margin)
+                               bottomMargin: lastStyle.paragraphSpacing + margin, bleeds: placeholder.bleeds)
         ts.addAttribute(.mdTable, value: block, range: table.range)
 
         var textIndex = 0

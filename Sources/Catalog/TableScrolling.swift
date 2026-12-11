@@ -1,8 +1,9 @@
 import AppKit
 
-/// Tables wider than the page scroll sideways within their frame: a
-/// horizontal swipe (or Shift-scroll) over one moves its columns, and the
-/// caret entering a hidden cell brings it into view. The offset shifts the
+/// Tables wider than the text column reach into the page's side margins
+/// (`TableBreakout`), and those wider still scroll sideways within that
+/// frame: a horizontal swipe (or Shift-scroll) over one moves its columns,
+/// and the caret entering a hidden cell brings it into view. Both shift the
 /// rows' line fragments (`setLineFragmentRect`), so clicks, the caret and
 /// selection land where the text shows; drawing clips to the frame.
 extension CodeBackgroundLayoutManager {
@@ -20,19 +21,67 @@ extension CodeBackgroundLayoutManager {
         tableOffsets[ObjectIdentifier(storage)]?[blockLocation] ?? 0
     }
 
-    func tableOffset(forGlyphAt glyph: Int) -> CGFloat {
-        guard let textStorage, let offsets = tableOffsets[ObjectIdentifier(textStorage)], !offsets.isEmpty,
-              glyph < numberOfGlyphs,
-              let table = tableBlock(at: characterIndexForGlyph(at: glyph)) else { return 0 }
-        return offsets[table.range.location] ?? 0
+    /// How far a line's fragment shifts left (the table's scroll offset
+    /// plus its reach into the left margin) and widens past the column on
+    /// the right (enough for the whole table, whatever the margins, so the
+    /// margins changing never needs it laid out again).
+    func tableShift(forGlyphAt glyph: Int) -> (shift: CGFloat, extend: CGFloat) {
+        guard let textStorage, glyph < numberOfGlyphs else { return (0, 0) }
+        let index = characterIndexForGlyph(at: glyph)
+        guard index < textStorage.length,
+              let block = textStorage.attribute(.mdTable, at: index, effectiveRange: nil) as? TableBlock,
+              let window = tableWindow(block) else { return (0, 0) }
+        var shift = window.lead
+        if let offsets = tableOffsets[ObjectIdentifier(textStorage)], !offsets.isEmpty,
+           let table = tableBlock(at: index) {
+            shift += offsets[table.range.location] ?? 0
+        }
+        let extend = block.bleeds ? max(0, window.natural - window.column) : 0
+        return (shift, extend)
+    }
+
+    /// A table's visible window: its left edge in container coordinates,
+    /// its width, how far it reaches into the left margin and how far the
+    /// table scrolls within it; and the column's width and the table's.
+    func tableWindow(_ block: TableBlock)
+        -> (left: CGFloat, view: CGFloat, lead: CGFloat, maxOffset: CGFloat, column: CGFloat, natural: CGFloat)? {
+        guard let container = textContainers.first, let width = block.edges.last, block.edges.count > 1 else { return nil }
+        let column = container.size.width - 2 * container.lineFragmentPadding - block.baseIndent - block.tailInset
+        guard column > 4 else { return nil }
+        let frame = TableBreakout.frame(column: column, natural: width, bleed: block.bleeds ? tableBleed : 0)
+        return (container.lineFragmentPadding + block.baseIndent + frame.x, frame.width, frame.lead, frame.maxOffset,
+                column, width)
     }
 
     /// The width of the table's visible window, and how far it can scroll.
     func tableScrollLimits(_ block: TableBlock) -> (view: CGFloat, maxOffset: CGFloat)? {
-        guard let container = textContainers.first, let width = block.edges.last, block.edges.count > 1 else { return nil }
-        let view = container.size.width - 2 * container.lineFragmentPadding - block.baseIndent - block.tailInset
-        guard view > 4 else { return nil }
-        return (view, max(0, width - view))
+        tableWindow(block).map { ($0.view, $0.maxOffset) }
+    }
+
+    /// Lets tables reach `bleed` points past the text column on each side
+    /// (the page's margin less its padding). Only tables whose left edge
+    /// moves lay out again; the rest just draw wider, so resizing a window
+    /// wider than the column's maximum stays cheap. True when any did.
+    @discardableResult
+    func setTableBleed(_ bleed: CGFloat) -> Bool {
+        let bleed = max(0, bleed.rounded(.down))
+        guard bleed != tableBleed else { return false }
+        guard let textStorage, textStorage.length > 0 else { tableBleed = bleed; return false }
+        // Each table's lead before, by run (a table is one run of its block).
+        var leads: [(range: NSRange, lead: CGFloat)] = []
+        textStorage.enumerateAttribute(.mdTable, in: NSRange(location: 0, length: textStorage.length)) { value, range, _ in
+            guard let block = value as? TableBlock, block.bleeds, let window = tableWindow(block) else { return }
+            leads.append((range, window.lead))
+        }
+        tableBleed = bleed
+        var relaid = false
+        for entry in leads {
+            guard let block = textStorage.attribute(.mdTable, at: entry.range.location, effectiveRange: nil) as? TableBlock,
+                  tableWindow(block)?.lead != entry.lead else { continue }
+            invalidateLayout(forCharacterRange: entry.range, actualCharacterRange: nil)
+            relaid = true
+        }
+        return relaid
     }
 
     /// Scrolls the table to `offset` (clamped); true when it can scroll at all.
@@ -63,9 +112,46 @@ extension CodeBackgroundLayoutManager {
         tableOffsets[key] = shifted
     }
 
+    /// Draws the parts of tables that reach past the text column into the
+    /// page's margins, which NSTextView's own drawing (clipped to its text
+    /// container) leaves out: the same table drawing, clipped to the dirty
+    /// rect less the column, so nothing draws twice.
+    func drawTableMargins(in dirtyRect: NSRect, of view: NSTextView) {
+        guard tableBleed > 0, let textStorage, let container = textContainers.first, textStorage.length > 0 else { return }
+        let origin = view.textContainerOrigin
+        let column = NSRect(x: origin.x, y: dirtyRect.minY, width: container.size.width, height: dirtyRect.height)
+        // The rows crossing the dirty rect's band, found within the column
+        // (every row's fragment spans it).
+        let band = NSRect(x: 0, y: dirtyRect.minY - origin.y, width: container.size.width, height: dirtyRect.height)
+        let glyphs = glyphRange(forBoundingRect: band, in: container)
+        guard glyphs.length > 0 else { return }
+        let chars = characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        var ranges: [NSRange] = []
+        textStorage.enumerateAttribute(.mdTable, in: chars) { value, range, _ in
+            guard let block = value as? TableBlock, block.bleeds, let window = tableWindow(block),
+                  window.view > window.column || window.lead > 0 else { return }
+            let tableGlyphs = NSIntersectionRange(glyphRange(forCharacterRange: range, actualCharacterRange: nil), glyphs)
+            if tableGlyphs.length > 0 { ranges.append(tableGlyphs) }
+        }
+        guard !ranges.isEmpty else { return }
+        let left = NSRect(x: dirtyRect.minX, y: dirtyRect.minY, width: max(0, column.minX - dirtyRect.minX), height: dirtyRect.height)
+        let right = NSRect(x: column.maxX, y: dirtyRect.minY, width: max(0, dirtyRect.maxX - column.maxX), height: dirtyRect.height)
+        guard left.width > 0 || right.width > 0 else { return }
+        NSGraphicsContext.saveGraphicsState()
+        let clip = NSBezierPath()
+        if left.width > 0 { clip.appendRect(left) }
+        if right.width > 0 { clip.appendRect(right) }
+        clip.addClip()
+        for range in ranges {
+            drawBackground(forGlyphRange: range, at: origin)
+            drawGlyphs(forGlyphRange: range, at: origin)
+        }
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
     /// Draws `glyphs` with each table's part clipped to its visible window.
     func drawClippingTables(_ glyphs: NSRange, at origin: NSPoint, draw: (NSRange) -> Void) {
-        guard !snapshotting, let textStorage, let container = textContainers.first, glyphs.length > 0 else { draw(glyphs); return }
+        guard !snapshotting, let textStorage, glyphs.length > 0 else { draw(glyphs); return }
         let chars = characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
         let hidden = hiddenTables[ObjectIdentifier(textStorage)] ?? []
         var tables: [(glyphs: NSRange, clip: NSRect, hidden: Bool)] = []
@@ -73,14 +159,13 @@ extension CodeBackgroundLayoutManager {
         textStorage.enumerateAttribute(.mdTable, in: chars) { value, range, _ in
             guard value is TableBlock, let table = tableBlock(at: range.location),
                   seen.insert(table.range.location).inserted,
-                  let limits = tableScrollLimits(table.block) else { return }
+                  let window = tableWindow(table.block) else { return }
             let tableGlyphs = NSIntersectionRange(glyphRange(forCharacterRange: table.range, actualCharacterRange: nil), glyphs)
             guard tableGlyphs.length > 0 else { return }
             var bounds = NSRect.null
             enumerateLineFragments(forGlyphRange: tableGlyphs) { rect, _, _, _, _ in bounds = bounds.union(rect) }
             guard !bounds.isNull else { return }
-            let left = container.lineFragmentPadding + table.block.baseIndent
-            let clip = NSRect(x: left + origin.x, y: bounds.minY + origin.y, width: limits.view, height: bounds.height)
+            let clip = NSRect(x: window.left + origin.x, y: bounds.minY + origin.y, width: window.view, height: bounds.height)
             tables.append((tableGlyphs, clip, hidden.contains(table.range.location)))
         }
         guard !tables.isEmpty else { draw(glyphs); return }
@@ -118,9 +203,9 @@ extension CodeBackgroundLayoutManager {
         context.scaleBy(x: scale, y: scale)
         context.translateBy(x: 0, y: size.height)
         context.scaleBy(x: 1, y: -1)
-        let offset = tableOffset(at: table.range.location, in: textStorage)
-        // The rows lie shifted left by the offset; move them back to 0.
-        let origin = NSPoint(x: offset - container.lineFragmentPadding - table.block.baseIndent, y: -top)
+        let shift = tableOffset(at: table.range.location, in: textStorage) + (tableWindow(table.block)?.lead ?? 0)
+        // The rows lie shifted left by the offset and lead; move them back to 0.
+        let origin = NSPoint(x: shift - container.lineFragmentPadding - table.block.baseIndent, y: -top)
         let previous = NSGraphicsContext.current
         NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
         snapshotting = true
@@ -162,13 +247,14 @@ extension CodeBackgroundLayoutManager {
     /// Scrolls the table holding `charIndex` just enough to show it.
     func revealTableCharacter(_ charIndex: Int) {
         guard let textStorage, let container = textContainers.first, let table = tableBlock(at: charIndex),
-              let limits = tableScrollLimits(table.block), limits.maxOffset > 0.5 else { return }
+              let limits = tableWindow(table.block), limits.maxOffset > 0.5 else { return }
         let glyph = glyphIndexForCharacter(at: charIndex)
         guard glyph < numberOfGlyphs else { return }
         let fragment = lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
         let offset = tableOffset(at: table.range.location, in: textStorage)
         // Unshifted, from the table's left edge.
-        let x = fragment.minX + location(forGlyphAt: glyph).x + offset - container.lineFragmentPadding - table.block.baseIndent
+        let x = fragment.minX + location(forGlyphAt: glyph).x + offset + limits.lead
+            - container.lineFragmentPadding - table.block.baseIndent
         let margin: CGFloat = 24
         var target = offset
         if x < offset + margin { target = x - margin }
@@ -244,6 +330,7 @@ final class TableScrollers: NSObject, NSLayoutManagerDelegate {
         var generation: Int
         var size: NSSize
         var inset: NSSize
+        var bleed: CGFloat
     }
     private var placed: Placement?
 
@@ -257,7 +344,8 @@ final class TableScrollers: NSObject, NSLayoutManagerDelegate {
             return
         }
         let placement = Placement(storage: ObjectIdentifier(storage), generation: layout.editGeneration,
-                                  size: textView.bounds.size, inset: textView.textContainerInset)
+                                  size: textView.bounds.size, inset: textView.textContainerInset,
+                                  bleed: layout.tableBleed)
         if placement == placed {
             for (location, view) in views where !view.isLive { view.setOffset(layout.tableOffset(at: location, in: storage)) }
             return
@@ -270,14 +358,14 @@ final class TableScrollers: NSObject, NSLayoutManagerDelegate {
         storage.enumerateAttribute(.mdTable, in: all) { value, range, _ in
             guard let block = value as? TableBlock, frames[range.location] == nil,
                   let table = layout.tableBlock(at: range.location), table.range.location == range.location,
-                  let limits = layout.tableScrollLimits(table.block), limits.maxOffset > 0.5,
+                  let limits = layout.tableWindow(table.block), limits.maxOffset > 0.5,
                   let width = block.edges.last else { return }
             let glyphs = layout.glyphRange(forCharacterRange: table.range, actualCharacterRange: nil)
             var bounds = NSRect.null
             layout.enumerateLineFragments(forGlyphRange: glyphs) { rect, _, _, _, _ in bounds = bounds.union(rect) }
             guard !bounds.isNull else { return }
             let origin = textView.textContainerOrigin
-            let left = origin.x + container.lineFragmentPadding + table.block.baseIndent
+            let left = origin.x + limits.left
             let top = bounds.minY + table.block.topMargin + origin.y
             let bottom = bounds.maxY - table.block.bottomMargin + origin.y
             guard bottom > top else { return }
