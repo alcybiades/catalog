@@ -34,6 +34,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
            let kind = ThemeKind(argument: CommandLine.arguments[index + 1]) {
             ThemeKind.current = kind
         }
+        // Scripting (before files open): `--video-time seconds` opens videos
+        // and audio paused at that time; `--video-editor-stub` (test mode)
+        // registers a stand-in editor so Open in Editor shows.
+        if let index = CommandLine.arguments.firstIndex(of: "--video-time"), CommandLine.arguments.indices.contains(index + 1),
+           let seconds = Double(CommandLine.arguments[index + 1]) {
+            VideoPane.scriptedTime = seconds
+        }
+        if AppState.isTesting, CommandLine.arguments.contains("--video-editor-stub") {
+            VideoEditorLauncher.handler = { url, _ in AgentMediaLoader.log("video editor stub opened \(url.lastPathComponent)") }
+        }
         buildMainMenu()
 
         let args = Array(CommandLine.arguments.dropFirst())
@@ -359,7 +369,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     /// Flags whose next argument is a value, not a file to open.
-    static let valueFlags: Set<String> = ["--snapshot", "--snapshot-delay", "--wiki", "--ask", "--scroll", "--caret", "--assistant-model", "--theme", "--browse", "--view-zoom", "--view-caption", "--wiki-search", "--snapshot-frames", "--snapshot-interval", "--frame", "--transcript", "--swipe", "--mcp-servers", "--lightbox", "--agent-sheet", "--agents-dump", "--send", "--draft"]
+    static let valueFlags: Set<String> = ["--snapshot", "--snapshot-delay", "--wiki", "--ask", "--scroll", "--caret", "--assistant-model", "--theme", "--browse", "--view-zoom", "--view-caption", "--wiki-search", "--snapshot-frames", "--snapshot-interval", "--frame", "--transcript", "--swipe", "--mcp-servers", "--lightbox", "--agent-sheet", "--agents-dump", "--send", "--draft", "--video-time"]
 
     /// AppKit also delivers path-like launch arguments here, including flag
     /// values such as the --snapshot output path (which doesn't exist yet).

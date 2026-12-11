@@ -73,12 +73,24 @@
   `CATALOG_MEDIA_LOG=path`, avatar imports log too). Each test-mode launch gets its own preferences suite, so concurrent
   instances keep their own themes. `Support/Showcase/stage.sh [app] [shots]`
   tiles the four README showcase windows, optionally snapshotting each.
-- File kinds (`FileKind.classify`): Markdown and plain-text notes, images, and
-  PDFs open in tabs; anything else hands off to the system. A PDF path passed
-  at launch opens in a tab (PDFKit), and `--browse` on a folder of PDFs shows
-  their first pages. Generate fixture PDFs (CoreGraphics' PDF context, as the
-  tests do) rather than committing binaries; a damaged or password-protected
-  PDF shows its error or locked state.
+- File kinds (`FileKind.classify`): Markdown and plain-text notes, images,
+  PDFs, video and audio (AVFoundation's types only; others such as WebM stay
+  unsupported) open in tabs; video edit projects (`.cve`, `videoProject`) go
+  to `VideoEditorLauncher` (or a "not available" notice); anything else hands
+  off to the system. A PDF path passed at launch opens in a tab (PDFKit), and
+  `--browse` on a folder of PDFs shows their first pages. Generate fixture PDFs
+  (CoreGraphics' PDF context, as the tests do) rather than committing
+  binaries; a damaged or password-protected PDF shows its error or locked
+  state. Likewise generate fixture movies and tones with
+  `Support/TestFixtures/MediaFixtures.swift` (AVAssetWriter, AVAudioFile). A
+  video or audio path passed at launch opens in the player, paused;
+  `--video-time seconds` opens it at that time (for snapshots of a frame with
+  the controls showing), and `--video-editor-stub` (test mode) registers a
+  stand-in editor so the Open in Editor button shows (with
+  `CATALOG_MEDIA_LOG=path`, pressing it logs). A damaged movie shows its error;
+  a movie or audio file replaced on disk reloads in place. Test instances still
+  write thumbnails to the shared `Caches/com.grant.catalog/Thumbnails-v1`
+  (keyed by path, size and date), so touch a fixture to force a fresh one.
 - Open notes follow their files live: to check how an outside (assistant)
   edit animates in, launch on a fixture note with `--snapshot-frames`, wait
   for the first snapshot, then overwrite the fixture file from the shell.

@@ -32,7 +32,7 @@ type. Return opens the article in place, ⌘Return in a background tab, and
 
 ![Wikipedia articles next to a project folder](docs/3.png)
 
-### Browse folders, images and PDFs
+### Browse folders, images, PDFs and video
 
 ![A note with an image, and an image gallery](docs/4.png)
 
@@ -40,7 +40,7 @@ The sidebar shows `~/Documents` until you open a folder. **Files** shows the
 folder's file tree, and **Media** shows a gallery of every image under a
 folder. Notes can embed images inline.
 
-Catalog opens Markdown and plain-text notes, images, and PDFs. A PDF opens in
+Catalog opens Markdown and plain-text notes, images, PDFs, video and audio. A PDF opens in
 a tab with PDFKit: its pages scroll continuously, fit to the width, on the
 theme's background. Pinch or press ⌘= / ⌘− to zoom and ⌘0 to fit the width
 again. Text selects and copies, ⌘F finds, Contents lists the PDF's bookmarks,
@@ -49,6 +49,25 @@ PDF asks for its password, and a PDF that changes on disk reloads on the same
 page. In the icon browser and the assistant's replies a PDF shows its first
 page, and `![](report.pdf)` (or `![[report.pdf]]`) in a note embeds that page
 with its page count; click it to open the PDF.
+
+Videos (anything AVFoundation plays: mov, mp4, m4v, …) open in a tab with
+Catalog's own player, fit to the window and turned upright for phone footage.
+Space or a click plays and pauses; the bar along the bottom scrubs smoothly
+and shows the time, volume and mute, loop and full screen (F, or double-click
+the picture). ← / → step a frame, J / K / L shuttle backward, stop and forward
+(press again for 2×, 4×, 8×), ↑ / ↓ change the volume and M mutes. The controls
+fade while a video plays and come back when the pointer moves. The status line
+shows the duration, picture size, frame rate, codec and file size. A tab
+remembers where it was left when you switch away (it pauses) or move it to
+another window, a file that changes on disk reloads in place, and one macOS
+can't play says so and offers to open it elsewhere. Audio files (m4a, mp3, wav,
+aiff, …) play in the same player over their artwork or waveform. In the icon
+browser a video shows a poster frame from a little way in, with its duration,
+and audio its artwork or a waveform; `![](clip.mp4)` in a note embeds the
+poster with a play button and the duration, and clicking it opens the video.
+Video edit projects (`.cve`) open in the video editor; until the editor ships,
+opening one says it isn't available in this build. When the editor is
+available, a video tab has an **Open in Editor** button.
 
 ### Themes
 
@@ -195,6 +214,7 @@ crash or quit. Your windows, tabs, and folders are restored when you relaunch.
 | ⌘-click / ⌘⇧-click link | Wikipedia link in a background / new tab |
 | ⌘= / ⌘− | bigger / smaller text (in a PDF: zoom; ⌘0 fits the width) |
 | ⌘F | find |
+| Space / ← → / J K L | in a video: play or pause / step a frame / shuttle |
 
 ## Testing
 

@@ -13,11 +13,11 @@ extension Notification.Name {
 
 /// What the assistant can see of the window when a message is sent.
 struct AgentContext {
-    enum Kind { case article, note, image, pdf, home, other }
+    enum Kind { case article, note, image, pdf, video, audio, home, other }
 
     var kind: Kind
     var title: String
-    /// The note, image, or folder on disk.
+    /// The note, image, PDF, video or audio file on disk.
     var fileURL: URL?
     var articleURL: URL?
     /// The article's or note's text.
@@ -27,7 +27,7 @@ struct AgentContext {
     var label: String {
         switch kind {
         case .article: return title
-        case .note, .image, .pdf: return fileURL?.lastPathComponent ?? title
+        case .note, .image, .pdf, .video, .audio: return fileURL?.lastPathComponent ?? title
         case .home, .other: return title
         }
     }
