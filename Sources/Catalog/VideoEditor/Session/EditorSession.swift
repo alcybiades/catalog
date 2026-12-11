@@ -107,6 +107,9 @@ final class EditorSession {
     @ObservationIgnored private var revision = 0
     @ObservationIgnored private var cachedComposition: (revision: Int, generation: Int, built: BuiltComposition)?
     @ObservationIgnored private var subscribers: [UUID: AsyncStream<ProjectChange>.Continuation] = [:]
+    /// The open undo group: the undo depth when it began, and its name.
+    @ObservationIgnored private var undoGroup: (depth: Int, name: String)?
+    @ObservationIgnored private var undoGroupNesting = 0
 
     init(project: Project = Project(), fileURL: URL? = nil, library: MediaLibrary = .shared) {
         self.project = project
@@ -173,9 +176,29 @@ final class EditorSession {
         replace(with: step.project, reason: .redo, actionName: step.actionName)
     }
 
-    /// A new state the user can undo: the old one goes on the undo stack.
+    /// Starts collapsing edits into one undo step named `actionName`, until
+    /// `endUndoGroup`: a slider or scrubbed field applies at pointer rate
+    /// (so the viewer follows) and undoes in one go. A group begun inside
+    /// another joins it.
+    func beginUndoGroup(_ actionName: String) {
+        undoGroupNesting += 1
+        if undoGroupNesting == 1 { undoGroup = (undoStack.count, actionName) }
+    }
+
+    func endUndoGroup() {
+        undoGroupNesting = max(0, undoGroupNesting - 1)
+        if undoGroupNesting == 0 { undoGroup = nil }
+    }
+
+    /// A new state the user can undo: the old one goes on the undo stack
+    /// (once per undo group).
     private func commit(_ new: Project, diff: ProjectDiff, reason: ProjectChange.Reason, actionName: String) {
-        undoStack.append(Step(project: project, actionName: actionName))
+        if let group = undoGroup, reason == .edit, undoStack.count > group.depth {
+            redoStack.removeAll()
+            replace(with: new, diff: diff, reason: reason, actionName: group.name)
+            return
+        }
+        undoStack.append(Step(project: project, actionName: undoGroup.map { $0.name } ?? actionName))
         if undoStack.count > Self.undoLimit { undoStack.removeFirst(undoStack.count - Self.undoLimit) }
         redoStack.removeAll()
         replace(with: new, diff: diff, reason: reason, actionName: actionName)
