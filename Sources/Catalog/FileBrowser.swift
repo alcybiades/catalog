@@ -468,6 +468,15 @@ private final class BrowserTile: NSView, ThemeRefreshing {
     private let iconBackground = NSView()
     private let capsule = NSView()
     private let label = NSTextField(wrappingLabelWithString: "")
+    /// A video's or audio file's duration, on its picture's corner.
+    private let badge = NSTextField(labelWithString: "")
+    var badgeText: String? {
+        didSet {
+            badge.stringValue = badgeText ?? ""
+            badge.isHidden = badgeText == nil
+            needsLayout = true
+        }
+    }
     var name = "" { didSet { label.stringValue = name; icon.setAccessibilityLabel(name); needsLayout = true } }
     var isSelected = false { didSet { applyTheme() } }
     var emphasized = false { didSet { if emphasized != oldValue { applyTheme() } } }
@@ -483,7 +492,14 @@ private final class BrowserTile: NSView, ThemeRefreshing {
         label.lineBreakMode = .byWordWrapping
         label.cell?.truncatesLastVisibleLine = true
         label.isSelectable = false
-        [iconBackground, icon, capsule, label].forEach(addSubview)
+        badge.font = .monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold)
+        badge.textColor = .white
+        badge.alignment = .center
+        badge.wantsLayer = true
+        badge.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.58).cgColor
+        badge.layer?.cornerCurve = .continuous
+        badge.isHidden = true
+        [iconBackground, icon, capsule, label, badge].forEach(addSubview)
         applyTheme()
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -513,6 +529,21 @@ private final class BrowserTile: NSView, ThemeRefreshing {
                              width: size.width, height: size.height)
         capsule.frame = label.frame.insetBy(dx: -5, dy: -1)
         capsule.layer?.cornerRadius = size.height > lineHeight ? 5 : capsule.frame.height / 2
+        if badgeText != nil {
+            // The picture is fit in the square: the badge sits on its corner.
+            var picture = icon.frame
+            if let image = icon.image, image.width > 0, image.height > 0 {
+                let scale = min(picture.width / CGFloat(image.width), picture.height / CGFloat(image.height))
+                let fitted = NSSize(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
+                picture = NSRect(x: picture.midX - fitted.width / 2, y: picture.midY - fitted.height / 2, width: fitted.width, height: fitted.height)
+            }
+            let text = badge.intrinsicContentSize
+            let height = ceil(text.height) + 2
+            let width = ceil(text.width) + 8
+            badge.frame = NSRect(x: (picture.maxX - width - 4).rounded(), y: (picture.minY + 4).rounded(), width: width, height: height)
+            badge.layer?.cornerRadius = height / 2
+            badge.isHidden = width > picture.width - 8 || height > picture.height - 8
+        }
     }
 }
 
@@ -555,6 +586,12 @@ private final class BrowserItem: NSCollectionViewItem {
         let deliver: (CGImage?) -> Void = { [weak self] image in
             guard let self, self.generation == token, let image else { return }
             self.tile.icon.image = image
+            self.tile.needsLayout = true
+            if self.isMedia { self.showDuration(token: token) }
+        }
+        if FileIcons.isVideoProject(node) {
+            tile.icon.image = FileIcons.symbol("film.stack", pixels: pixels)
+            return
         }
         if FileIcons.isImage(node) {
             imageRequest = ImageLoader.shared.thumbnail(node.url, pixels: pixels, completion: deliver)
@@ -562,6 +599,17 @@ private final class BrowserItem: NSCollectionViewItem {
             iconRequest = FileIcons.icon(for: node, pixels: pixels, completion: deliver)
         }
     }
+    private var isMedia: Bool { node.map { !$0.isDirectory && MediaThumbnail.isMedia($0.url) } ?? false }
+
+    /// The duration badge, once the picture is in.
+    private func showDuration(token: Int) {
+        guard let node, tile.badgeText == nil else { return }
+        MediaThumbnail.loadDuration(node.url) { [weak self] seconds in
+            guard let self, self.generation == token, let seconds else { return }
+            self.tile.badgeText = MediaThumbnail.format(seconds)
+        }
+    }
+
     private func cancelRequests() {
         imageRequest?.cancel(); imageRequest = nil
         if let iconRequest { QLThumbnailGenerator.shared.cancel(iconRequest) }
@@ -572,6 +620,7 @@ private final class BrowserItem: NSCollectionViewItem {
         generation += 1
         loadedPixels = 0
         tile.icon.image = nil
+        tile.badgeText = nil
     }
     override func prepareForReuse() {
         super.prepareForReuse()
@@ -591,16 +640,41 @@ enum FileIcons {
     }()
     private static var imageTypes: [String: Bool] = [:]
 
-    /// Images, and PDFs (their first page), go through ImageLoader's cached
-    /// thumbnail pipeline; everything else asks Quick Look.
+    /// Images, PDFs (their first page), videos (a poster frame) and audio
+    /// (artwork or a waveform) go through ImageLoader's cached thumbnail
+    /// pipeline; everything else asks Quick Look.
     static func isImage(_ node: FileNode) -> Bool {
         guard !node.isDirectory else { return false }
         let ext = node.url.pathExtension.lowercased()
         if let known = imageTypes[ext] { return known }
         let type = UTType(filenameExtension: ext)
-        let image = type?.conforms(to: .image) == true || type?.conforms(to: .pdf) == true
+        let image = type?.conforms(to: .image) == true || type?.conforms(to: .pdf) == true || MediaThumbnail.isMedia(node.url)
         imageTypes[ext] = image
         return image
+    }
+
+    /// A video edit project (`.cve`): a film strip, not Quick Look's blank page.
+    static func isVideoProject(_ node: FileNode) -> Bool {
+        !node.isDirectory && node.url.pathExtension.lowercased() == FileKind.videoProjectExtension
+    }
+
+    /// An SF Symbol drawn as a tile picture, in a gray that reads on every theme.
+    static func symbol(_ name: String, pixels: Int) -> CGImage? {
+        let key = "symbol|\(name)|\(pixels)" as NSString
+        if let cached = cache.object(forKey: key) { return cached }
+        let side = CGFloat(pixels)
+        let configuration = NSImage.SymbolConfiguration(pointSize: side * 0.46, weight: .light)
+            .applying(.init(paletteColors: [NSColor(white: 0.55, alpha: 1)]))
+        guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(configuration) else { return nil }
+        let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
+            let size = symbol.size
+            symbol.draw(in: NSRect(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2, width: size.width, height: size.height))
+            return true
+        }
+        var rect = NSRect(x: 0, y: 0, width: side, height: side)
+        guard let cgImage = image.cgImage(forProposedRect: &rect, context: nil, hints: nil) else { return nil }
+        cache.setObject(cgImage, forKey: key, cost: cgImage.bytesPerRow * cgImage.height)
+        return cgImage
     }
 
     static func placeholder(for node: FileNode, pixels: Int) -> CGImage? {

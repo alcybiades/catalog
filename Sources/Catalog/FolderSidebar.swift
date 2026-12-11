@@ -284,6 +284,9 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
         case .folder: symbol = "folder"
         case .image: symbol = "photo"
         case .pdf: symbol = "doc.richtext"
+        case .video: symbol = "film"
+        case .audio: symbol = "waveform"
+        case .videoProject: symbol = "film.stack"
         default: symbol = "doc"
         }
         cell.imageView?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)

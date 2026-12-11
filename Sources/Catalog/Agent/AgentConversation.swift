@@ -471,7 +471,7 @@ final class AgentConversation: Identifiable {
 
     /// The open file's folder, when it lies outside the working directory.
     private static func extraDirectory(_ context: AgentContext) -> URL? {
-        guard let file = context.fileURL, context.kind == .note || context.kind == .image || context.kind == .pdf else { return nil }
+        guard let file = context.fileURL, [.note, .image, .pdf, .video, .audio].contains(context.kind) else { return nil }
         let folder = file.deletingLastPathComponent().standardizedFileURL
         return folder.path.hasPrefix(context.workingDirectory.standardizedFileURL.path) ? nil : folder
     }
@@ -523,6 +523,8 @@ final class AgentConversation: Identifiable {
             } else {
                 lines.append("Open tab: the PDF \(name) (attached earlier in this conversation)")
             }
+        case .video, .audio:
+            lines.append("Open tab: the \(context.kind == .video ? "video" : "audio file") \(context.fileURL.map(tools.display) ?? context.title) (open in Catalog's media player; not attached)")
         case .home, .other:
             lines.append("Open tab: \(context.title) (nothing is open)")
         }
@@ -557,6 +559,8 @@ final class AgentConversation: Identifiable {
             lines.append("Open tab: the image \(context.fileURL?.path ?? context.title)" + (backend.isCodex ? " (attached)" : " (read it to see it)"))
         case .pdf:
             lines.append("Open tab: the PDF \(context.fileURL?.path ?? context.title) (read it to see it)")
+        case .video, .audio:
+            lines.append("Open tab: the \(context.kind == .video ? "video" : "audio file") \(context.fileURL?.path ?? context.title) (open in Catalog's media player)")
         case .home, .other:
             lines.append("Open tab: \(context.title) (nothing is open)")
         }
