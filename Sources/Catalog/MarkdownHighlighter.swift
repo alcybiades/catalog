@@ -245,12 +245,17 @@ final class CodeBackgroundLayoutManager: NSLayoutManager {
             NSGraphicsContext.current?.restoreGraphicsState()
             if embed.isVideo { Self.drawPlayBadge(centeredIn: drawRect) }
             if embed.isPDF { Self.drawPageBadge(pages: embed.pageCount, in: drawRect) }
+            if embed.isModel { Self.drawBadge("3D", in: drawRect) }
         }
     }
 
     /// A PDF's first page says it's a PDF, and how long, in its corner.
     private static func drawPageBadge(pages: Int, in rect: NSRect) {
-        let text = pages > 1 ? "PDF · \(pages) pages" : "PDF"
+        drawBadge(pages > 1 ? "PDF · \(pages) pages" : "PDF", in: rect)
+    }
+
+    /// A label in the embed's top-left corner ("PDF", "3D").
+    private static func drawBadge(_ text: String, in rect: NSRect) {
         let attributes: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 10.5, weight: .semibold),
             .foregroundColor: NSColor.white,
@@ -357,13 +362,17 @@ final class ImageEmbed: NSObject {
     let isPDF: Bool
     /// The PDF's pages, shown on a badge when there's more than one.
     let pageCount: Int
-    init(image: NSImage, size: NSSize, url: URL, isVideo: Bool = false, isPDF: Bool = false, pageCount: Int = 1) {
+    /// A 3D model's render; clicking it opens the model.
+    let isModel: Bool
+    init(image: NSImage, size: NSSize, url: URL, isVideo: Bool = false, isPDF: Bool = false, pageCount: Int = 1,
+         isModel: Bool = false) {
         self.image = image
         self.size = size
         self.url = url
         self.isVideo = isVideo
         self.isPDF = isPDF
         self.pageCount = pageCount
+        self.isModel = isModel
     }
 
     /// The size an embed draws at: its pixels at the screen's scale, no
@@ -540,7 +549,7 @@ final class MarkdownHighlighter {
         }
         var seen = Set<String>()
         return urls.filter { url in
-            FileManager.default.fileExists(atPath: url.path) && [.image, .pdf].contains(FileKind.classify(url))
+            FileManager.default.fileExists(atPath: url.path) && [.image, .pdf, .model].contains(FileKind.classify(url))
                 && seen.insert(url.standardizedFileURL.path).inserted
         }
     }
@@ -684,7 +693,8 @@ final class MarkdownHighlighter {
                                                   scale: NSScreen.main?.backingScaleFactor ?? 2)
                 let image = NSImage(cgImage: cgImage, size: size)
                 loadedEmbeds[key] = ImageEmbed(image: image, size: size, url: url, isVideo: isVideo,
-                                               isPDF: pdfPages != nil, pageCount: pdfPages ?? 1)
+                                               isPDF: pdfPages != nil, pageCount: pdfPages ?? 1,
+                                               isModel: ModelFile.isModel(url))
             } else {
                 failedImagePaths.insert(key)
             }

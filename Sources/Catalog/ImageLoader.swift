@@ -190,6 +190,7 @@ final class ImageLoader {
                 }
                 guard operation?.isCancelled == false,
                       let image = PDFThumbnail.isPDF(url) ? PDFThumbnail.render(url, pixels: pixels)
+                        : ModelThumbnail.handles(url) ? ModelThumbnail.render(url, pixels: pixels)
                         : CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)
                             .flatMap({ Self.decode($0, pixels: pixels) }),
                       operation?.isCancelled == false else { return nil }

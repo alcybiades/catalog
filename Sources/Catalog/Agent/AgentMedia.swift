@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 /// An image, video or PDF the agent produced or pointed to, shown inline in
 /// the transcript: a remote URL or a local file.
 struct AgentMedia: Identifiable, Hashable {
-    enum Kind: String, Hashable { case image, video, pdf }
+    enum Kind: String, Hashable { case image, video, pdf, model }
     var url: URL
     var kind: Kind
     var id: String { url.absoluteString }
@@ -20,6 +20,7 @@ struct AgentMedia: Identifiable, Hashable {
         if imageExtensions.contains(ext) { return .image }
         if videoExtensions.contains(ext) { return .video }
         if ext == "pdf" { return .pdf }
+        if ModelFile.isThumbnailable(URL(fileURLWithPath: "x." + ext)) { return .model }
         return nil
     }
 
@@ -28,6 +29,7 @@ struct AgentMedia: Identifiable, Hashable {
         if mime.hasPrefix("image/") { return .image }
         if mime.hasPrefix("video/") { return .video }
         if mime == "application/pdf" || mime == "application/x-pdf" { return .pdf }
+        if mime.hasPrefix("model/") { return .model }
         return nil
     }
 
@@ -43,11 +45,11 @@ enum AgentMediaParser {
     private static let markdownLink = try! NSRegularExpression(pattern: #"(?<!!)\[[^\]\n]*\]\(\s*<?([^)\s>]+)>?\s*\)"#)
     private static let bareURL = try! NSRegularExpression(pattern: #"https?://[^\s<>()\[\]"'`]+"#)
     private static let localPath = try! NSRegularExpression(
-        pattern: #"(?:^|(?<=[\s(`"'“]))((?:~|\.{0,2})?/?[^\s`"'()<>“”]*\.(?:png|jpe?g|webp|gif|heic|tiff|bmp|mp4|mov|m4v|webm|pdf))(?=$|[\s)`"'”.,;:!?])"#,
+        pattern: #"(?:^|(?<=[\s(`"'“]))((?:~|\.{0,2})?/?[^\s`"'()<>“”]*\.(?:png|jpe?g|webp|gif|heic|tiff|bmp|mp4|mov|m4v|webm|pdf|obj|stl|ply|usdz|usda|usdc|usd|gltf|glb|abc))(?=$|[\s)`"'”.,;:!?])"#,
         options: [.caseInsensitive, .anchorsMatchLines])
     /// A path in backticks, which may hold spaces.
     private static let quotedPath = try! NSRegularExpression(
-        pattern: #"`([^`\n]+\.(?:png|jpe?g|webp|gif|heic|tiff|bmp|mp4|mov|m4v|webm|pdf))`"#, options: .caseInsensitive)
+        pattern: #"`([^`\n]+\.(?:png|jpe?g|webp|gif|heic|tiff|bmp|mp4|mov|m4v|webm|pdf|obj|stl|ply|usdz|usda|usdc|usd|gltf|glb|abc))`"#, options: .caseInsensitive)
     /// Claude Code's note of where it cached an image block it just showed.
     private static let cachedImageNote = try! NSRegularExpression(pattern: #"\[Image: source: [^\]]+\]"#)
 
@@ -277,7 +279,7 @@ actor AgentMediaLoader {
     func localFile(_ media: AgentMedia) async -> URL? {
         if media.url.isFileURL { return FileManager.default.fileExists(atPath: media.url.path) ? media.url : nil }
         let name = SHA256.hash(data: Data(media.url.absoluteString.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
-        let fallback = switch media.kind { case .video: "mp4"; case .pdf: "pdf"; case .image: "png" }
+        let fallback = switch media.kind { case .video: "mp4"; case .pdf: "pdf"; case .image: "png"; case .model: "glb" }
         let ext = media.url.pathExtension.isEmpty ? fallback : media.url.pathExtension.lowercased()
         let target = Self.directory.appendingPathComponent("\(name).\(ext)")
         if FileManager.default.fileExists(atPath: target.path) { return target }
@@ -321,6 +323,8 @@ actor AgentMediaLoader {
                 return try? await generator.image(at: CMTime(seconds: 0.3, preferredTimescale: 600)).image
             case .pdf:
                 return PDFThumbnail.render(file, pixels: pixels)
+            case .model:
+                return ModelThumbnail.render(file, pixels: pixels)
             }
         }.value
         if let image { thumbnails.setObject(Box(image), forKey: key, cost: image.bytesPerRow * image.height) }

@@ -135,9 +135,9 @@ final class EditorTextView: NSTextView {
             }
             return
         }
-        // A click on an embedded PDF's page opens the PDF in a tab, as a
+        // A click on an embedded PDF's page (or a model's render) opens it in a tab, as a
         // click on a link does (Option-click places the caret instead).
-        if !event.modifierFlags.contains(.option), let embed = imageEmbed(at: point), embed.isPDF, embed.url.isFileURL {
+        if !event.modifierFlags.contains(.option), let embed = imageEmbed(at: point), embed.isPDF || embed.isModel, embed.url.isFileURL {
             onOpenReference?(FileReference.encode(embed.url.path))
             return
         }
@@ -1759,8 +1759,8 @@ final class EditorTextView: NSTextView {
             item.target = self
             item.representedObject = url
         }
-        let noun = PDFThumbnail.isPDF(url) ? "PDF" : "Image"
-        add("Copy \(noun)", #selector(copyEmbeddedImage(_:)))
+        let noun = PDFThumbnail.isPDF(url) ? "PDF" : ModelFile.isModel(url) ? "Model" : "Image"
+        if !ModelFile.isModel(url) { add("Copy \(noun)", #selector(copyEmbeddedImage(_:))) }
         add("Copy as Embedded Quote", #selector(copyEmbeddedImageQuote(_:)))
         menu.addItem(.separator())
         if url.isFileURL {

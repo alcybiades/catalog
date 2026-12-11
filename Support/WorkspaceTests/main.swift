@@ -1452,6 +1452,86 @@ do {
     check("context: a PDF tab names its file", AgentContext(kind: .pdf, title: "Paper.pdf", fileURL: paper, workingDirectory: fixture).label == "Paper.pdf")
 }
 
+// MARK: - 3D models
+
+MainActor.assumeIsolated {
+    let models = fixture.appendingPathComponent("Models")
+    try? FileManager.default.createDirectory(at: models, withIntermediateDirectories: true)
+    let torus = ModelFixtures.torusOBJ(in: models)
+    let pyramid = ModelFixtures.pyramidGLTF(in: models)
+    let wedge = ModelFixtures.wedgeSTL(in: models)
+    check("models classified, by extension, any case", FileKind.classify(torus) == .model && FileKind.classify(pyramid) == .model
+          && FileKind.classify(URL(fileURLWithPath: "/x/Scene.USDZ")) == .model && FileKind.classify(URL(fileURLWithPath: "/x/a.blend")) == .model
+          && FileKind.classify(URL(fileURLWithPath: "/x/a.fbx")) == .model && FileKind.classify(models.appendingPathComponent("Torus.mtl")) == .unsupported)
+    check("a Document for a model is a model tab", Document(url: torus).kind == .model)
+    check("models are media: quotable, with a cube on the quote's source line", EmbeddedQuote.isMedia(torus)
+          && EmbeddedQuote.symbolName(for: "Models/Torus.obj") == "cube")
+    check("a model's menu quotes and reveals it (no Copy)",
+          ImageClipboard.menuItems(for: torus).map(\.title) == ["Copy as Embedded Quote", "Reveal in Finder"])
+
+    // Embeds: `![](model.obj)` and `![[model.glb]]` are found like images.
+    let note = models.appendingPathComponent("Shop.md")
+    let embedded = MarkdownHighlighter.embeddedImages(in: "![](Torus.obj)\n![[Pyramid.gltf]]\n![](Torus.mtl)\n![](Gone.stl)", from: note) {
+        $0 == "Pyramid.gltf" ? pyramid : nil
+    }
+    check("embedded models are found; their sidecars and missing files aren't", embedded.map(\.lastPathComponent) == ["Torus.obj", "Pyramid.gltf"])
+    let embed = ImageEmbed(image: NSImage(size: NSSize(width: 4, height: 4)), size: NSSize(width: 4, height: 4), url: torus, isModel: true)
+    check("a model embed says so (for its 3D badge and click-to-open)", embed.isModel && !embed.isPDF)
+
+    // The assistant: transcript tiles, and the context names the file.
+    let modelText = "I wrote `Models/Torus.obj` and https://cdn.example.com/m/ship.glb, see [the STL](\(wedge.path))."
+    let found = AgentMediaParser.references(inText: modelText, directory: fixture)
+    check("media: models by quoted path, URL and link", Set(found.map(\.url.lastPathComponent)) == ["Torus.obj", "ship.glb", "Wedge.stl"]
+          && found.allSatisfy { $0.kind == .model })
+    check("media: model kind from extension and MIME", AgentMedia.kind(ofExtension: "USDZ") == .model && AgentMedia.kind(ofMIME: "model/gltf-binary") == .model
+          && AgentMedia.kind(ofExtension: "blend") == nil && AgentMedia.kind(ofExtension: "mtl") == nil)
+    check("context: a model tab names its file",
+          AgentContext(kind: .model, title: "Torus.obj", fileURL: torus, workingDirectory: fixture).label == "Torus.obj")
+    let thumbnail = awaitTask { await AgentMediaLoader.shared.thumbnail(AgentMedia(url: torus, kind: .model), pixels: 128) }
+    check("media: a model's transcript tile is a render", thumbnail?.width == 128)
+
+    // The viewer: loads off the main thread, then reports counts and size.
+    let pane = ModelPane()
+    pane.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+    pane.show(torus)
+    check("viewer: loading starts off the main thread", pane.state == .loading)
+    let deadline = Date().addingTimeInterval(15)
+    while pane.state == .loading, Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
+    check("viewer: the model is ready", pane.state == .ready && pane.stage != nil)
+    check("viewer: the status line has counts, size and bytes", pane.status(name: "Torus.obj").hasPrefix("Torus.obj · ")
+          && pane.status(name: "Torus.obj").contains("1,920 triangles") && pane.status(name: "Torus.obj").contains("2.76 × 0.76 × 2.76"))
+    check("viewer: dimensions keep three significant digits", ModelPane.dimensions(SIMD3(1234.5, 0.0123, 2)) == "1230 × 0.0123 × 2")
+    pane.suspend()
+    check("viewer: suspending lets go of the scene", pane.stage == nil && pane.sceneView.scene == nil && !pane.sceneView.isPlaying)
+
+    let empty = models.appendingPathComponent("Empty.ply")
+    FileManager.default.createFile(atPath: empty.path, contents: Data())
+    pane.show(empty)
+    let emptyDeadline = Date().addingTimeInterval(10)
+    while pane.state == .loading, Date() < emptyDeadline { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
+    if case .failed = pane.state { check("viewer: an empty file shows an error", true) } else { check("viewer: an empty file shows an error", false) }
+
+    // Blender files without Blender: a notice offering the default app, no crash.
+    let blend = models.appendingPathComponent("Scene.blend")
+    try? Data("BLENDER-v300 not really".utf8).write(to: blend)
+    let saved = BlenderConverter.candidates
+    BlenderConverter.candidates = ["/nonexistent/Blender"]
+    check("Blender: absent when no candidate exists", BlenderConverter.executable == nil)
+    var outcome: Result<(url: URL, zUp: Bool), BlenderConverter.Failure>?
+    let job = BlenderConverter.convert(blend, cacheDirectory: models.appendingPathComponent("cache")) { outcome = $0 }
+    if case .failure(.notInstalled) = outcome { check("Blender: converting without it fails at once, saying so", job == nil) }
+    else { check("Blender: converting without it fails at once, saying so", false) }
+    pane.show(blend)
+    check("viewer: a .blend without Blender shows the Blender notice", pane.state == .needsBlender)
+    check("Blender: the notice says Blender is needed", BlenderConverter.Failure.notInstalled.message.contains("needs Blender"))
+    pane.suspend()
+    BlenderConverter.candidates = saved
+    let key1 = BlenderConverter.cachedURL(for: blend, in: models)
+    try? Data("BLENDER-v300 edited".utf8).write(to: blend)
+    try? FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(60)], ofItemAtPath: blend.path)
+    check("Blender: the cache is keyed by the file's version", key1 != nil && key1 != BlenderConverter.cachedURL(for: blend, in: models))
+}
+
 MainActor.assumeIsolated {
     let transcript = fixture.appendingPathComponent("transcript.json")
     try? #"""

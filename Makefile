@@ -22,6 +22,8 @@ test:
 		Sources/Catalog/MarkdownTable.swift \
 		Sources/Catalog/CodeSyntax.swift \
 		Sources/Catalog/ImageLoader.swift \
+		Sources/Catalog/Model3D.swift \
+		Sources/Catalog/GLTF.swift \
 		Sources/Catalog/EmbeddedQuote.swift \
 		Sources/Catalog/ImageClipboard.swift \
 		Sources/Catalog/EditorTextView.swift \
@@ -30,9 +32,10 @@ test:
 		Sources/Catalog/TableScrolling.swift \
 		Support/BehaviorTests/main.swift
 	@.build/tests/behavior
-	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/workspace $(filter-out Sources/Catalog/main.swift,$(SOURCES)) Support/WorkspaceTests/main.swift
+	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/workspace $(filter-out Sources/Catalog/main.swift,$(SOURCES)) Support/ModelFixtures.swift Support/WorkspaceTests/main.swift
 	@.build/tests/workspace
-	@xcrun swiftc -o .build/tests/images Sources/Catalog/ImageLoader.swift Support/ImageTests/main.swift
+	@xcrun swiftc -o .build/tests/images Sources/Catalog/ImageLoader.swift Sources/Catalog/Model3D.swift Sources/Catalog/GLTF.swift \
+		Support/ModelFixtures.swift Support/ImageTests/main.swift
 	@.build/tests/images
 
 benchmark-gallery:
