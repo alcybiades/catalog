@@ -50,6 +50,8 @@ final class CodeBackgroundLayoutManager: NSLayoutManager {
     var hiddenTables: [ObjectIdentifier: Set<Int>] = [:]
     /// Drawing a table snapshot: whole tables, unclipped by their window.
     var snapshotting = false
+    /// Which checkbox is under the pointer, pressed, or animating its check.
+    var taskState = TaskBoxState()
 
     /// Quote cards go down first, so selection and code fills draw over them.
     override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
@@ -80,6 +82,9 @@ final class CodeBackgroundLayoutManager: NSLayoutManager {
                                  invalidatedRange invalidatedCharRange: NSRange) {
         editGeneration += 1
         shiftTableOffsets(in: textStorage, edited: newCharRange, delta: delta)
+        // Boxes are known by where their syntax starts, which an edit that
+        // adds or removes text may move.
+        if delta != 0 { taskState = TaskBoxState() }
         super.processEditing(for: textStorage, edited: editMask, range: newCharRange,
                              changeInLength: delta, invalidatedRange: invalidatedCharRange)
     }
@@ -207,6 +212,7 @@ final class CodeBackgroundLayoutManager: NSLayoutManager {
     /// within its frame, so a scrolled table's columns slide under its edges.
     override func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
         drawClippingTables(glyphsToShow, at: origin) { super.drawGlyphs(forGlyphRange: $0, at: origin) }
+        drawTaskBoxes(forGlyphRange: glyphsToShow, at: origin)
         guard let textStorage else { return }
         let charRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
         textStorage.enumerateAttribute(.mdImage, in: charRange) { value, range, _ in
@@ -246,6 +252,7 @@ final class CodeBackgroundLayoutManager: NSLayoutManager {
             if embed.isVideo { Self.drawPlayBadge(centeredIn: drawRect) }
             if embed.isPDF { Self.drawPageBadge(pages: embed.pageCount, in: drawRect) }
             if let duration = embed.duration { Self.drawDurationBadge(duration, in: drawRect) }
+            if embed.isModel { Self.drawBadge("3D", in: drawRect) }
         }
     }
 
@@ -267,7 +274,11 @@ final class CodeBackgroundLayoutManager: NSLayoutManager {
 
     /// A PDF's first page says it's a PDF, and how long, in its corner.
     private static func drawPageBadge(pages: Int, in rect: NSRect) {
-        let text = pages > 1 ? "PDF · \(pages) pages" : "PDF"
+        drawBadge(pages > 1 ? "PDF · \(pages) pages" : "PDF", in: rect)
+    }
+
+    /// A label in the embed's top-left corner ("PDF", "3D").
+    private static func drawBadge(_ text: String, in rect: NSRect) {
         let attributes: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 10.5, weight: .semibold),
             .foregroundColor: NSColor.white,
@@ -377,8 +388,10 @@ final class ImageEmbed: NSObject {
     let isPDF: Bool
     /// The PDF's pages, shown on a badge when there's more than one.
     let pageCount: Int
+    /// A 3D model's render; clicking it opens the model.
+    let isModel: Bool
     init(image: NSImage, size: NSSize, url: URL, isVideo: Bool = false, isPDF: Bool = false, pageCount: Int = 1,
-         duration: Double? = nil) {
+         duration: Double? = nil, isModel: Bool = false) {
         self.image = image
         self.size = size
         self.url = url
@@ -386,6 +399,7 @@ final class ImageEmbed: NSObject {
         self.duration = duration
         self.isPDF = isPDF
         self.pageCount = pageCount
+        self.isModel = isModel
     }
 
     /// The size an embed draws at: its pixels at the screen's scale, no
@@ -459,7 +473,6 @@ final class MarkdownHighlighter {
 
     private let heading = MarkdownHighlighter.regex(#"^(#{1,6})[ \t](.*)$"#)
     static let fence = MarkdownHighlighter.regex(#"^\s*(```|~~~)"#)
-    private let task = MarkdownHighlighter.regex(#"^\s*[-*+][ \t]\[[ xX]\][ \t]"#)
     private let bullet = MarkdownHighlighter.regex(#"^(\s*)([-*+])[ \t]"#)
     private let ordered = MarkdownHighlighter.regex(#"^\s*\d+[.)][ \t]"#)
     private let quote = MarkdownHighlighter.regex(#"^\s*(>[ \t]?)+"#)
@@ -562,7 +575,7 @@ final class MarkdownHighlighter {
         }
         var seen = Set<String>()
         return urls.filter { url in
-            FileManager.default.fileExists(atPath: url.path) && [.image, .pdf, .video, .audio].contains(FileKind.classify(url))
+            FileManager.default.fileExists(atPath: url.path) && [.image, .pdf, .video, .audio, .model].contains(FileKind.classify(url))
                 && seen.insert(url.standardizedFileURL.path).inserted
         }
     }
@@ -713,7 +726,8 @@ final class MarkdownHighlighter {
                                                   scale: NSScreen.main?.backingScaleFactor ?? 2)
                 let image = NSImage(cgImage: cgImage, size: size)
                 loadedEmbeds[key] = ImageEmbed(image: image, size: size, url: url, isVideo: isVideo,
-                                               isPDF: pdfPages != nil, pageCount: pdfPages ?? 1, duration: duration)
+                                               isPDF: pdfPages != nil, pageCount: pdfPages ?? 1, duration: duration,
+                                               isModel: ModelFile.isModel(url))
             } else {
                 failedImagePaths.insert(key)
             }
@@ -846,6 +860,39 @@ final class MarkdownHighlighter {
             style.headIndent = baseIndent + markerKern
                 + (displayedPrefix as NSString).size(withAttributes: [.font: baseFont]).width
             hangingIndents[key] = style
+            return style
+        }
+
+        // Task checkboxes: the box's side and place, and where the text
+        // after it starts. The box centers where a bullet would, and the
+        // text starts where a bullet's does, unless the box needs more room.
+        lazy var bulletWidth = ("\u{2022}" as NSString).size(withAttributes: [.font: baseFont]).width
+        lazy var spaceWidth = (" " as NSString).size(withAttributes: [.font: baseFont]).width
+        lazy var taskSide = max(9, (baseFont.capHeight * 1.15).rounded())
+        lazy var taskTextOffset = max(bulletWidth + spaceWidth + markerKern,
+                                      bulletWidth / 2 + taskSide / 2 + max(4, fontSize * 0.25))
+        lazy var checkedText = Theme.foreground.withAlphaComponent(0.5)
+        private var taskBoxes: [Bool: TaskBox] = [:]
+        private var taskIndents: [String: NSParagraphStyle] = [:]
+
+        func taskBox(checked: Bool) -> TaskBox {
+            if let cached = taskBoxes[checked] { return cached }
+            let box = TaskBox(checked: checked, side: taskSide, center: bulletWidth / 2, lift: baseFont.capHeight / 2)
+            taskBoxes[checked] = box
+            return box
+        }
+
+        /// A task line's paragraph: as a list item's, with wrapped lines
+        /// aligned under the text after the box.
+        func taskIndent(indent: String, spacingBefore: CGFloat) -> NSParagraphStyle {
+            let key = "\(spacingBefore)|\(indent)"
+            if let cached = taskIndents[key] { return cached }
+            let style = NSMutableParagraphStyle()
+            style.lineHeightMultiple = Theme.lineHeightMultiple
+            style.paragraphSpacingBefore = spacingBefore
+            style.firstLineHeadIndent = fontSize
+            style.headIndent = fontSize + (indent as NSString).size(withAttributes: [.font: baseFont]).width + taskTextOffset
+            taskIndents[key] = style
             return style
         }
     }
@@ -1270,6 +1317,13 @@ final class MarkdownHighlighter {
             guard value != nil else { return }
             textStorage.addAttribute(.font, value: style.concealedFont, range: range)
         }
+        // A task's concealed syntax ends in a space at full size (kerned to
+        // the box's width), so the line keeps its height and baseline even
+        // with no text yet.
+        textStorage.enumerateAttribute(.mdTask, in: styled) { value, range, _ in
+            guard value != nil, range.length > 0 else { return }
+            textStorage.addAttribute(.font, value: style.baseFont, range: NSRange(location: NSMaxRange(range) - 1, length: 1))
+        }
         // Columns are measured once every cell has its final fonts.
         for table in styledTables { layOutTable(table, in: textStorage, style: style) }
         textStorage.endEditing()
@@ -1363,11 +1417,21 @@ final class MarkdownHighlighter {
             let previousRange = text.lineRange(for: NSRange(location: lineRange.location - 1, length: 0))
             let previous = text.substring(with: previousRange)
             let range = NSRange(location: 0, length: (previous as NSString).length)
-            return task.firstMatch(in: previous, range: range) != nil
+            return TaskList.item(in: previous) != nil
                 || bullet.firstMatch(in: previous, range: range) != nil
                 || ordered.firstMatch(in: previous, range: range) != nil
         }()
         let listSpacing = previousLineIsList ? style.fontSize * 0.18 : 0
+        /// A checked task's text, dimmed and struck through once the inline
+        /// rules have had their say.
+        var checkedContent: NSRange?
+        defer {
+            if let checkedContent {
+                ts.addAttributes([.foregroundColor: style.checkedText,
+                                  .strikethroughStyle: NSUnderlineStyle.single.rawValue,
+                                  .strikethroughColor: style.checkedText], range: checkedContent)
+            }
+        }
         if let m = heading.firstMatch(in: line, range: localRange) {
             let level = m.range(at: 1).length
             var attributes: [NSAttributedString.Key: Any] = [
@@ -1392,10 +1456,25 @@ final class MarkdownHighlighter {
             ts.addAttribute(.foregroundColor, value: Theme.dim, range: global(m.range))
             ts.addAttribute(.paragraphStyle, value: style.hangingIndent(prefix: (line as NSString).substring(with: m.range)), range: lineRange)
             widenMarkerGap(ts, markerRange: global(m.range), style: style)
-        } else if let m = task.firstMatch(in: line, range: localRange) {
-            if let color = style.listMarker { ts.addAttribute(.foregroundColor, value: color, range: global(m.range)) }
-            ts.addAttribute(.paragraphStyle, value: style.hangingIndent(prefix: (line as NSString).substring(with: m.range), spacingBefore: listSpacing), range: lineRange)
-            widenMarkerGap(ts, markerRange: global(m.range), style: style)
+        } else if let item = TaskList.item(in: line) {
+            // The marker and checkbox syntax conceal; the layout manager
+            // draws a box over them, and the space after `]` is kerned to
+            // make room for it.
+            let syntax = global(item.syntax)
+            mark(syntax)
+            ts.addAttribute(.mdTask, value: style.taskBox(checked: item.checked), range: syntax)
+            let concealed = ((line as NSString).substring(with: NSRange(location: item.syntax.location, length: item.syntax.length - 1))
+                as NSString).size(withAttributes: [.font: style.concealedFont]).width
+            ts.addAttribute(.kern, value: style.taskTextOffset - concealed - style.spaceWidth,
+                            range: NSRange(location: NSMaxRange(syntax) - 1, length: 1))
+            ts.addAttribute(.paragraphStyle,
+                            value: style.taskIndent(indent: (line as NSString).substring(with: item.indent), spacingBefore: listSpacing),
+                            range: lineRange)
+            var contentEnd = NSMaxRange(lineRange)
+            while contentEnd > NSMaxRange(syntax), [0x0A, 0x0D].contains(text.character(at: contentEnd - 1)) { contentEnd -= 1 }
+            if item.checked, contentEnd > NSMaxRange(syntax) {
+                checkedContent = NSRange(location: NSMaxRange(syntax), length: contentEnd - NSMaxRange(syntax))
+            }
         } else if let m = bullet.firstMatch(in: line, range: localRange) {
             if let color = style.listMarker { ts.addAttribute(.foregroundColor, value: color, range: global(m.range)) }
             ts.addAttribute(.paragraphStyle, value: style.hangingIndent(prefix: (line as NSString).substring(with: m.range), spacingBefore: listSpacing), range: lineRange)

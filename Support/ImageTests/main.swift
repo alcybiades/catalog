@@ -1,4 +1,6 @@
 import AppKit
+import SceneKit
+import simd
 import ImageIO
 import UniformTypeIdentifiers
 
@@ -279,6 +281,170 @@ var brokenPoster: CGImage? = CGImage?.none
 loader.thumbnail(brokenMovie, pixels: 256) { brokenPoster = $0; loaded = true }
 waitFor("broken movie thumbnail", { loaded })
 check("a damaged movie has no poster", brokenPoster == nil)
+
+// 3D models: fixtures written as text (or built in memory), never committed.
+let models = fixture.appendingPathComponent("Models")
+try FileManager.default.createDirectory(at: models, withIntermediateDirectories: true)
+let torus = ModelFixtures.torusOBJ(in: models)
+let bare = ModelFixtures.torusOBJ(in: models, name: "Bare", material: false)
+let cube = ModelFixtures.cubeOBJ(in: models)
+let wedge = ModelFixtures.wedgeSTL(in: models)
+let tetra = ModelFixtures.tetraPLY(in: models)
+let colored = ModelFixtures.tetraPLY(in: models, name: "Colored", colored: true)
+let pyramid = ModelFixtures.pyramidGLTF(in: models)
+let pyramidGLB = ModelFixtures.pyramidGLTF(in: models, name: "PyramidB", glb: true)
+
+check("models: formats by extension, any case", ModelFormat(url: URL(fileURLWithPath: "/x/a.OBJ")) == .obj
+      && ModelFormat(url: URL(fileURLWithPath: "/x/a.usdz")) == .usd && ModelFormat(url: URL(fileURLWithPath: "/x/a.usda")) == .usd
+      && ModelFormat(url: URL(fileURLWithPath: "/x/a.glb")) == .gltf && ModelFormat(url: URL(fileURLWithPath: "/x/a.abc")) == .abc
+      && ModelFormat(url: URL(fileURLWithPath: "/x/a.blend")) == .blend && ModelFormat(url: URL(fileURLWithPath: "/x/a.fbx")) == .fbx
+      && ModelFormat(url: original) == nil && ModelFormat(url: pdf) == nil)
+check("models: Blender and FBX aren't thumbnailed directly", !ModelFile.isThumbnailable(URL(fileURLWithPath: "/x/a.blend"))
+      && !ModelFile.isThumbnailable(URL(fileURLWithPath: "/x/a.fbx")) && ModelFile.isThumbnailable(torus) && ModelThumbnail.handles(pyramidGLB))
+
+func loadModel(_ url: URL) -> LoadedModel? {
+    do { return try ModelLoader.load(url) } catch { print("  load \(url.lastPathComponent): \(error)"); return nil }
+}
+let torusModel = loadModel(torus)
+check("OBJ: a torus's triangles (48 × 20 quads, split)", torusModel?.triangleCount == 1920 && (torusModel?.vertexCount ?? 0) > 0)
+check("OBJ: its material library and texture are found and watched",
+      torusModel?.dependencies.map(\.lastPathComponent) == ["Torus.mtl", "Torus-checker.png"] && torusModel?.usesClay == false)
+var torusTextured = false, torusNormals = true
+torusModel?.content.enumerateHierarchy { node, _ in
+    guard let geometry = node.geometry else { return }
+    if geometry.materials.contains(where: { $0.diffuse.contents != nil && !($0.diffuse.contents is NSColor) }) { torusTextured = true }
+    if geometry.sources(for: .normal).isEmpty { torusNormals = false }
+}
+check("OBJ: the texture resolves relative to the file", torusTextured)
+check("OBJ: missing normals are generated", torusNormals)
+check("OBJ without a material library wears clay", loadModel(bare)?.usesClay == true)
+let cubeModel = loadModel(cube)
+check("OBJ: a cube is 12 triangles with its own material", cubeModel?.triangleCount == 12 && cubeModel?.usesClay == false)
+let wedgeModel = loadModel(wedge)
+check("STL: ASCII loads, 8 triangles, in clay", wedgeModel?.triangleCount == 8 && wedgeModel?.usesClay == true)
+check("PLY: ASCII loads, 4 triangles, bare ones in clay", loadModel(tetra).map { $0.triangleCount == 4 && $0.usesClay } == true)
+check("PLY: vertex colours keep their colours", loadModel(colored)?.usesClay == false)
+let pyramidModel = loadModel(pyramid), glbModel = loadModel(pyramidGLB)
+check("glTF: indexed mesh under a node, flat normals made (6 triangles, 18 corners)",
+      pyramidModel?.triangleCount == 6 && pyramidModel?.vertexCount == 18 && pyramidModel?.usesClay == false)
+check("GLB: the same mesh from the binary container", glbModel?.triangleCount == 6 && glbModel?.vertexCount == 18)
+var glbTexture: Any?
+glbModel?.content.enumerateHierarchy { node, _ in if let contents = node.geometry?.materials.first?.diffuse.contents { glbTexture = contents } }
+check("GLB: the base colour texture comes from a buffer view", glbTexture.map { CFGetTypeID($0 as CFTypeRef) == CGImage.typeID } == true)
+if let pyramidModel {
+    let stage = ModelStage(model: pyramidModel, style: .thumbnail)
+    // The node lifts the mesh by 1, but the stage sets it on the ground.
+    check("glTF: node transforms apply, and the stage grounds and centres the model",
+          abs(stage.size.y - 1.5) < 1e-4 && abs(stage.bounds.min.y) < 1e-4 && abs(stage.bounds.min.x + 1) < 1e-4)
+}
+
+// Errors: empty, damaged, unsupported, Blender.
+let empty = models.appendingPathComponent("Empty.obj")
+FileManager.default.createFile(atPath: empty.path, contents: Data())
+let junk = models.appendingPathComponent("Junk.stl")
+try Data((0..<300).map { UInt8($0 % 251) }).write(to: junk)
+let fbx = models.appendingPathComponent("Rig.fbx")
+try Data("Kaydara FBX Binary".utf8).write(to: fbx)
+let blend = models.appendingPathComponent("Scene.blend")
+try Data("BLENDER-v300".utf8).write(to: blend)
+func loadError(_ url: URL) -> ModelError? { do { _ = try ModelLoader.load(url); return nil } catch { return error as? ModelError } }
+check("an empty model file is an error", loadError(empty) == .empty)
+if case .unreadable = loadError(junk) { check("a damaged STL is unreadable", true) } else { check("a damaged STL is unreadable", false) }
+if case .unsupported = loadError(fbx) { check("FBX says it can't be previewed", true) } else { check("FBX says it can't be previewed", false) }
+check("a .blend needs Blender to load", loadError(blend) == .needsBlender)
+let gltfFile = models.appendingPathComponent("Draco.gltf")
+try #"{"asset":{"version":"2.0"},"extensionsRequired":["KHR_draco_mesh_compression"]}"#.write(to: gltfFile, atomically: true, encoding: .utf8)
+if case .unsupported(let why) = loadError(gltfFile) { check("glTF names an extension it can't read", why.contains("draco")) }
+else { check("glTF names an extension it can't read", false) }
+
+// Z-up: STL stands up by default; Y-up formats don't turn.
+if let wedgeModel {
+    let stage = ModelStage(model: wedgeModel, style: .thumbnail)
+    check("Z-up: an STL's Z (3 tall) becomes up", stage.zUp && abs(stage.size.y - 3) < 1e-3 && abs(stage.size.z - 1) < 1e-3)
+    stage.setZUp(false)
+    check("Z-up: flipping back shows the file's own Y up", abs(stage.size.y - 1) < 1e-3 && abs(stage.size.z - 3) < 1e-3
+          && abs(stage.bounds.min.y) < 1e-4)
+}
+if let cubeModel { check("Z-up: OBJ is Y-up by default", !ModelStage(model: cubeModel, style: .viewer).zUp) }
+
+// Framing math.
+check("framing: a unit sphere at 30° fills the view from ~3.86 (with no margin)",
+      abs(ModelFraming.distance(radius: 1, fieldOfView: 30, aspect: 1, margin: 1) - 1 / sin(Float.pi / 12)) < 1e-4)
+check("framing: a narrow view backs off further", ModelFraming.distance(radius: 1, aspect: 0.5) > ModelFraming.distance(radius: 1, aspect: 2))
+for scale: Float in [0.001, 1, 5000] {
+    let low = SIMD3<Float>(-1, 0, -2) * scale, high = SIMD3<Float>(1, 3, 2) * scale
+    let orbit = ModelFraming.frame(min: low, max: high, aspect: 1.5)
+    let planes = ModelFraming.clipPlanes(distance: orbit.distance, radius: simd_length(high - low) / 2)
+    // Every corner is in front of the near plane and before the far one, and inside the view.
+    let back = orbit.direction, right = simd_normalize(simd_cross(SIMD3<Float>(0, 1, 0), back)), up = simd_cross(back, right)
+    let tanV = tan(ModelFraming.fieldOfView * .pi / 360), tanH = tanV * 1.5
+    var fits = true
+    for corner in 0..<8 {
+        let point = SIMD3<Float>(corner & 1 == 0 ? low.x : high.x, corner & 2 == 0 ? low.y : high.y, corner & 4 == 0 ? low.z : high.z)
+        let relative = point - orbit.position
+        let depth = -simd_dot(relative, back)
+        if depth < planes.near || depth > planes.far { fits = false }
+        if abs(simd_dot(relative, right)) > depth * tanH * 1.001 || abs(simd_dot(relative, up)) > depth * tanV * 1.001 { fits = false }
+    }
+    let offset = simd_length(orbit.target - (low + high) / 2)
+    let centred = offset < 1e-3 * scale
+    let sane = planes.near > 0 && planes.far / planes.near < 1e5
+    check("framing: a model \(scale)× the size is centred, in view and between the clip planes", fits && centred && sane)
+}
+check("framing: grid steps are 1, 2 or 5 × a power of ten", ModelFraming.gridStep(radius: 4) == 1 && ModelFraming.gridStep(radius: 9) == 2
+      && abs(ModelFraming.gridStep(radius: 0.03) - 0.005) < 1e-6)
+
+// Thumbnails, through the loader's cached, cancellable pipeline.
+func isBlank(_ image: CGImage?) -> Bool {
+    guard let image else { return true }
+    let rep = NSBitmapImageRep(cgImage: image)
+    var lowest: CGFloat = 1, highest: CGFloat = 0
+    for y in stride(from: 0, to: image.height, by: max(1, image.height / 32)) {
+        for x in stride(from: 0, to: image.width, by: max(1, image.width / 32)) {
+            guard let color = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+            lowest = min(lowest, color.brightnessComponent); highest = max(highest, color.brightnessComponent)
+        }
+    }
+    return highest - lowest < 0.15
+}
+func saturation(_ image: CGImage?) -> Int {
+    guard let image else { return 0 }
+    let rep = NSBitmapImageRep(cgImage: image)
+    var count = 0
+    for y in stride(from: 0, to: image.height, by: 8) {
+        for x in stride(from: 0, to: image.width, by: 8) where (rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)?.saturationComponent ?? 0) > 0.4 { count += 1 }
+    }
+    return count
+}
+var modelThumb: CGImage?
+loaded = false
+let decodesBeforeModel = loader.statistics.thumbnailDecodes
+loader.thumbnail(torus, pixels: 256) { modelThumb = $0; loaded = true }
+waitFor("model thumbnail", { loaded })
+check("model thumbnail: square, at the size asked for", modelThumb?.width == 256 && modelThumb?.height == 256)
+check("model thumbnail: not a blank image", !isBlank(modelThumb))
+check("model thumbnail: the checker texture shows", saturation(modelThumb) > 20)
+check("model thumbnail: decoded once through the loader", loader.statistics.thumbnailDecodes == decodesBeforeModel + 1)
+loaded = false
+loader.thumbnail(torus, pixels: 256) { loaded = $0 != nil }
+waitFor("model memory hit", { loaded })
+check("model thumbnails come from the cache the second time", loader.statistics.thumbnailDecodes == decodesBeforeModel + 1)
+var cancelledModel = false
+loader.thumbnail(wedge, pixels: 384) { _ in cancelledModel = true }.cancel()
+RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+check("cancelled model thumbnails never deliver", !cancelledModel)
+for url in [bare, wedge, tetra, pyramid, pyramidGLB] {
+    var image: CGImage?
+    loaded = false
+    loader.thumbnail(url, pixels: 128) { image = $0; loaded = true }
+    waitFor("\(url.lastPathComponent) thumbnail", { loaded })
+    check("model thumbnail: \(url.lastPathComponent) renders", image != nil && !isBlank(image))
+}
+var failedModel: CGImage? = CGImage?.none
+loaded = false
+loader.thumbnail(junk, pixels: 128) { failedModel = $0; loaded = true }
+waitFor("damaged model thumbnail", { loaded })
+check("a damaged model has no thumbnail", failedModel == nil)
 
 print(failures == 0 ? "ALL IMAGE TESTS PASS" : "\(failures) FAILURES")
 exit(failures == 0 ? 0 : 1)

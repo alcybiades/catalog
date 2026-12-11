@@ -154,6 +154,8 @@ enum FileKind {
     /// only); `videoProject` is a Catalog Video Edit project (`.cve`),
     /// which opens in the video editor rather than a tab.
     case markdown, image, pdf, video, audio, videoProject, unsupported, folder, wiki
+    /// A 3D model (OBJ, USD, STL, PLY, glTF, …; see `ModelFormat`).
+    case model
     static let videoProjectExtension = "cve"
     static func classify(_ url: URL) -> FileKind {
         if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true { return .folder }
@@ -161,6 +163,7 @@ enum FileKind {
         if ["md", "markdown", "txt"].contains(ext) { return .markdown }
         if ext == videoProjectExtension { return .videoProject }
         if PDFThumbnail.isPDF(url) { return .pdf }
+        if ModelFile.isModel(url) { return .model }
         if let type = UTType(filenameExtension: url.pathExtension), type.conforms(to: .image) { return .image }
         if MediaThumbnail.isVideo(url) { return .video }
         if MediaThumbnail.isAudio(url) { return .audio }

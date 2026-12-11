@@ -124,6 +124,12 @@ final class EditorTextView: NSTextView {
         clearPendingInlineStyle()
         dismissReferences()
         let point = convert(event.locationInWindow, from: nil)
+        // A click on a task's checkbox flips it, like a button: the caret
+        // and selection stay put and no drag-selection starts.
+        if !event.modifierFlags.contains(.option), let task = taskSyntax(atPoint: point) {
+            trackTaskClick(task, from: event)
+            return
+        }
         // Option-click places the caret inside a link instead of following it.
         if !event.modifierFlags.contains(.option), let link = link(at: point) {
             if let card = link.card {
@@ -135,9 +141,10 @@ final class EditorTextView: NSTextView {
             }
             return
         }
-        // A click on an embedded PDF's page or a video's poster opens it in
-        // a tab, as a click on a link does (Option-click places the caret instead).
-        if !event.modifierFlags.contains(.option), let embed = imageEmbed(at: point), embed.isPDF || embed.isVideo, embed.url.isFileURL {
+        // A click on an embedded PDF's page, a video's poster or a model's render
+        // opens it in a tab, as a click on a link does (Option-click places the caret instead).
+        if !event.modifierFlags.contains(.option), let embed = imageEmbed(at: point),
+           embed.isPDF || embed.isVideo || embed.isModel, embed.url.isFileURL {
             onOpenReference?(FileReference.encode(embed.url.path))
             return
         }
@@ -175,6 +182,74 @@ final class EditorTextView: NSTextView {
                     rect.origin.y += self.textContainerOrigin.y
                     self.addCursorRect(rect, cursor: .pointingHand)
                 }
+            }
+        }
+        textStorage.enumerateAttribute(.mdTask, in: charRange) { value, range, _ in
+            guard value != nil, let rect = self.taskBoxViewRect(forSyntaxAt: range.location) else { return }
+            self.addCursorRect(rect.insetBy(dx: -4, dy: -3), cursor: .pointingHand)
+        }
+    }
+
+    // MARK: - Task checkboxes
+
+    /// Follows a press on a checkbox until the button comes up: the box
+    /// shows pressed while the pointer is over it, and flips if released there.
+    private func trackTaskClick(_ task: NSRange, from event: NSEvent) {
+        guard let layout = layoutManager as? CodeBackgroundLayoutManager else { return }
+        func setPressed(_ pressed: Bool) {
+            layout.taskState.pressed = pressed ? task.location : nil
+            redrawTaskBox(at: task.location)
+        }
+        setPressed(true)
+        var inside = true
+        while let next = window?.nextEvent(matching: [.leftMouseUp, .leftMouseDragged]) {
+            let over = taskSyntax(atPoint: convert(next.locationInWindow, from: nil)) == task
+            if over != inside { inside = over; setPressed(over) }
+            if next.type == .leftMouseUp { break }
+        }
+        setPressed(false)
+        if inside { toggleTask(syntaxAt: task.location) }
+    }
+
+    func redrawTaskBox(at location: Int) {
+        guard let rect = taskBoxViewRect(forSyntaxAt: location) else { return }
+        setNeedsDisplay(rect.insetBy(dx: -3, dy: -3))
+    }
+
+    private func updateTaskHover(at point: NSPoint?) {
+        guard let layout = layoutManager as? CodeBackgroundLayoutManager else { return }
+        let hovered = point.flatMap { taskSyntax(atPoint: $0) }?.location
+        guard hovered != layout.taskState.hovered else { return }
+        if let previous = layout.taskState.hovered { redrawTaskBox(at: previous) }
+        layout.taskState.hovered = hovered
+        if let hovered { redrawTaskBox(at: hovered) }
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        updateTaskHover(at: convert(event.locationInWindow, from: nil))
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        updateTaskHover(at: nil)
+    }
+
+    /// Plays a just-checked box's fill and check in.
+    func animateCheck(at location: Int) {
+        guard let layout = layoutManager as? CodeBackgroundLayoutManager, window != nil,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        layout.taskState.animating = (location, CACurrentMediaTime())
+        taskAnimationTimer?.invalidate()
+        taskAnimationTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self, let layout = self.layoutManager as? CodeBackgroundLayoutManager,
+                      let animating = layout.taskState.animating else { timer.invalidate(); return }
+                if CACurrentMediaTime() - animating.start >= TaskBox.checkDuration {
+                    layout.taskState.animating = nil
+                    timer.invalidate()
+                }
+                self.redrawTaskBox(at: animating.location)
             }
         }
     }
@@ -217,6 +292,10 @@ final class EditorTextView: NSTextView {
         smartInsertDeleteEnabled = false
 
         applyTheme()
+        // Checkboxes light up under the pointer.
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited,
+                                                              .activeInKeyWindow, .inVisibleRect],
+                                       owner: self, userInfo: nil))
 
         NotificationCenter.default.addObserver(
             self, selector: #selector(selectionChanged),
@@ -332,6 +411,7 @@ final class EditorTextView: NSTextView {
     }
 
     private var navigating = false
+    private var taskAnimationTimer: Timer?
     /// Off AppKit's concurrent (responsive) scrolling path: it moves the
     /// page's layer itself mid-gesture, ahead of the clip view, so a
     /// sideways swipe could carry the whole page off to the side however
@@ -445,7 +525,13 @@ final class EditorTextView: NSTextView {
             return
         }
         let paragraph = ns.paragraphRange(for: sel)
-        if run.location == paragraph.location {
+        if run.location == paragraph.location
+            || (textStorage?.attribute(.mdTask, at: run.location, effectiveRange: nil) != nil && NSMaxRange(run) == sel.location) {
+            // So does a task's checkbox, indentation and all.
+            if run.location != paragraph.location {
+                insertText("", replacementRange: NSRange(location: paragraph.location, length: NSMaxRange(run) - paragraph.location))
+                return
+            }
             // A concealed block marker (e.g. a heading's "# ") at the start
             // of the paragraph: backspace un-formats the block, Notion-style.
             insertText("", replacementRange: run)
@@ -606,7 +692,8 @@ final class EditorTextView: NSTextView {
             // adjacent delimiter runs make highlighter precedence subtle.
             let concealed = (inlineMarkers.contains { NSLocationInRange(index, $0) }
                 || textStorage.attribute(.mdMarker, at: index, effectiveRange: nil) != nil)
-                && !(keepingTableSyntax && textStorage.attribute(.mdTableSyntax, at: index, effectiveRange: nil) != nil)
+                && !(keepingTableSyntax && (textStorage.attribute(.mdTableSyntax, at: index, effectiveRange: nil) != nil
+                                            || textStorage.attribute(.mdTask, at: index, effectiveRange: nil) != nil))
             if concealed {
                 if let start { ranges.append(NSRange(location: start, length: index - start)) }
                 start = nil
@@ -955,6 +1042,7 @@ final class EditorTextView: NSTextView {
             }
         }
         super.insertText(string, replacementRange: replacementRange)
+        if inserted == " ", replacementRange.location == NSNotFound, !hasMarkedText() { expandTaskShorthand() }
         if referencesEnabled, referenceCandidates != nil, !hasMarkedText() {
             let caret = selectedRange().location
             let ns = self.string as NSString
@@ -1036,6 +1124,20 @@ final class EditorTextView: NSTextView {
 
     // MARK: - List continuation
 
+    /// `[] ` typed at the start of a list item (or of a line) makes it a task.
+    private func expandTaskShorthand() {
+        let caret = selectedRange()
+        let ns = string as NSString
+        guard caret.length == 0, caret.location > 0 else { return }
+        let lineStart = ns.lineRange(for: NSRange(location: caret.location - 1, length: 0)).location
+        let prefixRange = NSRange(location: lineStart, length: caret.location - lineStart)
+        guard prefixRange.length < 40, let expanded = TaskList.expandedShorthand(ns.substring(with: prefixRange)),
+              expanded != ns.substring(with: prefixRange),
+              textStorage?.attribute(.mdCodeBlock, at: lineStart, effectiveRange: nil) == nil else { return }
+        breakUndoCoalescing()
+        super.insertText(expanded, replacementRange: prefixRange)
+    }
+
     /// A visual caret at the first/last character of an inline span may be
     /// represented inside its concealed opener/closer in the raw source.
     /// Paragraph breaks belong outside every wrapper sharing that visual
@@ -1060,7 +1162,7 @@ final class EditorTextView: NSTextView {
         }
     }
 
-    private static let taskMarker = try! NSRegularExpression(pattern: #"^(\s*)([-*+])[ \t]\[[ xX]\][ \t]"#)
+    private static let taskMarker = TaskList.pattern
     private static let bulletMarker = try! NSRegularExpression(pattern: #"^(\s*)([-*+])[ \t]"#)
     private static let orderedMarker = try! NSRegularExpression(pattern: #"^(\s*)(\d+)([.)])[ \t]"#)
     private static let quoteMarker = try! NSRegularExpression(pattern: #"^(\s*)>[ \t]?"#)
@@ -1086,9 +1188,11 @@ final class EditorTextView: NSTextView {
         var continuation: String?
         var markerLength = 0
 
-        if let m = Self.taskMarker.firstMatch(in: line, range: localRange) {
-            markerLength = m.range.length
-            continuation = lineNS.substring(with: m.range(at: 1)) + lineNS.substring(with: m.range(at: 2)) + " [ ] "
+        if let item = TaskList.item(in: line) {
+            // A task continues as a new, unchecked one.
+            markerLength = item.contentStart
+            continuation = lineNS.substring(with: item.indent)
+                + TaskList.nextMarker(after: lineNS.substring(with: item.marker)) + " [ ] "
         } else if let m = Self.bulletMarker.firstMatch(in: line, range: localRange) {
             markerLength = m.range.length
             continuation = lineNS.substring(with: m.range(at: 1)) + lineNS.substring(with: m.range(at: 2)) + " "
@@ -1715,6 +1819,11 @@ final class EditorTextView: NSTextView {
     }
 
     override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        // Only for the note being typed in: ⌘Return elsewhere (an article's
+        // search field, the assistant) passes through.
+        if item.action == #selector(toggleTaskMD(_:)) {
+            return isEditable && window?.isKeyWindow == true && window?.firstResponder === self
+        }
         if item.action == #selector(copyAsEmbeddedQuote(_:)) {
             (item as? NSMenuItem)?.title = "Copy as Embedded Quote"
             return selectedRange().length > 0
@@ -1759,8 +1868,9 @@ final class EditorTextView: NSTextView {
             item.target = self
             item.representedObject = url
         }
-        let noun = PDFThumbnail.isPDF(url) ? "PDF" : MediaThumbnail.isVideo(url) ? "Video" : MediaThumbnail.isAudio(url) ? "Audio" : "Image"
-        add("Copy \(noun)", #selector(copyEmbeddedImage(_:)))
+        let noun = PDFThumbnail.isPDF(url) ? "PDF" : ModelFile.isModel(url) ? "Model"
+            : MediaThumbnail.isVideo(url) ? "Video" : MediaThumbnail.isAudio(url) ? "Audio" : "Image"
+        if !ModelFile.isModel(url) { add("Copy \(noun)", #selector(copyEmbeddedImage(_:))) }
         add("Copy as Embedded Quote", #selector(copyEmbeddedImageQuote(_:)))
         menu.addItem(.separator())
         if url.isFileURL {

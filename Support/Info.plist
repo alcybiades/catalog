@@ -94,6 +94,26 @@
         </dict>
         <dict>
             <key>CFBundleTypeName</key>
+            <string>3D Model</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.geometry-definition-format</string>
+                <string>public.standard-tesselated-geometry-format</string>
+                <string>public.polygon-file-format</string>
+                <string>com.pixar.universal-scene-description</string>
+                <string>com.pixar.universal-scene-description-mobile</string>
+                <string>public.alembic</string>
+                <string>org.khronos.gltf</string>
+                <string>org.khronos.glb</string>
+                <string>org.blenderfoundation.blender.file</string>
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
             <string>Catalog Video Edit</string>
             <key>CFBundleTypeRole</key>
             <string>Editor</string>

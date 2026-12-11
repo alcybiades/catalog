@@ -32,7 +32,7 @@ type. Return opens the article in place, ⌘Return in a background tab, and
 
 ![Wikipedia articles next to a project folder](docs/3.png)
 
-### Browse folders, images, PDFs and video
+### Browse folders, images, PDFs, video and 3D models
 
 ![A note with an image, and an image gallery](docs/4.png)
 
@@ -40,9 +40,9 @@ The sidebar shows `~/Documents` until you open a folder. **Files** shows the
 folder's file tree, and **Media** shows a gallery of every image under a
 folder. Notes can embed images inline.
 
-Catalog opens Markdown and plain-text notes, images, PDFs, video and audio. A PDF opens in
-a tab with PDFKit: its pages scroll continuously, fit to the width, on the
-theme's background. Pinch or press ⌘= / ⌘− to zoom and ⌘0 to fit the width
+Catalog opens Markdown and plain-text notes, images, PDFs, video and audio,
+and 3D models. A PDF opens in a tab with PDFKit: its pages scroll
+continuously, fit to the width, on the theme's background. Pinch or press ⌘= / ⌘− to zoom and ⌘0 to fit the width
 again. Text selects and copies, ⌘F finds, Contents lists the PDF's bookmarks,
 and the status line shows the page and the file's size. A password-protected
 PDF asks for its password, and a PDF that changes on disk reloads on the same
@@ -68,6 +68,30 @@ poster with a play button and the duration, and clicking it opens the video.
 Video edit projects (`.cve`) open in the video editor; until the editor ships,
 opening one says it isn't available in this build. When the editor is
 available, a video tab has an **Open in Editor** button.
+
+A 3D model opens in an interactive viewport (SceneKit) on a studio set: soft
+lights and reflections, a ground shadow and grid, over a backdrop that follows
+the theme. Drag to orbit; two-finger scroll, right-drag or Option-drag to
+pan; pinch or a mouse wheel to zoom; double-click (or the frame button) to
+frame the model again. The buttons above it switch wireframe, the grid,
+auto-rotate, Y-up or Z-up, and play or pause an animation. Meshes without
+normals get them; meshes without materials are shown in clay. The status line
+shows the vertex and triangle counts, the model's size and the file's size. A
+model reloads when it, or its materials and textures, change on disk.
+
+| Format | |
+| --- | --- |
+| OBJ (with its `.mtl` and textures) | shown |
+| USD, USDA, USDC, USDZ | shown, with animation |
+| STL (Z-up), PLY (with vertex colours), Alembic | shown |
+| glTF, GLB | shown: meshes, nodes and PBR materials (no skins, morphs, animation or Draco) |
+| Blender (`.blend`) | converted with Blender when it's installed, else a notice |
+| COLLADA (`.dae`) | a notice: macOS 26 no longer reads it |
+| FBX | a notice: macOS has no reader |
+
+In the icon browser and the assistant's replies a model shows a render, and
+`![](part.obj)` in a note embeds one with a 3D badge; click it to open the
+model (Option-click places the caret).
 
 ### Themes
 
@@ -111,7 +135,7 @@ The assistant is told which file the open tab shows. With the Claude API, an
 open image is attached, and so is an open PDF (once per conversation, again if
 it changes) when it's under 20 MB and 600 pages and not password-protected;
 its `read_file` tool returns PDFs as documents too. Claude Code and Codex read
-the file themselves. Images, videos and PDFs the assistant mentions or its
+the file themselves. A 3D model is named, not attached. Images, videos, PDFs and models the assistant mentions or its
 tools return show under its reply; click one to open it large.
 
 ## Tables
@@ -122,6 +146,17 @@ Tab and Shift-Tab move between cells, Return moves down a row (adding one
 after the last), and a `|` you type is saved as `\|`. Put the caret on the
 delimiter row to edit it. A table wider than the page scrolls sideways: swipe
 over it (or Shift-scroll), or move the caret into a hidden column.
+
+## Task lists
+
+Task items (`- [ ] to do`, `- [x] done`, with any list marker, at any depth)
+show as checkboxes, with done items dimmed and struck through. Click a box, or
+press ⌘Return on its line, to check or uncheck it; with several lines
+selected, ⌘Return checks them all (or unchecks them, if they're all done), and
+on a line that isn't a task it makes one. Return continues a task list with a
+new box, and Return on an empty item ends it. Typing `[] ` at the start of a
+list item (or a line) makes it a task. The file keeps plain Markdown `[ ]` and
+`[x]`, so lists read the same in GitHub and Obsidian.
 
 ## Links and references
 
@@ -205,6 +240,7 @@ crash or quit. Your windows, tabs, and folders are restored when you relaunch.
 | ⌘B / ⌘I / ⌘E / ⌘K | bold / italic / code / link |
 | ⇧⌘C | copy as embedded quote |
 | ⌘1–⌘6, ⌘0 | set / clear heading |
+| ⌘Return | check / uncheck a task (or make the line one) |
 | `/` at line start | slash commands |
 | ⌘N ⌘T ⇧⌘T | new window / note / Wikipedia page |
 | ⌥⌘O | open folder |
