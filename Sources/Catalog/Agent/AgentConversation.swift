@@ -471,7 +471,7 @@ final class AgentConversation: Identifiable {
 
     /// The open file's folder, when it lies outside the working directory.
     private static func extraDirectory(_ context: AgentContext) -> URL? {
-        guard let file = context.fileURL, context.kind == .note || context.kind == .image || context.kind == .pdf else { return nil }
+        guard let file = context.fileURL, context.kind == .note || context.kind == .image || context.kind == .pdf || context.kind == .model else { return nil }
         let folder = file.deletingLastPathComponent().standardizedFileURL
         return folder.path.hasPrefix(context.workingDirectory.standardizedFileURL.path) ? nil : folder
     }
@@ -523,6 +523,9 @@ final class AgentConversation: Identifiable {
             } else {
                 lines.append("Open tab: the PDF \(name) (attached earlier in this conversation)")
             }
+        case .model:
+            // A model is shown, not sent: say which file it is.
+            lines.append("Open tab: the 3D model \(context.fileURL.map(tools.display) ?? context.title) (shown in Catalog's 3D viewer; not attached)")
         case .home, .other:
             lines.append("Open tab: \(context.title) (nothing is open)")
         }
@@ -557,6 +560,8 @@ final class AgentConversation: Identifiable {
             lines.append("Open tab: the image \(context.fileURL?.path ?? context.title)" + (backend.isCodex ? " (attached)" : " (read it to see it)"))
         case .pdf:
             lines.append("Open tab: the PDF \(context.fileURL?.path ?? context.title) (read it to see it)")
+        case .model:
+            lines.append("Open tab: the 3D model \(context.fileURL?.path ?? context.title) (shown in Catalog's 3D viewer)")
         case .home, .other:
             lines.append("Open tab: \(context.title) (nothing is open)")
         }

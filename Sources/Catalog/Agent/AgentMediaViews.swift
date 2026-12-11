@@ -54,11 +54,11 @@ struct AgentMediaThumbnail: View {
                         .resizable()
                         .interpolation(.high)
                         // A page shows whole; a photo fills its tile.
-                        .aspectRatio(contentMode: media.kind == .pdf ? .fit : .fill)
+                        .aspectRatio(contentMode: media.kind == .pdf || media.kind == .model ? .fit : .fill)
                         .transition(.opacity)
                 } else if failed {
                     VStack(spacing: 6) {
-                        Image(systemName: media.kind == .video ? "film" : media.kind == .pdf ? "doc.richtext" : "photo")
+                        Image(systemName: media.kind == .video ? "film" : media.kind == .pdf ? "doc.richtext" : media.kind == .model ? "cube" : "photo")
                             .font(.system(size: 20, weight: .light))
                         Text(media.url.lastPathComponent.isEmpty ? (media.url.host() ?? "") : media.url.lastPathComponent)
                             .font(WikiTheme.interface(size: 10.5))
@@ -83,9 +83,9 @@ struct AgentMediaThumbnail: View {
             .frame(maxHeight: size == nil ? 240 : nil)
             .clipShape(shape)
             .overlay(alignment: .bottomLeading) {
-                if media.kind == .pdf, image != nil {
-                    // A page could be an image of one: say it's a PDF.
-                    Text("PDF")
+                if media.kind == .pdf || media.kind == .model, image != nil {
+                    // A page could be an image of one: say it's a PDF (or a model).
+                    Text(media.kind == .model ? "3D" : "PDF")
                         .font(.system(size: 9.5, weight: .bold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 6).padding(.vertical, 2.5)
@@ -277,6 +277,7 @@ private struct LightboxView: View {
                     case .image: ZoomableImage(url: file)
                     case .video: VideoPlayerView(url: file)
                     case .pdf: LightboxPDF(url: file)
+                    case .model: LightboxModel(url: file)
                     }
                 } else if loading {
                     ProgressView().controlSize(.large).tint(.white)
@@ -487,6 +488,27 @@ final class LightboxPDFNSView: PDFView {
             documentView.scroll(NSPoint(x: 0, y: documentView.isFlipped ? 0 : documentView.bounds.maxY))
         }
     }
+}
+
+/// A 3D model in the interactive viewport: drag to orbit, scroll or
+/// pinch to zoom, double-click to frame it.
+private struct LightboxModel: NSViewRepresentable {
+    let url: URL
+
+    func makeNSView(context: Context) -> ModelPane {
+        let pane = ModelPane(chrome: .lightbox)
+        pane.wantsLayer = true
+        pane.layer?.cornerRadius = 12
+        pane.layer?.masksToBounds = true
+        pane.show(url)
+        return pane
+    }
+
+    func updateNSView(_ pane: ModelPane, context: Context) {
+        if pane.url != url { pane.show(url) }
+    }
+
+    static func dismantleNSView(_ pane: ModelPane, coordinator: ()) { pane.suspend() }
 }
 
 private final class DoubleClickImageView: NSImageView {

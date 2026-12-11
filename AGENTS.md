@@ -39,8 +39,8 @@
   browser; `--assistant` shows the floating panel and `--assistant-docked` the
   docked one; `--transcript file.json` (test mode only) preloads a canned
   conversation, as in `Support/Showcase/transcript.json`, without calling a
-  model (an entry's `"media": [path or URL, …]` shows images, videos and PDFs
-  under it; replies' own media links show too). `--transcript` may repeat or name a
+  model (an entry's `"media": [path or URL, …]` shows images, videos, PDFs and
+  3D models under it; replies' own media links show too). `--transcript` may repeat or name a
   folder (each `.json` in it, by name) to preload one chat per file, the first
   current; a file may also be `{"items": [entries], "minutesAgo"?: N,
   "unread"?: true, "responding"?: true}` to stage the chat list's times, unread
@@ -73,12 +73,24 @@
   `CATALOG_MEDIA_LOG=path`, avatar imports log too). Each test-mode launch gets its own preferences suite, so concurrent
   instances keep their own themes. `Support/Showcase/stage.sh [app] [shots]`
   tiles the four README showcase windows, optionally snapshotting each.
-- File kinds (`FileKind.classify`): Markdown and plain-text notes, images, and
-  PDFs open in tabs; anything else hands off to the system. A PDF path passed
+- File kinds (`FileKind.classify`): Markdown and plain-text notes, images,
+  PDFs and 3D models (`ModelFormat`: OBJ, USD/USDA/USDC/USDZ, STL, PLY, Alembic,
+  glTF/GLB, `.blend`, and DAE/FBX, which show a notice) open in tabs; anything
+  else hands off to the system. A PDF path passed
   at launch opens in a tab (PDFKit), and `--browse` on a folder of PDFs shows
   their first pages. Generate fixture PDFs (CoreGraphics' PDF context, as the
   tests do) rather than committing binaries; a damaged or password-protected
-  PDF shows its error or locked state.
+  PDF shows its error or locked state. Model fixtures are generated too (see
+  `Support/ModelFixtures.swift`: OBJ with MTL and texture, ASCII STL and PLY,
+  glTF and GLB). A model tab takes `--model-wireframe`, `--model-no-grid` and
+  `--model-rotate` (test mode). SceneKit doesn't draw into a test window hidden
+  behind others, so snapshots cover each 3D view with an offscreen still. A
+  `.blend` converts through Blender when it's installed (test runs cache the
+  result in a temporary folder).
+- A freshly built `dist/Catalog.app` lists `~/Documents` in its sidebar before
+  any folder passed at launch opens, which can raise a privacy prompt; for
+  automated checks, run its executable directly with `CATALOG_TEST_MODE=1` and
+  `HOME` set to a temporary folder.
 - Open notes follow their files live: to check how an outside (assistant)
   edit animates in, launch on a fixture note with `--snapshot-frames`, wait
   for the first snapshot, then overwrite the fixture file from the shell.

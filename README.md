@@ -32,7 +32,7 @@ type. Return opens the article in place, ⌘Return in a background tab, and
 
 ![Wikipedia articles next to a project folder](docs/3.png)
 
-### Browse folders, images and PDFs
+### Browse folders, images, PDFs and 3D models
 
 ![A note with an image, and an image gallery](docs/4.png)
 
@@ -40,7 +40,7 @@ The sidebar shows `~/Documents` until you open a folder. **Files** shows the
 folder's file tree, and **Media** shows a gallery of every image under a
 folder. Notes can embed images inline.
 
-Catalog opens Markdown and plain-text notes, images, and PDFs. A PDF opens in
+Catalog opens Markdown and plain-text notes, images, PDFs and 3D models. A PDF opens in
 a tab with PDFKit: its pages scroll continuously, fit to the width, on the
 theme's background. Pinch or press ⌘= / ⌘− to zoom and ⌘0 to fit the width
 again. Text selects and copies, ⌘F finds, Contents lists the PDF's bookmarks,
@@ -49,6 +49,30 @@ PDF asks for its password, and a PDF that changes on disk reloads on the same
 page. In the icon browser and the assistant's replies a PDF shows its first
 page, and `![](report.pdf)` (or `![[report.pdf]]`) in a note embeds that page
 with its page count; click it to open the PDF.
+
+A 3D model opens in an interactive viewport (SceneKit) on a studio set: soft
+lights and reflections, a ground shadow and grid, over a backdrop that follows
+the theme. Drag to orbit; two-finger scroll, right-drag or Option-drag to
+pan; pinch or a mouse wheel to zoom; double-click (or the frame button) to
+frame the model again. The buttons above it switch wireframe, the grid,
+auto-rotate, Y-up or Z-up, and play or pause an animation. Meshes without
+normals get them; meshes without materials are shown in clay. The status line
+shows the vertex and triangle counts, the model's size and the file's size. A
+model reloads when it, or its materials and textures, change on disk.
+
+| Format | |
+| --- | --- |
+| OBJ (with its `.mtl` and textures) | shown |
+| USD, USDA, USDC, USDZ | shown, with animation |
+| STL (Z-up), PLY (with vertex colours), Alembic | shown |
+| glTF, GLB | shown: meshes, nodes and PBR materials (no skins, morphs, animation or Draco) |
+| Blender (`.blend`) | converted with Blender when it's installed, else a notice |
+| COLLADA (`.dae`) | a notice: macOS 26 no longer reads it |
+| FBX | a notice: macOS has no reader |
+
+In the icon browser and the assistant's replies a model shows a render, and
+`![](part.obj)` in a note embeds one with a 3D badge; click it to open the
+model (Option-click places the caret).
 
 ### Themes
 
@@ -92,7 +116,7 @@ The assistant is told which file the open tab shows. With the Claude API, an
 open image is attached, and so is an open PDF (once per conversation, again if
 it changes) when it's under 20 MB and 600 pages and not password-protected;
 its `read_file` tool returns PDFs as documents too. Claude Code and Codex read
-the file themselves. Images, videos and PDFs the assistant mentions or its
+the file themselves. A 3D model is named, not attached. Images, videos, PDFs and models the assistant mentions or its
 tools return show under its reply; click one to open it large.
 
 ## Tables

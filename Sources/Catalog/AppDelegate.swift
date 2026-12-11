@@ -320,6 +320,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     static func windowImage(_ window: NSWindow) -> CGImage? {
         guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") else { return nil }
         let create = unsafeBitCast(symbol, to: CreateWindowImage.self)
+        // SceneKit doesn't draw into a window hidden behind others (as test
+        // windows are): 3D views show a still of their scene meanwhile.
+        let restore = ModelSceneView.showStills(in: window)
+        defer { restore() }
         // kCGWindowListOptionIncludingWindow = 1 << 3; kCGWindowImageBoundsIgnoreFraming = 1 << 0
         return create(.null, 1 << 3, UInt32(window.windowNumber), 1)?.takeRetainedValue()
     }

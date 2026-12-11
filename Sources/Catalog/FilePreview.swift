@@ -6,6 +6,7 @@ final class FilePreview: NSView, ThemeRefreshing {
     private let imageView = NSImageView()
     private let message = NSTextField(labelWithString: "")
     let pdf = PDFPane()
+    let model = ModelPane()
     private var shownURL: URL?
     private var originalRequest: ImageRequest?
     override init(frame: NSRect) {
@@ -15,8 +16,9 @@ final class FilePreview: NSView, ThemeRefreshing {
         imageView.wantsLayer = true
         message.font = Theme.interfaceFont(size: 14); message.alignment = .center
         pdf.isHidden = true
+        model.isHidden = true
         applyTheme()
-        [imageView, message, pdf].forEach(addSubview)
+        [imageView, message, pdf, model].forEach(addSubview)
     }
     required init?(coder: NSCoder) { fatalError() }
     func applyTheme() { message.textColor = Theme.secondary }
@@ -25,6 +27,7 @@ final class FilePreview: NSView, ThemeRefreshing {
         super.layout()
         imageView.frame = imageFrame
         pdf.frame = bounds
+        model.frame = bounds
         message.frame = NSRect(x: 20, y: bounds.midY - 30, width: max(0, bounds.width - 40), height: 60)
     }
     private var imageFrame: NSRect {
@@ -46,6 +49,8 @@ final class FilePreview: NSView, ThemeRefreshing {
         imageView.image = nil
         pdf.suspend()
         pdf.isHidden = true
+        model.suspend()
+        model.isHidden = true
         shownURL = nil
     }
     /// Shows `doc`; an image grows from `origin` (window coordinates), the
@@ -60,6 +65,12 @@ final class FilePreview: NSView, ThemeRefreshing {
             message.isHidden = true
             pdf.isHidden = false
             pdf.show(url)
+            return
+        }
+        if doc.kind == .model, let url = doc.url {
+            message.isHidden = true
+            model.isHidden = false
+            model.show(url)
             return
         }
         guard let url = doc.url, doc.kind == .image else {

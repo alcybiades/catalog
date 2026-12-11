@@ -591,14 +591,15 @@ enum FileIcons {
     }()
     private static var imageTypes: [String: Bool] = [:]
 
-    /// Images, and PDFs (their first page), go through ImageLoader's cached
-    /// thumbnail pipeline; everything else asks Quick Look.
+    /// Images, PDFs (their first page) and 3D models (a render) go through
+    /// ImageLoader's cached thumbnail pipeline; everything else asks Quick Look.
     static func isImage(_ node: FileNode) -> Bool {
         guard !node.isDirectory else { return false }
         let ext = node.url.pathExtension.lowercased()
         if let known = imageTypes[ext] { return known }
         let type = UTType(filenameExtension: ext)
         let image = type?.conforms(to: .image) == true || type?.conforms(to: .pdf) == true
+            || ModelFile.isThumbnailable(node.url)
         imageTypes[ext] = image
         return image
     }
