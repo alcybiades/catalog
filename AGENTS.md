@@ -76,7 +76,9 @@
 - File kinds (`FileKind.classify`): Markdown and plain-text notes, images,
   PDFs, video and audio (AVFoundation's types only; others such as WebM stay
   unsupported) and 3D models (`ModelFormat`: OBJ, USD/USDA/USDC/USDZ, STL,
-  PLY, Alembic, glTF/GLB, `.blend`, and DAE/FBX, which show a notice) open in
+  PLY, Alembic, glTF/GLB, `.blend`, and DAE/FBX, which show a notice) and
+  Word and Pages documents (`DocumentFormat`: `.docx`/`.docm`/`.dotx`, `.doc`,
+  `.pages` as a zip or a package folder, which lists as a file) open in
   tabs; video edit projects (`.cve`, `videoProject`) go to
   `VideoEditorLauncher` (or a "not available" notice); anything else hands
   off to the system. A PDF path passed at launch opens in a tab (PDFKit), and
@@ -100,6 +102,23 @@
   cover each 3D view with an offscreen still. A `.blend` converts through
   Blender when it's installed (test runs cache the result in a temporary
   folder).
+- Documents (`DocumentPane`, `DocumentFile`) render read-only through Quick
+  Look (`QLPreviewView`, in process) after an off-main structure check; a
+  damaged file shows its error. Generate fixtures with
+  `Support/TestFixtures/DocumentFixtures.swift`: a hand-written `.docx`
+  (title, headings, bold/italic, a list, a table, an inline picture), a
+  `.doc` (AppKit's writer), and synthetic Pages files (a zip with only
+  `preview.jpg`, a package with only `QuickLook/Preview.pdf`) that exercise
+  the embedded-preview fallback; there is no Pages writer, so for a real
+  modern `.pages` copy a template from
+  `/Applications/Pages.app/Contents/SharedSupport/Templates` to a temp file
+  (never drive Pages). Test mode: `--document-fallback` shows the fallbacks
+  instead of Quick Look (a Word file's text on a page, a Pages file's
+  embedded preview); `--document-apps word,pages,default` (or `none`) stands
+  in for the installed apps behind the Open in Word / Pages button, and
+  pressing it only logs (`CATALOG_MEDIA_LOG=path`; `document open …`, and
+  `document <name> <rendering> in <ms>` per load). Quick Look's remote view
+  shows in `--snapshot` captures of hidden test windows.
 - Video editor (test mode; see `EditorScripting`): `--video-editor <media or
   .cve>` opens the editor window alone (snapshots capture it, or the viewer's
   full-screen window). Once its media has loaded and a frame shows, these

@@ -27,13 +27,13 @@ enum ImageClipboard {
     }
 
     /// Copies a local image file, read whole (not the on-screen thumbnail).
-    /// A PDF goes on the pasteboard as PDF data, with its file; a video or
-    /// audio file as its file.
+    /// A PDF goes on the pasteboard as PDF data, with its file; a video,
+    /// audio file or Word or Pages document as its file.
     @discardableResult
     static func copy(file url: URL, to pasteboard: NSPasteboard = .general) -> Bool {
         // A video or audio file goes as the file itself (too big to read
         // whole, and apps that take media paste files).
-        if MediaThumbnail.isMedia(url) {
+        if MediaThumbnail.isMedia(url) || DocumentFile.isDocument(url) {
             guard FileManager.default.fileExists(atPath: url.path) else { return false }
             pasteboard.clearContents()
             return pasteboard.writeObjects([url as NSURL])
@@ -77,6 +77,7 @@ enum ImageClipboard {
         case .pdf: add("Copy PDF", #selector(MediaActions.copyImage(_:)))
         case .video: add("Copy Video", #selector(MediaActions.copyImage(_:)))
         case .audio: add("Copy Audio", #selector(MediaActions.copyImage(_:)))
+        case .document: add("Copy Document", #selector(MediaActions.copyImage(_:)))
         default: break
         }
         add("Copy as Embedded Quote", #selector(MediaActions.copyQuote(_:)))

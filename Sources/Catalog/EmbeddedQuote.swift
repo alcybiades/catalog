@@ -187,7 +187,7 @@ enum EmbeddedQuote {
     }
 
     static func isMedia(_ url: URL) -> Bool {
-        if ModelFile.isModel(url) { return true }
+        if ModelFile.isModel(url) || DocumentFile.isDocument(url) { return true }
         guard let type = UTType(filenameExtension: url.pathExtension) else { return false }
         return type.conforms(to: .image) || type.conforms(to: .audiovisualContent) || type.conforms(to: .pdf)
     }
@@ -358,6 +358,7 @@ enum EmbeddedQuote {
         if MediaThumbnail.isAudio(file) { return "waveform" }
         if PDFThumbnail.isPDF(file) { return "doc.richtext" }
         if ModelFile.isModel(file) { return "cube" }
+        if DocumentFile.isDocument(file) { return "doc.text" }
         if isMedia(file) { return "photo" }
         return "doc.text"
     }

@@ -32,7 +32,7 @@ type. Return opens the article in place, ⌘Return in a background tab, and
 
 ![Wikipedia articles next to a project folder](docs/3.png)
 
-### Browse folders, images, PDFs, video and 3D models
+### Browse folders, images, PDFs, video, 3D models and documents
 
 ![A note with an image, and an image gallery](docs/4.png)
 
@@ -41,7 +41,7 @@ folder's file tree, and **Media** shows a gallery of every image under a
 folder. Notes can embed images inline.
 
 Catalog opens Markdown and plain-text notes, images, PDFs, video and audio,
-and 3D models. A PDF opens in a tab with PDFKit: its pages scroll
+3D models, and Word and Pages documents (read-only). A PDF opens in a tab with PDFKit: its pages scroll
 continuously, fit to the width, on the theme's background. Pinch or press ⌘= / ⌘− to zoom and ⌘0 to fit the width
 again. Text selects and copies, ⌘F finds, Contents lists the PDF's bookmarks,
 and the status line shows the page and the file's size. A password-protected
@@ -93,6 +93,20 @@ In the icon browser and the assistant's replies a model shows a render, and
 `![](part.obj)` in a note embeds one with a 3D badge; click it to open the
 model (Option-click places the caret).
 
+Word (`.docx`, `.doc`, `.dotx`, `.docm`) and Pages (`.pages`, single-file or
+package) documents open read-only in a tab, rendered by macOS's own Quick Look
+generators (headings, lists, tables and pictures included). The button at the top right opens the document in Word when it's
+installed (Pages is in the menu beside it), else in Pages, else in the default
+app or Finder. A document saved from Word or Pages while it's open shows again.
+The status line shows its kind, word count (Word files) and size. A damaged
+file says so and still offers the button; a Pages file Quick Look can't render
+shows the preview Pages saved inside it, and a `.doc` that is really RTF shows
+its text. In the icon browser and the assistant's replies a document shows its
+first page, and `![](report.docx)` in a note embeds that page with a Word or
+Pages badge; click it to open the document. The assistant gets a Word
+document's text (`read_file` reads it too); a Pages document's text isn't
+readable outside Pages.
+
 ### Themes
 
 ![Plasma, Light, and Dark themes](docs/5.png)
@@ -135,7 +149,7 @@ The assistant is told which file the open tab shows. With the Claude API, an
 open image is attached, and so is an open PDF (once per conversation, again if
 it changes) when it's under 20 MB and 600 pages and not password-protected;
 its `read_file` tool returns PDFs as documents too. Claude Code and Codex read
-the file themselves. A 3D model is named, not attached. Images, videos, PDFs and models the assistant mentions or its
+the file themselves. A 3D model is named, not attached; a Word document's text is sent with the message. Images, videos, PDFs, models and documents the assistant mentions or its
 tools return show under its reply; click one to open it large.
 
 ## Tables
@@ -213,7 +227,7 @@ To make one, choose **Copy as Embedded Quote** (⇧⌘C) and paste it into a not
   heading to quote its whole section. ⇧⌘C quotes the selected text; with
   nothing selected it quotes the section you're reading (the menu says
   **Copy Section as Embedded Quote**). Right-click a figure to quote it.
-- **For images, videos and PDFs**, right-click one in a note, its tab, the
+- **For images, videos, PDFs, models and documents**, right-click one in a note, its tab, the
   file tree, or the icon browser, or press ⇧⌘C in its tab. The caption
   starts as the file name; edit the link text to change it.
 

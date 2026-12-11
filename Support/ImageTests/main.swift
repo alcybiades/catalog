@@ -446,5 +446,42 @@ loader.thumbnail(junk, pixels: 128) { failedModel = $0; loaded = true }
 waitFor("damaged model thumbnail", { loaded })
 check("a damaged model has no thumbnail", failedModel == nil)
 
+// Word and Pages documents: Quick Look's first page (or a Pages file's
+// embedded preview), through the same cached pipeline.
+let documents = fixture.appendingPathComponent("Documents")
+try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
+let report = DocumentFixtures.docx(at: documents.appendingPathComponent("Report.docx"))
+let garden = DocumentFixtures.pagesWithPreviewImage(at: documents.appendingPathComponent("Garden.pages"))
+let recipes = DocumentFixtures.pagesPackageWithPreviewPDF(at: documents.appendingPathComponent("Recipes.pages"))
+let brokenDocument = DocumentFixtures.corrupt(at: documents.appendingPathComponent("Broken.docx"))
+check("documents go through the document thumbnailer", DocumentThumbnail.handles(report) && DocumentThumbnail.handles(recipes)
+      && !DocumentThumbnail.handles(pdf) && !ModelThumbnail.handles(report))
+func documentThumbnail(_ url: URL, pixels: Int = 256) -> CGImage? {
+    var image: CGImage?
+    loaded = false
+    loader.thumbnail(url, pixels: pixels) { image = $0; loaded = true }
+    waitFor("\(url.lastPathComponent) thumbnail", { loaded })
+    return image
+}
+let decodesBeforeDocument = loader.statistics.thumbnailDecodes
+let reportThumb = documentThumbnail(report)
+check("a .docx thumbnail is its first page: portrait, no larger than asked, not blank",
+      reportThumb.map { $0.height == 256 && $0.width < $0.height } == true && !isBlank(reportThumb))
+check("a .docx thumbnail shows its picture (the chart's colours)", saturation(reportThumb) > 3)
+check("a .docx thumbnail sits on white", pdfPixel(reportThumb, x: 4, y: 128).map { $0.r > 240 && $0.g > 240 && $0.b > 240 } == true)
+_ = documentThumbnail(report)
+check("document thumbnails come from the cache the second time", loader.statistics.thumbnailDecodes == decodesBeforeDocument + 1)
+let gardenThumb = documentThumbnail(garden)
+check("a Pages file's thumbnail is its preview (green block)", gardenThumb != nil && saturation(gardenThumb) > 3)
+var recipeThumb: CGImage?
+loaded = false
+DispatchQueue.global().async {
+    let image = DocumentThumbnail.render(recipes, pixels: 200, timeout: 10)
+    DispatchQueue.main.async { recipeThumb = image; loaded = true }
+}
+waitFor("Recipes.pages thumbnail", { loaded })
+check("a Pages package's thumbnail is a page", recipeThumb.map { max($0.width, $0.height) == 200 } == true && !isBlank(recipeThumb))
+check("a damaged document has no thumbnail", documentThumbnail(brokenDocument) == nil)
+
 print(failures == 0 ? "ALL IMAGE TESTS PASS" : "\(failures) FAILURES")
 exit(failures == 0 ? 0 : 1)

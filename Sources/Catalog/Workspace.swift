@@ -156,8 +156,12 @@ enum FileKind {
     case markdown, image, pdf, video, audio, videoProject, unsupported, folder, wiki
     /// A 3D model (OBJ, USD, STL, PLY, glTF, …; see `ModelFormat`).
     case model
+    /// A Word or Pages document, shown read-only (see `DocumentFormat`).
+    /// A Pages package folder is one too, not a folder.
+    case document
     static let videoProjectExtension = "cve"
     static func classify(_ url: URL) -> FileKind {
+        if DocumentFile.isDocument(url) { return .document }
         if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true { return .folder }
         let ext = url.pathExtension.lowercased()
         if ["md", "markdown", "txt"].contains(ext) { return .markdown }
@@ -208,8 +212,9 @@ final class FileNode {
     init(_ url: URL) {
         self.url = url
         let values = try? url.resourceValues(forKeys: Self.keys)
-        // Never recurse through symlinks (cycles and trees outside the workspace).
-        isDirectory = values?.isDirectory == true && values?.isSymbolicLink != true
+        // Never recurse through symlinks (cycles and trees outside the
+        // workspace); a Pages package is a document, not a folder.
+        isDirectory = values?.isDirectory == true && values?.isSymbolicLink != true && !DocumentFile.isDocument(url)
         modified = values?.contentModificationDate
     }
     var children: [FileNode] {
@@ -310,7 +315,8 @@ final class Workspace {
             listings[(path as NSString).deletingLastPathComponent, default: []].insert(url.lastPathComponent)
             let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey])
             if values?.isSymbolicLink == true { enumerator?.skipDescendants(); continue }
-            if values?.isDirectory != true {
+            if values?.isDirectory != true || DocumentFile.isDocument(url) {
+                if values?.isDirectory == true { enumerator?.skipDescendants() }
                 entries.append((url, String(path.dropFirst(canonicalRoot.count + 1))))
             } else if values?.isPackage != true, listings[path] == nil {
                 listings[path] = []
