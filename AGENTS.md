@@ -107,3 +107,31 @@
 - Open notes follow their files live: to check how an outside (assistant)
   edit animates in, launch on a fixture note with `--snapshot-frames`, wait
   for the first snapshot, then overwrite the fixture file from the shell.
+- Video editor timeline and inspector, without the editor window:
+  `--timeline-harness file.cve` (or a media file, which makes an untitled
+  project of it) opens a bare window with only the `TimelineView` above the
+  `InspectorView` on a headless session (no transport: the ruler sets the
+  playhead directly). `--timeline-fixture N` instead generates about N clips
+  over generated media (cached in `$TMPDIR/catalog-timeline-fixture-v2`):
+  picture with linked sound on V1/A1, overlays on V2, music on A2, gaps,
+  dissolves and dips, fades, a disabled clip (the 6th on V1) and an offline
+  one (the 3rd on V2). Scripting (test mode): `--timeline-zoom
+  pixelsPerSecond`, `--timeline-scroll seconds`, `--timeline-scroll-y
+  points`, `--timeline-playhead frame`, `--timeline-heights points` (every
+  track), `--timeline-tool blade`, `--timeline-select "0,3,t0"` (clips by
+  index across V1, V2…, A1, A2…, each by start; `tN` is a transition),
+  `--timeline-apply '<EditCommand JSON>'` (repeatable; applied
+  `--timeline-apply-delay` seconds after launch, default 1.5, then one a
+  second, animating as outside edits do; `$clipN`, `$transitionN`, `$mediaN`
+  and `$track:V2` stand for ids), `--timeline-drag "clip,frames[,tracks]"`
+  and `--timeline-trim "clip,head|tail,frames"` (a drag left in progress,
+  snapping, to snapshot the preview and snap line), `--timeline-size w,h`
+  and `--timeline-quit-after seconds`. The harness takes `--snapshot`,
+  `--snapshot-delay` (default 2), `--snapshot-frames` and
+  `--snapshot-interval` itself. `--timeline-sweep` runs a scripted
+  scroll-and-zoom sweep three seconds in (pans at fit, close and medium zoom,
+  zooms from the whole project to frames and back, a vertical scroll), and
+  with `CATALOG_TIMELINE_LOG=path` logs frame times, per-frame main-thread
+  work (layout plus Core Animation commit), slow renders, and main-thread
+  stalls over 8 ms (a watchdog thread), ending with p50/p95/max; the summary
+  also prints to stdout.
