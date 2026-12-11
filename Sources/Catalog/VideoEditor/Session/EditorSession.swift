@@ -58,6 +58,8 @@ final class EditorSession {
     var selection = EditorSelection()
     /// The frame under the playhead.
     var playhead = 0
+    /// Playback, set by the editor window; nil in headless sessions (tests, tools without a window).
+    @ObservationIgnored weak var transport: EditorTransport?
     var snapping = true
     var tool = EditTool.selection
     /// Where paste and insert put clips; nil means V1 / A1.
