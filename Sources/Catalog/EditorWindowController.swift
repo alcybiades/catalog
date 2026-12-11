@@ -232,6 +232,11 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
             self.updateStatus()
             self.updatePageActions()
         }
+        // A video's or audio file's details arrive once its asset loads.
+        preview.video.onChange = { [weak self] in
+            guard let self, self.currentDocument.kind.isPlayable else { return }
+            self.updateStatus()
+        }
         // A model's counts and size arrive once it loads.
         preview.model.onChange = { [weak self] in
             guard let self, self.currentDocument.kind == .model else { return }
@@ -623,6 +628,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         case .markdown: window?.makeFirstResponder(textView)
         case .wiki: window?.makeFirstResponder(currentDocument.wiki?.hostView)
         case .pdf: window?.makeFirstResponder(preview.pdf.pdfView)
+        case .video, .audio: window?.makeFirstResponder(preview.video)
         case .model: window?.makeFirstResponder(preview.model.sceneView)
         default: window?.makeFirstResponder(preview)
         }
@@ -949,6 +955,12 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
             if statusLabel.stringValue != status { statusLabel.stringValue = status }
             return
         }
+        // Video and audio: duration, picture size, frame rate, codec and size.
+        if doc.kind.isPlayable {
+            let status = preview.video.status(name: doc.name) ?? doc.name
+            if statusLabel.stringValue != status { statusLabel.stringValue = status }
+            return
+        }
         // A model's status is its counts, its size and the file's size.
         if doc.kind == .model {
             let status = preview.model.status(name: doc.name)
@@ -1219,6 +1231,10 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
             app?.addRecentFile(url)
             return true
         }
+        if kind == .videoProject {
+            openVideoProject(url)
+            return true
+        }
         if forceNewTab {
             if focus(url: url) { return true }
         } else if let app, app.focusExisting(url: url) { return true }
@@ -1264,6 +1280,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
             NSSound.beep(); return
         }
         if FileKind.classify(url) == .folder { browse(url); return }
+        if FileKind.classify(url) == .videoProject { openVideoProject(url); return }
         if let index = documents.firstIndex(where: { $0.url?.standardizedFileURL.path == url.path }) {
             switchTab(to: index); return
         }
@@ -1289,6 +1306,22 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
             documents.append(doc)
             switchTab(to: documents.count - 1)
         }
+    }
+
+    /// A video edit project (`.cve`) opens in the video editor, never a
+    /// tab; a build without the editor says so.
+    private func openVideoProject(_ url: URL) {
+        app?.addRecentFile(url)
+        if VideoEditorLauncher.isAvailable {
+            VideoEditorLauncher.open(url, from: window)
+            return
+        }
+        guard let window else { return }
+        let alert = NSAlert()
+        alert.messageText = "Video editing is not available in this build"
+        alert.informativeText = "“\(url.lastPathComponent)” is a Catalog video edit project."
+        alert.addButton(withTitle: "OK")
+        alert.beginSheetModal(for: window)
     }
 
     func restoreTab(url: URL) {
@@ -1527,9 +1560,11 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         }
         pageGlass.setShowing(scrolled)
         // The home page has nothing to list or share.
-        let hasActions = doc.kind == .markdown || doc.kind == .image || doc.kind == .pdf || doc.kind == .model || doc.wiki?.route != nil
+        let hasActions = doc.kind == .markdown || doc.kind == .image || doc.kind == .pdf || doc.kind.isPlayable
+            || doc.kind == .model || doc.wiki?.route != nil
         pageActions.isHidden = !hasActions || viewing
-        statusPill.isHidden = !(doc.kind == .markdown || doc.kind == .pdf || doc.kind == .model || doc.wiki?.article != nil) || viewing
+        statusPill.isHidden = !(doc.kind == .markdown || doc.kind == .pdf || doc.kind.isPlayable || doc.kind == .model
+            || doc.wiki?.article != nil) || viewing
         updateChatDock()
         backButton.isHidden = doc.wiki?.canGoBack != true || viewing
         // Search shows with Back, on articles: the home page has its own.
@@ -1611,7 +1646,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
             } else {
                 chrome.share = text.isEmpty ? .none : .text(text)
             }
-        case .image, .model:
+        case .image, .video, .audio, .model:
             chrome.hasOutline = false
             chrome.outline = []
             chrome.share = doc.url.map { .url($0) } ?? .none
@@ -1726,7 +1761,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
     @objc func copyAsEmbeddedQuote(_ sender: Any?) {
         let doc = currentDocument
         if let page = doc.wiki, page.copyQuote(selection: wikiSelection()) { return }
-        if doc.kind == .image || doc.kind == .pdf || doc.kind == .model, let url = doc.url {
+        if doc.kind == .image || doc.kind == .pdf || doc.kind.isPlayable || doc.kind == .model, let url = doc.url {
             EmbeddedQuote.write(EmbeddedQuote.mediaQuote(file: url), to: .general)
             return
         }
@@ -1826,7 +1861,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
     /// the floating panel shows over any page.
     private func updateChatDock() {
         let doc = currentDocument
-        let hasBar = doc.kind == .markdown || doc.kind == .image || doc.kind == .pdf || doc.kind == .model || doc.kind == .wiki
+        let hasBar = doc.kind == .markdown || doc.kind == .image || doc.kind == .pdf || doc.kind.isPlayable
+            || doc.kind == .model || doc.kind == .wiki
         let showsButton = hasBar && doc.wiki?.viewer == nil && chrome.chatMode == .closed
         chatHost.isHidden = !(showsButton || chrome.chatFloating)
     }
@@ -1935,9 +1971,13 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
             return AgentContext(kind: .image, title: doc.name, fileURL: doc.url, workingDirectory: directory)
         case .pdf:
             return AgentContext(kind: .pdf, title: doc.name, fileURL: doc.url, workingDirectory: directory)
+        case .video:
+            return AgentContext(kind: .video, title: doc.name, fileURL: doc.url, workingDirectory: directory)
+        case .audio:
+            return AgentContext(kind: .audio, title: doc.name, fileURL: doc.url, workingDirectory: directory)
         case .model:
             return AgentContext(kind: .model, title: doc.name, fileURL: doc.url, workingDirectory: directory)
-        case .unsupported, .folder:
+        case .unsupported, .folder, .videoProject:
             return AgentContext(kind: .other, title: doc.name, fileURL: doc.url, workingDirectory: directory)
         }
     }
@@ -2321,7 +2361,7 @@ extension EditorWindowController: NSMenuItemValidation {
             let wholeSection = currentDocument.wiki != nil && wikiSelection() == nil
             item.title = wholeSection ? "Copy Section as Embedded Quote" : "Copy as Embedded Quote"
             return currentDocument.wiki?.article != nil || currentDocument.kind == .image || currentDocument.kind == .pdf
-                || currentDocument.kind == .model
+                || currentDocument.kind.isPlayable || currentDocument.kind == .model
         default:
             return true
         }

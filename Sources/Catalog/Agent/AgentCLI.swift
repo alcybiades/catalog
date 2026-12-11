@@ -133,7 +133,10 @@ enum ClaudeCodeRunner {
                         let name = tools[id]?.name ?? ""
                         let failed = block["is_error"] as? Bool == true
                         if !failed, name.hasPrefix("mcp__") {
-                            let media = AgentMediaParser.references(inToolResult: block["content"], directory: directory,
+                            // The editor's tools show only the frames they return, not paths in their JSON.
+                            let content = name.hasPrefix("mcp__\(AgentWindowTools.windowServerKey)__")
+                                ? AgentWindowTools.transcriptContent(block["content"]) : block["content"]
+                            let media = AgentMediaParser.references(inToolResult: content, directory: directory,
                                                                     cache: AgentMediaLoader.directory)
                             if !media.isEmpty { await onEvent(.toolMedia(key: id, media: media)) }
                         }
@@ -320,8 +323,11 @@ enum CodexRunner {
             if completed {
                 let failed = item["status"] as? String == "failed"
                 if !failed, let result = item["result"] as? [String: Any] {
-                    var media = AgentMediaParser.references(inToolResult: result["content"], directory: directory, cache: AgentMediaLoader.directory)
-                    if let structured = result["structured_content"], !(structured is NSNull) {
+                    // The editor's tools show only the frames they return, not paths in their JSON.
+                    let editor = AgentWindowTools.isWindowTool(server: server)
+                    var media = AgentMediaParser.references(inToolResult: editor ? AgentWindowTools.transcriptContent(result["content"]) : result["content"],
+                                                            directory: directory, cache: AgentMediaLoader.directory)
+                    if !editor, let structured = result["structured_content"], !(structured is NSNull) {
                         media += AgentMediaParser.references(inToolResult: structured, directory: directory, cache: AgentMediaLoader.directory)
                             .filter { !media.contains($0) }
                     }
@@ -350,6 +356,7 @@ enum CodexRunner {
 /// “a red fox at dawn”", past tense once it's done.
 enum MCPToolLabel {
     static func label(server: String, tool: String, input: [String: Any]) -> String {
+        if server == EditorAgentTools.displayName, let label = EditorAgentTools.label(tool: tool, input: input) { return label }
         let action = tool.replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ")
         var label = "Using \(server.isEmpty ? "a tool" : server)" + (action.isEmpty ? "" : " · " + action)
         if let prompt = (input["prompt"] ?? input["query"] ?? input["text"]) as? String, !prompt.isEmpty {

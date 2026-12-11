@@ -150,17 +150,28 @@ enum FileReference {
 
 enum FileKind {
     /// `wiki` tabs hold a Wikipedia page rather than a file; classify never returns it.
-    case markdown, image, pdf, unsupported, folder, wiki
+    /// `video` and `audio` play in the media player (AVFoundation's types
+    /// only); `videoProject` is a Catalog Video Edit project (`.cve`),
+    /// which opens in the video editor rather than a tab.
+    case markdown, image, pdf, video, audio, videoProject, unsupported, folder, wiki
     /// A 3D model (OBJ, USD, STL, PLY, glTF, …; see `ModelFormat`).
     case model
+    static let videoProjectExtension = "cve"
     static func classify(_ url: URL) -> FileKind {
         if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true { return .folder }
-        if ["md", "markdown", "txt"].contains(url.pathExtension.lowercased()) { return .markdown }
+        let ext = url.pathExtension.lowercased()
+        if ["md", "markdown", "txt"].contains(ext) { return .markdown }
+        if ext == videoProjectExtension { return .videoProject }
         if PDFThumbnail.isPDF(url) { return .pdf }
         if ModelFile.isModel(url) { return .model }
         if let type = UTType(filenameExtension: url.pathExtension), type.conforms(to: .image) { return .image }
+        if MediaThumbnail.isVideo(url) { return .video }
+        if MediaThumbnail.isAudio(url) { return .audio }
         return .unsupported
     }
+
+    /// Plays in the media player.
+    var isPlayable: Bool { self == .video || self == .audio }
 }
 
 enum WorkspaceItemKind {

@@ -208,6 +208,80 @@ writePDF(locked, pages: 2, password: "secret")
 check("a password-locked PDF has no thumbnail and no page count",
       PDFThumbnail.render(locked, pixels: 256) == nil && PDFThumbnail.pageCount(locked) == nil)
 
+// Video and audio: poster frames and waveforms through the same pipeline.
+let movie = fixture.appendingPathComponent("Clip.mov")
+check("fixture movie is written", writeFixtureMovie(movie, seconds: 4, blackUntil: 0.8))
+func media(_ name: String) -> URL { URL(fileURLWithPath: "/x/\(name)") }
+check("movies AVFoundation opens are video", ["a.mov", "b.mp4", "c.m4v", "D.MOV", "e.3gp", "f.mts"].allSatisfy { MediaThumbnail.isVideo(media($0)) })
+check("sound files are audio, not video", ["a.m4a", "b.mp3", "c.wav", "d.aiff", "e.caf"].allSatisfy { MediaThumbnail.isAudio(media($0)) && !MediaThumbnail.isVideo(media($0)) })
+check("movies AVFoundation can't open, images and PDFs aren't media",
+      ["a.webm", "b.mkv", "c.png", "d.pdf", "e", "f.txt"].allSatisfy { !MediaThumbnail.isMedia(media($0)) })
+check("posters sample a little way in, then further", MediaThumbnail.posterTimes(duration: 4) == [0.5, 1.6]
+      && MediaThumbnail.posterTimes(duration: 100) == [3, 20] && MediaThumbnail.posterTimes(duration: 0.6) == [0.3]
+      && MediaThumbnail.posterTimes(duration: 0) == [0] && MediaThumbnail.posterTimes(duration: .nan) == [0])
+check("durations format as m:ss and h:mm:ss", MediaThumbnail.format(0) == "0:00" && MediaThumbnail.format(7.4) == "0:07"
+      && MediaThumbnail.format(245) == "4:05" && MediaThumbnail.format(3723) == "1:02:03" && MediaThumbnail.format(59.6) == "1:00"
+      && MediaThumbnail.format(59.6, rounding: .down) == "0:59" && MediaThumbnail.format(.nan) == "0:00" && MediaThumbnail.format(-3) == "0:00")
+
+var poster: CGImage?
+loaded = false
+let decodesBeforeVideo = loader.statistics.thumbnailDecodes
+loader.thumbnail(movie, pixels: 256) { poster = $0; loaded = true }
+waitFor("video poster", { loaded })
+check("a video's poster keeps its shape, longer side bounded", poster?.width == 256 && poster?.height == 192)
+let posterColor = pdfPixel(poster, x: 40, y: 96)
+check("the poster skips the black opening for a real frame", (posterColor?.r ?? 0) > 150 && (posterColor?.g ?? 255) < 120
+      && poster.map(MediaThumbnail.brightness) ?? 0 > 0.08)
+check("a poster decodes once through the loader", loader.statistics.thumbnailDecodes == decodesBeforeVideo + 1)
+loaded = false
+loader.thumbnail(movie, pixels: 256) { loaded = $0 != nil }
+waitFor("video poster memory hit", { loaded })
+check("posters come from the cache the second time", loader.statistics.thumbnailDecodes == decodesBeforeVideo + 1)
+var cancelledVideo = false
+loader.thumbnail(movie, pixels: 512) { _ in cancelledVideo = true }.cancel()
+RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+check("cancelled posters never deliver", !cancelledVideo)
+
+let portrait = fixture.appendingPathComponent("Phone.mp4")
+check("fixture sideways movie is written", writeFixtureMovie(portrait, seconds: 2, transform: CGAffineTransform(rotationAngle: .pi / 2)))
+loaded = false
+var portraitPoster: CGImage?
+loader.thumbnail(portrait, pixels: 256) { portraitPoster = $0; loaded = true }
+waitFor("sideways poster", { loaded })
+check("phone footage's poster is turned upright", portraitPoster?.width == 192 && portraitPoster?.height == 256)
+
+let tone = fixture.appendingPathComponent("Tone.wav")
+check("fixture tone is written", writeFixtureTone(tone, seconds: 2))
+loaded = false
+var wave: CGImage?
+loader.thumbnail(tone, pixels: 256) { wave = $0; loaded = true }
+waitFor("audio waveform thumbnail", { loaded })
+check("audio gets a waveform tile", wave?.width == 256 && wave?.height == 192)
+var peaks: [Float]?
+var durations: (movie: Double?, tone: Double?)
+loaded = false
+DispatchQueue.global().async {
+    let found = MediaWaveform.peaks(tone, count: 10)
+    let lengths = (MediaThumbnail.duration(movie), MediaThumbnail.duration(tone))
+    DispatchQueue.main.async { peaks = found; durations = lengths; loaded = true }
+}
+waitFor("waveform peaks", { loaded })
+check("waveform peaks follow the swell, loudest scaled to 1", peaks?.count == 10 && (peaks?.last ?? 0) > 0.9
+      && (peaks?.first ?? 1) < 0.2 && peaks == peaks?.sorted())
+check("durations are read from the files", abs((durations.movie ?? 0) - 4) < 0.05 && abs((durations.tone ?? 0) - 2) < 0.05)
+var mainDuration: Double?
+MediaThumbnail.loadDuration(movie) { mainDuration = $0 }
+waitFor("duration on the main thread", { mainDuration != nil })
+check("loadDuration delivers on the main thread", abs((mainDuration ?? 0) - 4) < 0.05)
+
+let brokenMovie = fixture.appendingPathComponent("Broken.mov")
+try Data("not really a movie".utf8).write(to: brokenMovie)
+loaded = false
+var brokenPoster: CGImage? = CGImage?.none
+loader.thumbnail(brokenMovie, pixels: 256) { brokenPoster = $0; loaded = true }
+waitFor("broken movie thumbnail", { loaded })
+check("a damaged movie has no poster", brokenPoster == nil)
+
 // 3D models: fixtures written as text (or built in memory), never committed.
 let models = fixture.appendingPathComponent("Models")
 try FileManager.default.createDirectory(at: models, withIntermediateDirectories: true)

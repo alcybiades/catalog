@@ -1,11 +1,13 @@
 import AppKit
 
 /// A tab's non-text file: an image, shown whole, a PDF in PDFKit's view,
-/// or a note that the file cannot be rendered.
+/// a video or audio file in the media player, a 3D model in the model
+/// viewer, or a note that the file cannot be rendered.
 final class FilePreview: NSView, ThemeRefreshing {
     private let imageView = NSImageView()
     private let message = NSTextField(labelWithString: "")
     let pdf = PDFPane()
+    let video = VideoPane()
     let model = ModelPane()
     private var shownURL: URL?
     private var originalRequest: ImageRequest?
@@ -16,9 +18,10 @@ final class FilePreview: NSView, ThemeRefreshing {
         imageView.wantsLayer = true
         message.font = Theme.interfaceFont(size: 14); message.alignment = .center
         pdf.isHidden = true
+        video.isHidden = true
         model.isHidden = true
         applyTheme()
-        [imageView, message, pdf, model].forEach(addSubview)
+        [imageView, message, pdf, video, model].forEach(addSubview)
     }
     required init?(coder: NSCoder) { fatalError() }
     func applyTheme() { message.textColor = Theme.secondary }
@@ -27,6 +30,7 @@ final class FilePreview: NSView, ThemeRefreshing {
         super.layout()
         imageView.frame = imageFrame
         pdf.frame = bounds
+        if !video.isInFullScreenMode { video.frame = bounds }
         model.frame = bounds
         message.frame = NSRect(x: 20, y: bounds.midY - 30, width: max(0, bounds.width - 40), height: 60)
     }
@@ -49,6 +53,8 @@ final class FilePreview: NSView, ThemeRefreshing {
         imageView.image = nil
         pdf.suspend()
         pdf.isHidden = true
+        video.suspend()
+        video.isHidden = true
         model.suspend()
         model.isHidden = true
         shownURL = nil
@@ -65,6 +71,12 @@ final class FilePreview: NSView, ThemeRefreshing {
             message.isHidden = true
             pdf.isHidden = false
             pdf.show(url)
+            return
+        }
+        if doc.kind.isPlayable, let url = doc.url {
+            message.isHidden = true
+            video.isHidden = false
+            video.show(url)
             return
         }
         if doc.kind == .model, let url = doc.url {

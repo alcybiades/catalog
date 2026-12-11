@@ -34,7 +34,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
            let kind = ThemeKind(argument: CommandLine.arguments[index + 1]) {
             ThemeKind.current = kind
         }
+        // Scripting (before files open): `--video-time seconds` opens videos
+        // and audio paused at that time; `--video-editor-stub` (test mode)
+        // registers a stand-in editor so Open in Editor shows.
+        if let index = CommandLine.arguments.firstIndex(of: "--video-time"), CommandLine.arguments.indices.contains(index + 1),
+           let seconds = Double(CommandLine.arguments[index + 1]) {
+            VideoPane.scriptedTime = seconds
+        }
+        VideoEditorWindows.shared.register()
+        if AppState.isTesting, CommandLine.arguments.contains("--video-editor-stub") {
+            VideoEditorLauncher.handler = { url, _ in AgentMediaLoader.log("video editor stub opened \(url.lastPathComponent)") }
+        }
         buildMainMenu()
+        // `--timeline-harness file` / `--timeline-fixture N`: the timeline and inspector alone (see AGENTS.md).
+        if TimelineHarness.launchIfRequested() { return }
 
         let args = Array(CommandLine.arguments.dropFirst())
         var cliFiles: [String] = []
@@ -46,13 +59,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             cliFiles.append(arg)
         }
 
-        if !cliFiles.isEmpty {
+        if args.contains("--video-editor") {
+            // Scripting: the video editor alone (see EditorScripting).
+            if !cliFiles.isEmpty {
+                let controller = makeWindow()
+                for path in cliFiles { controller.open(url: URL(fileURLWithPath: path)) }
+            }
+            EditorScripting.run(args)
+        } else if !cliFiles.isEmpty {
             let controller = makeWindow()
             for path in cliFiles { controller.open(url: URL(fileURLWithPath: path)) }
         } else {
             restoreSession(savedWindows)
             restoreRecoveredDrafts()
-            if controllers.isEmpty { makeWindow() }
+            VideoEditorWindows.shared.restore()
+            if controllers.isEmpty && VideoEditorWindows.shared.controllers.isEmpty { makeWindow() }
         }
 
         // Test runs open behind whatever the user is working in, never taking focus.
@@ -182,7 +203,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let outPath = value(after: "--snapshot") {
             let delay = Double(value(after: "--snapshot-delay") ?? "") ?? 0.8
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [self] in
-                let targetWindow = args.contains("--settings") ? settings?.window : keyController?.window
+                let targetWindow = args.contains("--settings") ? settings?.window
+                    : args.contains("--video-editor") ? VideoEditorWindows.shared.snapshotWindow : keyController?.window
                 guard let window = targetWindow else { return }
                 // The window server's composite, so Liquid Glass and the
                 // background blur appear as on screen (an app may always
@@ -324,6 +346,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // windows are): 3D views show a still of their scene meanwhile.
         let restore = ModelSceneView.showStills(in: window)
         defer { restore() }
+        let restoreVideo = PlaybackStills.show(in: window)
+        defer { restoreVideo() }
         // kCGWindowListOptionIncludingWindow = 1 << 3; kCGWindowImageBoundsIgnoreFraming = 1 << 0
         return create(.null, 1 << 3, UInt32(window.windowNumber), 1)?.takeRetainedValue()
     }
@@ -363,7 +387,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     /// Flags whose next argument is a value, not a file to open.
-    static let valueFlags: Set<String> = ["--snapshot", "--snapshot-delay", "--wiki", "--ask", "--scroll", "--caret", "--assistant-model", "--theme", "--browse", "--view-zoom", "--view-caption", "--wiki-search", "--snapshot-frames", "--snapshot-interval", "--frame", "--transcript", "--swipe", "--mcp-servers", "--lightbox", "--agent-sheet", "--agents-dump", "--send", "--draft"]
+    static let valueFlags: Set<String> = EditorScripting.valueFlags.union(["--snapshot", "--snapshot-delay", "--wiki", "--ask", "--scroll", "--caret", "--assistant-model", "--theme", "--browse", "--view-zoom", "--view-caption", "--wiki-search", "--snapshot-frames", "--snapshot-interval", "--frame", "--transcript", "--swipe", "--mcp-servers", "--lightbox", "--agent-sheet", "--agents-dump", "--send", "--draft", "--video-time"])
+        .union(TimelineHarness.valueFlags)
 
     /// AppKit also delivers path-like launch arguments here, including flag
     /// values such as the --snapshot output path (which doesn't exist yet).
@@ -390,6 +415,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for controller in controllers where !controller.persistAllDrafts() {
             guard controller.resolveAllUnsavedChanges() else { return .terminateCancel }
         }
+        VideoEditorWindows.shared.prepareForQuit()
         if !controllers.isEmpty { sessionChanged() }
         return .terminateNow
     }
@@ -529,6 +555,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func openFolder(_ sender: Any?) {
         (keyController ?? makeWindow()).openFolder(sender)
+    }
+
+    /// File > New Video Project.
+    @objc func newVideoProject(_ sender: Any?) {
+        VideoEditorWindows.shared.newProject(workspace: keyController?.workspace?.root)
     }
 
     // MARK: - Recent files

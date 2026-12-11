@@ -251,8 +251,25 @@ final class CodeBackgroundLayoutManager: NSLayoutManager {
             NSGraphicsContext.current?.restoreGraphicsState()
             if embed.isVideo { Self.drawPlayBadge(centeredIn: drawRect) }
             if embed.isPDF { Self.drawPageBadge(pages: embed.pageCount, in: drawRect) }
+            if let duration = embed.duration { Self.drawDurationBadge(duration, in: drawRect) }
             if embed.isModel { Self.drawBadge("3D", in: drawRect) }
         }
+    }
+
+    /// A video's (or audio file's) length, in its lower-right corner.
+    private static func drawDurationBadge(_ seconds: Double, in rect: NSRect) {
+        let text = MediaThumbnail.format(seconds)
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold),
+            .foregroundColor: NSColor.white,
+        ]
+        let size = (text as NSString).size(withAttributes: attributes)
+        let badge = NSRect(x: rect.maxX - 8 - (ceil(size.width) + 14), y: rect.maxY - 8 - (size.height + 5),
+                           width: ceil(size.width) + 14, height: ceil(size.height) + 5)
+        guard badge.width < rect.width - 16, badge.height < rect.height - 16 else { return }
+        NSColor.black.withAlphaComponent(0.55).setFill()
+        NSBezierPath(roundedRect: badge, xRadius: badge.height / 2, yRadius: badge.height / 2).fill()
+        (text as NSString).draw(at: NSPoint(x: badge.minX + 7, y: badge.minY + 2.5), withAttributes: attributes)
     }
 
     /// A PDF's first page says it's a PDF, and how long, in its corner.
@@ -362,8 +379,11 @@ final class ImageEmbed: NSObject {
     let size: NSSize
     /// The file (or web image) shown, for the editor's image menu.
     let url: URL
-    /// A video's poster frame.
+    /// A video's poster frame (or an audio file's picture): it wears a
+    /// play button, and clicking it opens the file in the player.
     let isVideo: Bool
+    /// The video's or audio file's length, shown on a badge.
+    let duration: Double?
     /// A PDF's first page; clicking it opens the PDF.
     let isPDF: Bool
     /// The PDF's pages, shown on a badge when there's more than one.
@@ -371,11 +391,12 @@ final class ImageEmbed: NSObject {
     /// A 3D model's render; clicking it opens the model.
     let isModel: Bool
     init(image: NSImage, size: NSSize, url: URL, isVideo: Bool = false, isPDF: Bool = false, pageCount: Int = 1,
-         isModel: Bool = false) {
+         duration: Double? = nil, isModel: Bool = false) {
         self.image = image
         self.size = size
         self.url = url
         self.isVideo = isVideo
+        self.duration = duration
         self.isPDF = isPDF
         self.pageCount = pageCount
         self.isModel = isModel
@@ -534,7 +555,7 @@ final class MarkdownHighlighter {
         return result
     }
 
-    /// The local images and PDFs a note embeds (`![alt](path)` and `![[name]]`),
+    /// The local images, PDFs, videos and audio files a note embeds (`![alt](path)` and `![[name]]`),
     /// resolved with `resolveWiki` for wiki embeds; existing files only.
     static func embeddedImages(in text: String, from source: URL, resolveWiki: (String) -> URL?) -> [URL] {
         var urls: [URL] = []
@@ -554,7 +575,7 @@ final class MarkdownHighlighter {
         }
         var seen = Set<String>()
         return urls.filter { url in
-            FileManager.default.fileExists(atPath: url.path) && [.image, .pdf, .model].contains(FileKind.classify(url))
+            FileManager.default.fileExists(atPath: url.path) && [.image, .pdf, .video, .audio, .model].contains(FileKind.classify(url))
                 && seen.insert(url.standardizedFileURL.path).inserted
         }
     }
@@ -629,16 +650,23 @@ final class MarkdownHighlighter {
         if imagesInFlight.contains(key) { return .pending }
         guard FileManager.default.fileExists(atPath: key) else { return .failed }
         imagesInFlight.insert(key)
-        let isVideo = EmbeddedQuote.isVideo(url)
-        let finish = embedLoaded(key: key, url: url, isVideo: isVideo)
-        if isVideo {
-            // A video embeds as its poster frame (a media quote's preview).
-            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-            generator.appliesPreferredTrackTransform = true
-            generator.maximumSize = CGSize(width: 768, height: 768)
-            generator.generateCGImageAsynchronously(for: CMTime(seconds: 0.5, preferredTimescale: 600)) { image, _, _ in
-                DispatchQueue.main.async { finish(image) }
+        if MediaThumbnail.isMedia(url) {
+            // A video embeds as its poster frame (an audio file as its
+            // artwork or waveform), through the cached thumbnail pipeline,
+            // with its duration read off the main thread.
+            MediaThumbnail.loadDuration(url) { [weak self] seconds in
+                guard let self else { return }
+                let finish = self.embedLoaded(key: key, url: url, isVideo: true, duration: seconds)
+                guard seconds != nil else { finish(nil); return }
+                ImageLoader.shared.thumbnail(url, pixels: 768, completion: finish)
             }
+            return .pending
+        }
+        let finish = embedLoaded(key: key, url: url, isVideo: false)
+        if EmbeddedQuote.isVideo(url) {
+            // A movie AVFoundation can't open has no poster (said outside
+            // this highlight pass).
+            DispatchQueue.main.async { finish(nil) }
         } else if PDFThumbnail.isPDF(url) {
             // A PDF embeds as its first page, through the same cached
             // thumbnail pipeline, with its page count read off the main thread.
@@ -689,7 +717,7 @@ final class MarkdownHighlighter {
 
     /// Records a finished load (or failure) and asks for a re-render.
     /// `pdfPages` is set for a PDF: its page count.
-    private func embedLoaded(key: String, url: URL, isVideo: Bool, pdfPages: Int? = nil) -> (CGImage?) -> Void {
+    private func embedLoaded(key: String, url: URL, isVideo: Bool, pdfPages: Int? = nil, duration: Double? = nil) -> (CGImage?) -> Void {
         return { [weak self] cgImage in
             guard let self else { return }
             imagesInFlight.remove(key)
@@ -698,7 +726,7 @@ final class MarkdownHighlighter {
                                                   scale: NSScreen.main?.backingScaleFactor ?? 2)
                 let image = NSImage(cgImage: cgImage, size: size)
                 loadedEmbeds[key] = ImageEmbed(image: image, size: size, url: url, isVideo: isVideo,
-                                               isPDF: pdfPages != nil, pageCount: pdfPages ?? 1,
+                                               isPDF: pdfPages != nil, pageCount: pdfPages ?? 1, duration: duration,
                                                isModel: ModelFile.isModel(url))
             } else {
                 failedImagePaths.insert(key)

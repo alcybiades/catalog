@@ -355,6 +355,7 @@ enum EmbeddedQuote {
         let path = lower.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? lower
         let file = URL(fileURLWithPath: path.removingPercentEncoding ?? path)
         if isVideo(file) { return "film" }
+        if MediaThumbnail.isAudio(file) { return "waveform" }
         if PDFThumbnail.isPDF(file) { return "doc.richtext" }
         if ModelFile.isModel(file) { return "cube" }
         if isMedia(file) { return "photo" }

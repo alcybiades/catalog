@@ -43,6 +43,8 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
         outline.style = .plain
         outline.dataSource = self
         outline.delegate = self
+        outline.setDraggingSourceOperationMask(.copy, forLocal: false)
+        outline.setDraggingSourceOperationMask([.copy, .generic], forLocal: true)
         outline.target = self
         outline.action = #selector(clicked)
         outline.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
@@ -271,6 +273,10 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
     func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int { children(item).count }
     func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any { children(item)[index] }
     func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool { (item as? FileNode)?.isDirectory == true }
+    /// Rows drag out as file URLs: into Finder, other apps, or the video editor's media pool.
+    func outlineView(_ outlineView: NSOutlineView, pasteboardWriterForItem item: Any) -> NSPasteboardWriting? {
+        (item as? FileNode)?.url as NSURL?
+    }
     func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {
         SidebarRowView()
     }
@@ -284,6 +290,9 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
         case .folder: symbol = "folder"
         case .image: symbol = "photo"
         case .pdf: symbol = "doc.richtext"
+        case .video: symbol = "film"
+        case .audio: symbol = "waveform"
+        case .videoProject: symbol = "film.stack"
         case .model: symbol = "cube"
         default: symbol = "doc"
         }

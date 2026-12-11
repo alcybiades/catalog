@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 
 precondition(AppState.isTesting, "Compile with -D CATALOG_TESTING before running workspace tests")
 setbuf(stdout, nil)
@@ -1450,6 +1451,97 @@ do {
     let read = awaitTask { await tools.run("read_file", input: ["path": "Paper.pdf"]) }
     check("API: read_file returns a PDF as a document", read.content.first?["type"] as? String == "document" && !read.isError)
     check("context: a PDF tab names its file", AgentContext(kind: .pdf, title: "Paper.pdf", fileURL: paper, workingDirectory: fixture).label == "Paper.pdf")
+}
+
+// MARK: - Video and audio
+
+MainActor.assumeIsolated {
+    let clip = fixture.appendingPathComponent("Clip.mov")
+    check("video fixture written", writeFixtureMovie(clip, width: 320, height: 240, seconds: 3))
+    let phone = fixture.appendingPathComponent("Phone.mp4")
+    check("sideways video fixture written", writeFixtureMovie(phone, width: 320, height: 240, seconds: 1,
+                                                              transform: CGAffineTransform(rotationAngle: .pi / 2)))
+    let tone = fixture.appendingPathComponent("Tone.wav")
+    check("audio fixture written", writeFixtureTone(tone, seconds: 2))
+
+    // Classification: AVFoundation's movie types are video, sound files
+    // audio, .cve a video project; movies it can't open stay unsupported.
+    func kind(_ name: String) -> FileKind { FileKind.classify(URL(fileURLWithPath: "/x/\(name)")) }
+    check("videos classified", ["a.mov", "b.mp4", "c.m4v", "D.MP4", "e.mpg"].allSatisfy { kind($0) == .video } && FileKind.classify(clip) == .video)
+    check("audio classified", ["a.m4a", "b.mp3", "c.wav", "d.aiff", "e.aif", "f.caf"].allSatisfy { kind($0) == .audio })
+    check("video edit projects classified", kind("Cut.cve") == .videoProject && kind("CUT.CVE") == .videoProject)
+    check("unplayable movies and other files stay unsupported", kind("a.webm") == .unsupported && kind("b.mkv") == .unsupported
+          && kind("c.zip") == .unsupported && kind("d") == .unsupported)
+    check("images, PDFs and notes keep their kinds", kind("a.png") == .image && kind("b.pdf") == .pdf && kind("c.md") == .markdown && kind("d.gif") == .image)
+    check("video and audio play; nothing else does", FileKind.video.isPlayable && FileKind.audio.isPlayable
+          && !FileKind.pdf.isPlayable && !FileKind.videoProject.isPlayable && !FileKind.unsupported.isPlayable)
+    check("a Document for a video is a video tab", Document(url: clip).kind == .video && Document(url: tone).kind == .audio)
+    check("videos get the media menu", ImageClipboard.menuItems(for: clip).map(\.title) == ["Copy Video", "Copy as Embedded Quote", "Reveal in Finder"]
+          && ImageClipboard.menuItems(for: tone).first?.title == "Copy Audio")
+    check("video and audio quotes show a film and a waveform", EmbeddedQuote.symbolName(for: "Media/Clip.mov") == "film"
+          && EmbeddedQuote.symbolName(for: "Media/Tone.m4a") == "waveform")
+    let board = NSPasteboard(name: .init("catalog-video-test-\(UUID().uuidString)"))
+    check("Copy Video puts the file on the pasteboard", ImageClipboard.copy(file: clip, to: board)
+          && board.string(forType: .fileURL) == clip.absoluteString)
+    board.releaseGlobally()
+
+    // Embeds: a note embedding a video or audio file lists it, like images.
+    let note = fixture.appendingPathComponent("Clips.md")
+    let embedded = MarkdownHighlighter.embeddedImages(in: "![](Clip.mov)\n![[Tone.wav]]\n![](Missing.mp4)\n![](Clip.mov)", from: note) { _ in tone }
+    check("embedded videos and audio are found once, missing ones skipped", embedded.map(\.lastPathComponent) == ["Clip.mov", "Tone.wav"])
+    let embed = ImageEmbed(image: NSImage(size: NSSize(width: 4, height: 3)), size: NSSize(width: 4, height: 3), url: clip, isVideo: true, duration: 3)
+    check("a video embed carries its duration for the badge", embed.isVideo && embed.duration == 3 && !embed.isPDF)
+
+    // What the status line says, read asynchronously from the asset.
+    let info = awaitTask { try? await MediaInfo.load(AVURLAsset(url: clip)) }
+    check("video info: duration, size, rate, codec", info?.hasVideo == true && abs((info?.duration ?? 0) - 3) < 0.05
+          && info?.displaySize == CGSize(width: 320, height: 240) && info.flatMap(\.fps).map { abs($0 - 30) < 0.5 } == true
+          && info?.videoCodec == "H.264")
+    check("video status line", info?.status(name: "Clip.mov", bytes: 12_345)
+          == "Clip.mov · 0:03 · 320×240 · 30 fps · H.264 · \(ByteCountFormatter.string(fromByteCount: 12_345, countStyle: .file))")
+    let turned = awaitTask { try? await MediaInfo.load(AVURLAsset(url: phone)) }
+    check("phone footage's size is turned upright", turned?.displaySize == CGSize(width: 240, height: 320))
+    let sound = awaitTask { try? await MediaInfo.load(AVURLAsset(url: tone)) }
+    check("audio info: no picture, PCM at 44.1 kHz", sound?.hasVideo == false && sound?.hasAudio == true
+          && sound?.status(name: "Tone.wav", bytes: nil) == "Tone.wav · 0:02 · PCM · 44.1 kHz")
+    let junk = fixture.appendingPathComponent("Junk.mov")
+    try? Data("not a movie".utf8).write(to: junk)
+    check("a damaged movie fails to load (the player shows its error)", awaitTask { (try? await MediaInfo.load(AVURLAsset(url: junk))) == nil })
+    func code(_ text: String) -> FourCharCode { text.utf8.reduce(0) { $0 << 8 | FourCharCode($1) } }
+    check("codec names", MediaInfo.codecName(code("avc1")) == "H.264" && MediaInfo.codecName(code("hvc1")) == "HEVC"
+          && MediaInfo.codecName(code("apch")) == "ProRes 422 HQ" && MediaInfo.codecName(code("aac ")) == "AAC"
+          && MediaInfo.codecName(code("zzzz")) == "zzzz")
+    check("frame rates", MediaInfo.formatRate(29.97) == "29.97 fps" && MediaInfo.formatRate(25) == "25 fps" && MediaInfo.formatRate(23.976) == "23.98 fps")
+    check("display size turns with the transform", MediaInfo.displaySize(natural: CGSize(width: 1920, height: 1080),
+                                                                      transform: CGAffineTransform(rotationAngle: -.pi / 2)) == CGSize(width: 1080, height: 1920))
+
+    // Chase seeking: one seek in flight, always to the newest target.
+    var issued: [(Double, CMTime)] = []
+    var landing: [() -> Void] = []
+    var idle = 0
+    let chaser = SeekChaser { time, tolerance, done in issued.append((time.seconds, tolerance)); landing.append(done) }
+    chaser.onIdle = { idle += 1 }
+    chaser.chase(CMTime(seconds: 1, preferredTimescale: 600), exact: false)
+    chaser.chase(CMTime(seconds: 2, preferredTimescale: 600), exact: false)
+    chaser.chase(CMTime(seconds: 3, preferredTimescale: 600), exact: true)
+    check("chase: only one seek runs at a time", issued.count == 1 && issued[0].0 == 1 && chaser.target?.seconds == 3)
+    landing.removeFirst()()
+    check("chase: when it lands, the newest target goes next, skipping stale ones", issued.map(\.0) == [1, 3])
+    check("chase: fast targets tolerate nearby frames, slow ones are exact",
+          issued[0].1 == SeekChaser.fastTolerance && issued[1].1 == .zero)
+    check("chase: busy until the last seek lands", !chaser.isIdle && idle == 0)
+    landing.removeFirst()()
+    check("chase: idle after the last seek", chaser.isIdle && idle == 1 && issued.count == 2)
+
+    // The assistant hears which file is open.
+    check("context: a video tab names its file", AgentContext(kind: .video, title: "Clip.mov", fileURL: clip, workingDirectory: fixture).label == "Clip.mov"
+          && AgentContext(kind: .audio, title: "Tone.wav", fileURL: tone, workingDirectory: fixture).label == "Tone.wav")
+    check("the editor launcher is hidden until the editor registers", !VideoEditorLauncher.isAvailable)
+    var launched: URL?
+    VideoEditorLauncher.handler = { url, _ in launched = url }
+    VideoEditorLauncher.open(clip, from: nil)
+    check("the editor launcher calls the editor", VideoEditorLauncher.isAvailable && launched == clip)
+    VideoEditorLauncher.handler = nil
 }
 
 // MARK: - 3D models

@@ -74,19 +74,69 @@
   instances keep their own themes. `Support/Showcase/stage.sh [app] [shots]`
   tiles the four README showcase windows, optionally snapshotting each.
 - File kinds (`FileKind.classify`): Markdown and plain-text notes, images,
-  PDFs and 3D models (`ModelFormat`: OBJ, USD/USDA/USDC/USDZ, STL, PLY, Alembic,
-  glTF/GLB, `.blend`, and DAE/FBX, which show a notice) open in tabs; anything
-  else hands off to the system. A PDF path passed
-  at launch opens in a tab (PDFKit), and `--browse` on a folder of PDFs shows
-  their first pages. Generate fixture PDFs (CoreGraphics' PDF context, as the
-  tests do) rather than committing binaries; a damaged or password-protected
-  PDF shows its error or locked state. Model fixtures are generated too (see
-  `Support/ModelFixtures.swift`: OBJ with MTL and texture, ASCII STL and PLY,
-  glTF and GLB). A model tab takes `--model-wireframe`, `--model-no-grid` and
-  `--model-rotate` (test mode). SceneKit doesn't draw into a test window hidden
-  behind others, so snapshots cover each 3D view with an offscreen still. A
-  `.blend` converts through Blender when it's installed (test runs cache the
-  result in a temporary folder).
+  PDFs, video and audio (AVFoundation's types only; others such as WebM stay
+  unsupported) and 3D models (`ModelFormat`: OBJ, USD/USDA/USDC/USDZ, STL,
+  PLY, Alembic, glTF/GLB, `.blend`, and DAE/FBX, which show a notice) open in
+  tabs; video edit projects (`.cve`, `videoProject`) go to
+  `VideoEditorLauncher` (or a "not available" notice); anything else hands
+  off to the system. A PDF path passed at launch opens in a tab (PDFKit), and
+  `--browse` on a folder of PDFs shows their first pages. Generate fixture PDFs
+  (CoreGraphics' PDF context, as the tests do) rather than committing
+  binaries; a damaged or password-protected PDF shows its error or locked
+  state. Likewise generate fixture movies and tones with
+  `Support/TestFixtures/MediaFixtures.swift` (AVAssetWriter, AVAudioFile). A
+  video or audio path passed at launch opens in the player, paused;
+  `--video-time seconds` opens it at that time (for snapshots of a frame with
+  the controls showing), and `--video-editor-stub` (test mode) registers a
+  stand-in editor so the Open in Editor button shows (with
+  `CATALOG_MEDIA_LOG=path`, pressing it logs). A damaged movie shows its error;
+  a movie or audio file replaced on disk reloads in place. Test instances still
+  write thumbnails to the shared `Caches/com.grant.catalog/Thumbnails-v1`
+  (keyed by path, size and date), so touch a fixture to force a fresh one.
+  Model fixtures are generated too (see `Support/ModelFixtures.swift`: OBJ
+  with MTL and texture, ASCII STL and PLY, glTF and GLB). A model tab takes
+  `--model-wireframe`, `--model-no-grid` and `--model-rotate` (test mode).
+  SceneKit doesn't draw into a test window hidden behind others, so snapshots
+  cover each 3D view with an offscreen still. A `.blend` converts through
+  Blender when it's installed (test runs cache the result in a temporary
+  folder).
+- Video editor (test mode; see `EditorScripting`): `--video-editor <media or
+  .cve>` opens the editor window alone (snapshots capture it, or the viewer's
+  full-screen window). Once its media has loaded and a frame shows, these
+  run in the order given: `--editor-seek <frame>`, `--editor-play`,
+  `--editor-pause`, `--editor-rate <±1|2|4|8>` (shuttle), `--editor-wait
+  <seconds>`, `--editor-scrub <from>,<to>,<seconds>` (a synthetic scrub
+  through the transport, 120 steps a second), `--editor-apply '<EditCommand
+  JSON>'` (repeatable), `--editor-select <clip id|first|all>`,
+  `--editor-crop` (crop handles), `--editor-zoom fit|50|100|200`,
+  `--editor-fullscreen` (in test mode the full-screen window opens behind
+  others), `--editor-export <path>` (exports through the sheet),
+  `--editor-export-sheet` (shows it), `--editor-inspector-hidden`,
+  `--assistant-docked`, and for the timeline in the window
+  `--editor-timeline-zoom <pixels a second|fit>`, `--editor-timeline-scrub
+  <from>,<to>,<seconds>` (the ruler dragged with synthetic pointer events
+  through the timeline's own handlers, so through the transport),
+  `--editor-timeline-trim "<clip id>,head|tail,<frames>[,ripple]"` (a trim
+  left in progress) and `--editor-timeline-sweep` (the harness's sweep,
+  logged with `CATALOG_TIMELINE_LOG`), `--editor-send "Text"` (repeatable:
+  sends it from the window's assistant and waits for the reply); `--editor-quit-after
+  <seconds>` quits. `--editor-mcp-info <file>` writes the assistant tools'
+  MCP endpoint once the editor is ready (`url`, `port`, `token`, the
+  window's `context` summary, and the `claude`/`codex` arguments and
+  environment a run from it would use), so a script can drive the tools
+  over HTTP; `make test-editor-mcp` does that with curl (`EDITOR_MCP_ARGS="--snapshot path.png"` also captures the window after its batch). A test-mode HOME
+  has no Claude Code sign-in, so for a real agent run, run `claude` from
+  your own shell with those arguments against the test instance. With
+  `CATALOG_EDITOR_LOG=path` the editor logs one line per event (`frame`
+  presentation times and `drop`s while playing, `scrub` request → frame
+  latency per step, `seek`, `swap` edit → frame latency, `scrubaudio`
+  position → sound latency, `build` times, `main` stalls over 8 ms while
+  playing or scrubbing, `export`, `script` steps). `make benchmark-editor`
+  builds the app, generates a fixture project (1080p30 H.264 ×2 with a
+  dissolve and two layers, 4K HEVC) and runs these scenarios against the
+  budgets in `docs/video-editor.md`; `.build/tests/editor-benchmark
+  --fixtures <folder>` only writes the fixture project (`Benchmark.cve`,
+  fixed clip ids such as `clip-v2-overlay`) for UI checks.
 - A freshly built `dist/Catalog.app` lists `~/Documents` in its sidebar before
   any folder passed at launch opens, which can raise a privacy prompt; for
   automated checks, run its executable directly with `CATALOG_TEST_MODE=1` and
@@ -94,3 +144,31 @@
 - Open notes follow their files live: to check how an outside (assistant)
   edit animates in, launch on a fixture note with `--snapshot-frames`, wait
   for the first snapshot, then overwrite the fixture file from the shell.
+- Video editor timeline and inspector, without the editor window:
+  `--timeline-harness file.cve` (or a media file, which makes an untitled
+  project of it) opens a bare window with only the `TimelineView` above the
+  `InspectorView` on a headless session (no transport: the ruler sets the
+  playhead directly). `--timeline-fixture N` instead generates about N clips
+  over generated media (cached in `$TMPDIR/catalog-timeline-fixture-v2`):
+  picture with linked sound on V1/A1, overlays on V2, music on A2, gaps,
+  dissolves and dips, fades, a disabled clip (the 6th on V1) and an offline
+  one (the 3rd on V2). Scripting (test mode): `--timeline-zoom
+  pixelsPerSecond`, `--timeline-scroll seconds`, `--timeline-scroll-y
+  points`, `--timeline-playhead frame`, `--timeline-heights points` (every
+  track), `--timeline-tool blade`, `--timeline-select "0,3,t0"` (clips by
+  index across V1, V2…, A1, A2…, each by start; `tN` is a transition),
+  `--timeline-apply '<EditCommand JSON>'` (repeatable; applied
+  `--timeline-apply-delay` seconds after launch, default 1.5, then one a
+  second, animating as outside edits do; `$clipN`, `$transitionN`, `$mediaN`
+  and `$track:V2` stand for ids), `--timeline-drag "clip,frames[,tracks]"`
+  and `--timeline-trim "clip,head|tail,frames[,ripple]"` (a drag left in progress,
+  snapping, to snapshot the preview and snap line), `--timeline-size w,h`
+  and `--timeline-quit-after seconds`. The harness takes `--snapshot`,
+  `--snapshot-delay` (default 2), `--snapshot-frames` and
+  `--snapshot-interval` itself. `--timeline-sweep` runs a scripted
+  scroll-and-zoom sweep three seconds in (pans at fit, close and medium zoom,
+  zooms from the whole project to frames and back, a vertical scroll), and
+  with `CATALOG_TIMELINE_LOG=path` logs frame times, per-frame main-thread
+  work (layout plus Core Animation commit), slow renders, and main-thread
+  stalls over 8 ms (a watchdog thread), ending with p50/p95/max; the summary
+  also prints to stdout.
