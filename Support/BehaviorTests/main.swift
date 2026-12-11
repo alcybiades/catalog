@@ -95,7 +95,7 @@ do {
         return Int((seed >> 33) % UInt64(max(n, 1)))
     }
     let pieces = ["```\n", "~~~\n", "```", "```swift\n", "```py\n", "~~~json\n", "sh", "- item\n", "1. one\n",
-                  "  - [ ] task\n", "> quote *i*\n", "# Head\n", "text **b** `c` [l](x) [[w]]\n", "---\n", "\n",
+                  "  - [ ] task\n", "3. [x] done\n", "> quote *i*\n", "# Head\n", "text **b** `c` [l](x) [[w]]\n", "---\n", "\n",
                   "func f() {}\n", "import os\n", "{\"k\": 1}\n", "/* c", "*/", "\"\"\"", "# x\n",
                   "-", " ", "*", "`", "x", "\""]
     // NSGlyphInfo compares by identity; compare the glyph it draws.
@@ -1062,6 +1062,161 @@ do {
               !((narrow.layoutManager as? CodeBackgroundLayoutManager)?.setTableOffset(10, forTableAt: 0) ?? false))
     narrow.tableScrollers.update()
     checkTrue("a table that fits gets no scroll view", narrow.tableScrollers.scrollViews.isEmpty)
+}
+
+
+// MARK: Task list checkboxes
+
+do {
+    func item(_ line: String) -> String {
+        guard let item = TaskList.item(in: line) else { return "none" }
+        let ns = line as NSString
+        return "\(ns.substring(with: item.indent).count)|\(ns.substring(with: item.marker))|\(item.checked ? "x" : "o")|\(ns.substring(from: item.contentStart))"
+    }
+    check("task detection across markers, nesting and case",
+          ["- [ ] a", "* [x] b", "+ [X] c", "1. [ ] d", "12) [x] e", "    - [ ] f", "\t* [ ] g"].map(item).joined(separator: " / "),
+          "0|-|o|a / 0|*|x|b / 0|+|x|c / 0|1.|o|d / 0|12)|x|e / 4|-|o|f / 1|*|o|g")
+    check("non-task lines aren't tasks",
+          ["- [ ]a", "[ ] a", "- [x](https://example.com)", "text [ ] mid", "- [y] no", "-[ ] tight", "- [ ]"].map(item).joined(separator: " / "),
+          "none / none / none / none / none / none / none")
+
+    let source = "- [ ] one\n  * [X] two\n3. [ ] three\nA [ ] mid-sentence and [x](url)\n- [x](url)\n```\n- [ ] code\n```\n"
+    var tv = makeTV(source, caret: 0)
+    tv.rehighlight()
+    let ns = source as NSString
+    func box(_ needle: String) -> TaskBox? {
+        tv.textStorage?.attribute(.mdTask, at: ns.range(of: needle).location, effectiveRange: nil) as? TaskBox
+    }
+    checkTrue("task syntax draws as a box, checked or not",
+              box("- [ ] one")?.checked == false && box("* [X]")?.checked == true && box("3. [ ]")?.checked == false)
+    checkTrue("task syntax is concealed but its text isn't",
+              markerHidden(tv, ns.range(of: "[X]").location) && !markerHidden(tv, ns.range(of: "two").location))
+    checkTrue("brackets mid-sentence, links and code aren't tasks",
+              box("[ ] mid") == nil && box("[x](url)\n- ") == nil && box("- [x](url)") == nil && box("- [ ] code") == nil)
+    let checkedText = tv.textStorage?.attributes(at: ns.range(of: "two").location, effectiveRange: nil)
+    checkTrue("a checked item's text is dimmed and struck through",
+              (checkedText?[.strikethroughStyle] as? Int) == NSUnderlineStyle.single.rawValue
+                  && ((checkedText?[.foregroundColor] as? NSColor)?.alphaComponent ?? 1) < 1)
+    checkTrue("an unchecked item's text isn't struck through",
+              tv.textStorage?.attribute(.strikethroughStyle, at: ns.range(of: "one").location, effectiveRange: nil) == nil)
+
+    // Toggling: one undoable edit that leaves the caret and selection alone.
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.titled], backing: .buffered, defer: true)
+    tv = makeTV(source, caret: 0)
+    window.contentView = tv
+    tv.rehighlight()
+    let selection = NSRange(location: ns.range(of: "three").location + 1, length: 3)
+    tv.setSelectedRange(selection)
+    tv.toggleTask(syntaxAt: 0)
+    check("clicking a box checks the item", (tv.string as NSString).substring(to: 10), "- [x] one\n")
+    check("the check is named for undo", tv.undoManager?.undoActionName ?? "", "Check Item")
+    checkTrue("checking leaves the selection where it was", tv.selectedRange() == selection)
+    tv.toggleTask(syntaxAt: ns.range(of: "* [X]").location)
+    check("clicking a checked box unchecks it, whatever its case",
+          (tv.string as NSString).substring(with: NSRange(location: 10, length: 12)), "  * [ ] two\n")
+    check("the uncheck is named for undo", tv.undoManager?.undoActionName ?? "", "Uncheck Item")
+    checkTrue("unchecking leaves the selection where it was", tv.selectedRange() == selection)
+    tv.undoManager?.undo()
+    tv.undoManager?.undo()
+    check("undo restores the source exactly", tv.string, source)
+
+    // ⌘Return: every selected task, checked together unless all already are.
+    tv = makeTV("- [ ] a\n- [x] b\n* [ ] c\nplain", caret: 0)
+    tv.rehighlight()
+    tv.setSelectedRange(NSRange(location: 2, length: 18))
+    tv.toggleTaskMD(nil)
+    check("toggling selected lines checks them all", tv.string, "- [x] a\n- [x] b\n* [x] c\nplain")
+    checkTrue("toggling lines keeps their selection", tv.selectedRange() == NSRange(location: 2, length: 18))
+    tv.toggleTaskMD(nil)
+    check("toggling all-checked lines unchecks them", tv.string, "- [ ] a\n- [ ] b\n* [ ] c\nplain")
+    tv.setSelectedRange(NSRange(location: 26, length: 0))
+    tv.toggleTaskMD(nil)
+    check("toggling a plain line makes it a task", tv.string, "- [ ] a\n- [ ] b\n* [ ] c\n- [ ] plain")
+    tv = makeTV("- bullet\n```\n- [ ] code\n```", caret: 3)
+    tv.rehighlight()
+    tv.toggleTaskMD(nil)
+    check("toggling a bullet gives it a box", tv.string, "- [ ] bullet\n```\n- [ ] code\n```")
+    tv.setSelectedRange(NSRange(location: (tv.string as NSString).range(of: "code").location, length: 0))
+    tv.toggleTaskMD(nil)
+    check("toggling leaves code alone", tv.string, "- [ ] bullet\n```\n- [ ] code\n```")
+
+    // Hit-testing: the box toggles, the text beside it doesn't.
+    tv = makeTV("Intro\n\n- [ ] Buy milk\n", caret: 0)
+    tv.rehighlight()
+    tv.layoutManager?.ensureLayout(for: tv.textContainer!)
+    let syntax = (tv.string as NSString).range(of: "- [ ] ").location
+    let boxRect = tv.taskBoxViewRect(forSyntaxAt: syntax) ?? .zero
+    checkTrue("a task's box has a size", boxRect.width > 8 && boxRect.height == boxRect.width)
+    check("a click inside the box finds its task",
+          "\(tv.taskSyntax(atPoint: NSPoint(x: boxRect.midX, y: boxRect.midY))?.location ?? -1)", "\(syntax)")
+    let milk = tv.layoutManager!.boundingRect(forGlyphRange: tv.layoutManager!.glyphRange(
+        forCharacterRange: (tv.string as NSString).range(of: "milk"), actualCharacterRange: nil), in: tv.textContainer!)
+        .offsetBy(dx: tv.textContainerOrigin.x, dy: tv.textContainerOrigin.y)
+    checkTrue("a click on the text finds no box", tv.taskSyntax(atPoint: NSPoint(x: milk.midX, y: milk.midY)) == nil)
+    checkTrue("the box sits before the text, on its line",
+              boxRect.maxX < milk.minX && boxRect.midY > milk.minY && boxRect.midY < milk.maxY)
+
+    // Wrapped lines hang under the text, not the box; boxes share a column
+    // with bullets.
+    let long = "- bullet\n- [ ] " + String(repeating: "wrapping words ", count: 12) + "\n  - [ ] nested"
+    tv = makeTV(long, caret: 0)
+    tv.rehighlight()
+    let layout = tv.layoutManager!
+    layout.ensureLayout(for: tv.textContainer!)
+    func x(of index: Int) -> CGFloat {
+        let glyph = layout.glyphIndexForCharacter(at: index)
+        return layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minX + layout.location(forGlyphAt: glyph).x
+    }
+    let longNS = long as NSString
+    let firstWord = longNS.range(of: "wrapping").location
+    var secondLine = firstWord
+    let firstFragment = layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: firstWord), effectiveRange: nil)
+    while layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: secondLine), effectiveRange: nil) == firstFragment {
+        secondLine += 1
+    }
+    checkTrue("a long task wraps", secondLine < longNS.range(of: "\n  -").location)
+    checkTrue("wrapped lines align under the text", abs(x(of: secondLine) - x(of: firstWord)) < 0.5)
+    checkTrue("a task's text starts about where a bullet's does", abs(x(of: firstWord) - x(of: 2)) < 1.5)
+    let topBox = tv.taskBoxViewRect(forSyntaxAt: longNS.range(of: "- [ ] wrapping").location) ?? .zero
+    let bulletGlyph = layout.boundingRect(forGlyphRange: NSRange(location: layout.glyphIndexForCharacter(at: 0), length: 1),
+                                          in: tv.textContainer!)
+        .offsetBy(dx: tv.textContainerOrigin.x, dy: tv.textContainerOrigin.y)
+    checkTrue("a box centers on the bullets' column", abs(topBox.midX - bulletGlyph.midX) < 1)
+    let nestedBox = tv.taskBoxViewRect(forSyntaxAt: longNS.range(of: "- [ ] nested").location) ?? .zero
+    checkTrue("a nested box steps in", nestedBox.minX > topBox.minX + 4)
+    let originalSize = Theme.fontSize
+    Theme.fontSize = originalSize * 1.5
+    tv.rehighlight()
+    layout.ensureLayout(for: tv.textContainer!)
+    let biggerBox = tv.taskBoxViewRect(forSyntaxAt: longNS.range(of: "- [ ] wrapping").location) ?? .zero
+    Theme.fontSize = originalSize
+    checkTrue("boxes scale with the text", biggerBox.width >= topBox.width * 1.4 && biggerBox.width <= topBox.width * 1.6)
+
+    // Return continues a task, and ends the list on an empty one.
+    for (text, want) in [("- [x] done", "- [x] done\n- [ ] "), ("1. [ ] one", "1. [ ] one\n2. [ ] "),
+                         ("  * [X] deep", "  * [X] deep\n  * [ ] "), ("- [ ] a\n- [ ] ", "- [ ] a\n")] {
+        let tv = makeTV(text, caret: (text as NSString).length)
+        tv.rehighlight()
+        tv.insertNewline(nil)
+        check("Return after \(text.debugDescription)", tv.string, want)
+    }
+
+    // Typing `[] ` makes a task.
+    for (start, typed, want) in [("- ", "[] ", "- [ ] "), ("", "[] ", "- [ ] "), ("1. ", "[ ] ", "1. [ ] "),
+                                 ("  ", "[] ", "  - [ ] "), ("a ", "[] ", "a [] ")] {
+        let tv = makeTV(start, caret: (start as NSString).length)
+        for character in typed { type(tv, String(character)) }
+        check("typing \(typed.debugDescription) after \(start.debugDescription)", tv.string, want)
+    }
+
+    // Backspace at a task's text removes its box, as at a heading's.
+    tv = makeTV("- [ ] top\n  - [ ] nested", caret: 6)
+    tv.rehighlight()
+    tv.deleteBackward(nil)
+    check("backspace at a task's text clears its box", tv.string, "top\n  - [ ] nested")
+    tv.setSelectedRange(NSRange(location: (tv.string as NSString).range(of: "nested").location, length: 0))
+    tv.deleteBackward(nil)
+    check("backspace at a nested task's text clears its prefix", tv.string, "top\nnested")
 }
 
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILURES")
