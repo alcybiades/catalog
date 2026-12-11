@@ -9,13 +9,15 @@ import SwiftUI
 /// transparent titlebar with the native window buttons, the theme's
 /// backdrop, every theme.
 ///
-/// Menu commands arrive through the responder chain. Clip-level ones
-/// (`splitClips:`, `rippleDelete:`, `addTransition:`, `linkClips:`,
-/// `unlinkClips:`, `duplicate:`, `delete:`, `cut:`, `copy:`, `paste:`,
-/// `selectAll:`) reach the timeline first when it has focus; this
-/// controller handles them otherwise, from the session's selection and
-/// playhead. `zoomTimelineIn:`, `zoomTimelineOut:` and `zoomTimelineToFit:`
-/// are forwarded to the timeline view when it implements them.
+/// Menu commands arrive through the responder chain. The timeline's
+/// (`TimelineView`'s responder actions: `splitAtPlayhead:`, `delete:`,
+/// `rippleDelete:`, `addTransition:`, `toggleLink:`, `toggleClipEnabled:`,
+/// `duplicate:`, `cut:`, `copy:`, `paste:`, `selectAll:`,
+/// `toggleSnapping:`, `selectTool:`, `zoomTimelineIn:/Out:/ToFit:`) are
+/// implemented once, there: when the focus is elsewhere (the viewer, the
+/// pool, the assistant) the window hands them to the timeline
+/// (`supplementalTarget`), so they act the same wherever the focus is.
+/// Keys are `EditorKeys`.
 final class VideoEditorWindowController: NSWindowController, NSWindowDelegate, NSSplitViewDelegate {
     let session: EditorSession
     let engine: PlaybackEngine
@@ -145,6 +147,7 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate, N
         toolbar.onExport = { [weak self] in self?.exportVideo(nil) }
         toolbar.onAssistant = { [weak self] in self?.toggleAgent(nil) }
         toolbar.onAction = { [weak self] selector in self?.send(selector) }
+        timeline.onZoomChange = { [weak self] in self?.updateZoomButtons() }
         notice.onDismiss = { [weak self] in self?.session.notice = nil }
         viewer.onExitFullScreen = { [weak self] in self?.restoreViewer() }
 
@@ -239,10 +242,14 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate, N
         let saved = AppState.defaults.dictionary(forKey: Self.splitKey) as? [String: Double] ?? [:]
         let height = mainSplit.bounds.height, width = upperSplit.bounds.width
         mainSplit.setPosition(height * (saved["top"] ?? 0.56), ofDividerAt: 0)
+        // Each divider is limited by the other's pane (the viewer keeps 360
+        // points): place the inspector's, then the pool's, then the
+        // inspector's again, so neither starts squeezed by the views'
+        // initial frames.
+        let inspectorX = width - max(240, width * (saved["inspector"] ?? 0.22))
+        if !inspector.isHidden { upperSplit.setPosition(inspectorX, ofDividerAt: 1) }
         upperSplit.setPosition(max(200, width * (saved["pool"] ?? 0.24)), ofDividerAt: 0)
-        if !inspector.isHidden {
-            upperSplit.setPosition(width - max(240, width * (saved["inspector"] ?? 0.22)), ofDividerAt: 1)
-        }
+        if !inspector.isHidden { upperSplit.setPosition(inspectorX, ofDividerAt: 1) }
         mainSplit.needsDisplay = true
         upperSplit.needsDisplay = true
     }
@@ -479,15 +486,21 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate, N
 
     // MARK: Keys
 
+    /// Keys no view took (the pool, a button, the window itself): the editor's keys still work.
     override func keyDown(with event: NSEvent) {
-        if !TransportKeys.handle(event, session: session, engine: engine, fullScreen: { [weak self] in self?.viewer.toggleFullScreen() }) {
+        if !EditorKeys.handle(event, session: session, fullScreen: { [weak self] in self?.viewer.toggleFullScreen() }, from: self) {
             super.keyDown(with: event)
         }
     }
 
     /// Sends an action down the responder chain from the window's first responder.
     func send(_ selector: Selector) {
-        NSApp.sendAction(selector, to: nil, from: self)
+        EditorKeys.send(selector, from: self)
+    }
+
+    private func updateZoomButtons() {
+        toolbar.setZoom(canZoomIn: timeline.validate(#selector(TimelineView.zoomTimelineIn(_:))),
+                        canZoomOut: timeline.validate(#selector(TimelineView.zoomTimelineOut(_:))))
     }
 
     // MARK: Documents
@@ -586,81 +599,6 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate, N
     @objc func undo(_ sender: Any?) { if session.canUndo { session.undo() } else { NSSound.beep() } }
     @objc func redo(_ sender: Any?) { if session.canRedo { session.redo() } else { NSSound.beep() } }
 
-    @objc func cut(_ sender: Any?) { run { try self.session.cutSelection() } }
-    @objc func copy(_ sender: Any?) { if !session.copySelection() { NSSound.beep() } }
-    @objc func paste(_ sender: Any?) { run { if try self.session.paste() == nil { NSSound.beep() } } }
-    @objc func delete(_ sender: Any?) { deleteSelection(ripple: false) }
-    @objc func rippleDelete(_ sender: Any?) { deleteSelection(ripple: true) }
-
-    @objc override func selectAll(_ sender: Any?) {
-        let project = session.project
-        session.selection.clips = Set(project.trackAddresses.flatMap { project[track: $0].clips.map(\.id) })
-    }
-
-    @objc func duplicate(_ sender: Any?) {
-        guard !session.selection.clips.isEmpty else { NSSound.beep(); return }
-        run { try self.session.apply(.duplicateClips(ids: Array(self.session.selection.clips))) }
-    }
-
-    private func deleteSelection(ripple: Bool) {
-        guard !session.selection.clips.isEmpty else { NSSound.beep(); return }
-        run { try self.session.apply(.deleteClips(ids: Array(self.session.selection.clips), ripple: ripple)) }
-    }
-
-    // MARK: Timeline menu (fallbacks when the timeline doesn't have focus)
-
-    @objc func splitClips(_ sender: Any?) {
-        let ids = session.selection.clips.isEmpty ? nil : Array(session.selection.clips)
-        run { try self.session.apply(.splitClips(atFrame: self.session.playhead, ids: ids)) }
-    }
-
-    @objc func addTransition(_ sender: Any?) {
-        // The cut nearest the playhead on a track holding a selected clip (else any track).
-        let project = session.project
-        let playhead = session.playhead
-        var best: (track: Track, left: Clip, right: Clip, distance: Int)?
-        for address in project.trackAddresses {
-            let track = project[track: address]
-            guard !track.locked else { continue }
-            let relevant = session.selection.clips.isEmpty || track.clips.contains { session.selection.clips.contains($0.id) }
-            guard relevant else { continue }
-            for (left, right) in zip(track.clips, track.clips.dropFirst()) where left.end == right.start {
-                if !session.selection.clips.isEmpty, !session.selection.clips.contains(left.id), !session.selection.clips.contains(right.id) { continue }
-                let distance = abs(right.start - playhead)
-                if best == nil || distance < best!.distance { best = (track, left, right, distance) }
-            }
-        }
-        guard let best else { session.notice = "No cut to add a transition to: place the playhead near a cut between two adjacent clips."; return }
-        let duration = Timecode.nominal(project.settings.fps)
-        run { try self.session.apply(.addTransition(track: best.track.id, leftClip: best.left.id, rightClip: best.right.id, duration: duration)) }
-    }
-
-    @objc func linkClips(_ sender: Any?) {
-        guard session.selection.clips.count >= 2 else { NSSound.beep(); return }
-        run { try self.session.apply(.link(ids: Array(self.session.selection.clips))) }
-    }
-
-    @objc func unlinkClips(_ sender: Any?) {
-        guard !session.selection.clips.isEmpty else { NSSound.beep(); return }
-        run { try self.session.apply(.unlink(ids: Array(self.session.selection.clips))) }
-    }
-
-    @objc func toggleSnapping(_ sender: Any?) { session.snapping.toggle() }
-
-    @objc func selectTool(_ sender: Any?) {
-        guard let item = sender as? NSMenuItem else { return }
-        session.tool = item.tag == 1 ? .blade : .selection
-    }
-
-    @objc func zoomTimelineIn(_ sender: Any?) { forwardToTimeline(#selector(zoomTimelineIn(_:)), sender) }
-    @objc func zoomTimelineOut(_ sender: Any?) { forwardToTimeline(#selector(zoomTimelineOut(_:)), sender) }
-    @objc func zoomTimelineToFit(_ sender: Any?) { forwardToTimeline(#selector(zoomTimelineToFit(_:)), sender) }
-
-    /// The timeline's zoom is its own: hand it the action if it takes it.
-    private func forwardToTimeline(_ selector: Selector, _ sender: Any?) {
-        if timeline.responds(to: selector) { timeline.perform(selector, with: sender) } else { NSSound.beep() }
-    }
-
     private func run(_ edit: @escaping () throws -> Void) {
         do { try edit() } catch {
             session.notice = (error as? EditError)?.message ?? error.localizedDescription
@@ -670,7 +608,6 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate, N
 
 extension VideoEditorWindowController: NSMenuItemValidation {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        let hasClips = !session.selection.clips.isEmpty
         let editable = !session.isReadOnly
         switch item.action {
         case #selector(undo(_:)):
@@ -679,22 +616,6 @@ extension VideoEditorWindowController: NSMenuItemValidation {
         case #selector(redo(_:)):
             item.title = session.redoActionName.map { "Redo \($0)" } ?? "Redo"
             return session.canRedo && editable
-        case #selector(cut(_:)), #selector(delete(_:)), #selector(rippleDelete(_:)), #selector(duplicate(_:)), #selector(unlinkClips(_:)):
-            return hasClips && editable
-        case #selector(copy(_:)):
-            return hasClips
-        case #selector(paste(_:)):
-            return editable && NSPasteboard.general.data(forType: EditorSession.clipboardType) != nil
-        case #selector(linkClips(_:)):
-            return session.selection.clips.count >= 2 && editable
-        case #selector(splitClips(_:)), #selector(addTransition(_:)):
-            return editable && session.project.duration > 0
-        case #selector(toggleSnapping(_:)):
-            item.state = session.snapping ? .on : .off
-            return true
-        case #selector(selectTool(_:)):
-            item.state = (item.tag == 1) == (session.tool == .blade) ? .on : .off
-            return true
         case #selector(revertDocumentToSaved(_:)):
             return session.fileURL != nil && editable
         case #selector(saveDocument(_:)), #selector(saveDocumentAs(_:)):
@@ -707,8 +628,6 @@ extension VideoEditorWindowController: NSMenuItemValidation {
         case #selector(toggleInspector(_:)):
             item.title = inspector.isHidden ? "Show Inspector" : "Hide Inspector"
             return true
-        case #selector(zoomTimelineIn(_:)), #selector(zoomTimelineOut(_:)), #selector(zoomTimelineToFit(_:)):
-            return timeline.responds(to: item.action!)
         default:
             return true
         }
@@ -718,32 +637,25 @@ extension VideoEditorWindowController: NSMenuItemValidation {
 /// The editor's window. Some editor shortcuts are taken by other menus in
 /// the note editor (⌘B is Bold, ⌘T New Note, ⌘L Search Wikipedia, ⌘= and
 /// ⌘− the text size); here they go to the editor's commands first, unless a
-/// text field is being edited.
+/// text field is being edited (`EditorKeys.shortcuts`). The timeline's
+/// actions reach it from wherever the focus is (`supplementalTarget`).
 final class VideoEditorWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 
-    static let shortcuts: [(key: String, modifiers: NSEvent.ModifierFlags, action: Selector)] = [
-        ("b", [.command], #selector(VideoEditorWindowController.splitClips(_:))),
-        ("t", [.command], #selector(VideoEditorWindowController.addTransition(_:))),
-        ("l", [.command], #selector(VideoEditorWindowController.linkClips(_:))),
-        ("l", [.command, .shift], #selector(VideoEditorWindowController.unlinkClips(_:))),
-        ("=", [.command], #selector(VideoEditorWindowController.zoomTimelineIn(_:))),
-        ("+", [.command], #selector(VideoEditorWindowController.zoomTimelineIn(_:))),
-        ("-", [.command], #selector(VideoEditorWindowController.zoomTimelineOut(_:))),
-        ("e", [.command, .shift], #selector(VideoEditorWindowController.exportVideo(_:))),
-        ("i", [.command, .option], #selector(VideoEditorWindowController.toggleInspector(_:))),
-    ]
-
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if !(firstResponder is NSText) {
-            let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
-            let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
-            if let shortcut = Self.shortcuts.first(where: { $0.key == key && $0.modifiers == modifiers }) {
-                return NSApp.sendAction(shortcut.action, to: nil, from: self)
-            }
-        }
+        if EditorKeys.performShortcut(event, in: self) { return true }
         return super.performKeyEquivalent(with: event)
+    }
+
+    /// The timeline's actions when the focus is in another part of the
+    /// window: one implementation, whichever part has focus.
+    override func supplementalTarget(forAction action: Selector, sender: Any?) -> Any? {
+        if let timeline = (windowController as? VideoEditorWindowController)?.timeline, timeline.responds(to: action),
+           TimelineView.commandActions.contains(action) {
+            return timeline
+        }
+        return super.supplementalTarget(forAction: action, sender: sender)
     }
 
     // NSWindow answers undo: and redo: from its own undo manager; the editor's live in its session.

@@ -343,7 +343,6 @@ final class PlaybackEngine: NSObject, EditorTransport {
                                 let activeNow = activeOutput.itemTime(forHostTime: now).seconds
                                 let at = now + (target.seconds - activeNow) / rate
                                 let prepared = now - started
-                                EditorLog.shared.log("swapstep", "prerolled=\(EditorLog.ms(prepared)) spare=\(EditorLog.ms(at - now))")
                                 guard at - now > 0.008 else {
                                     // Prerolling took longer than the lead: try again further ahead.
                                     self.swapLead = min(1.0, max(self.swapLead * 2, prepared * 2))
@@ -866,7 +865,6 @@ private final class Lane {
         var fired = false
         status = item.observe(\.status, options: [.initial, .new]) { item, _ in
             guard item.status == .readyToPlay else { return }
-            EditorLog.shared.log("swapstep", "itemready")
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard !fired else { return }

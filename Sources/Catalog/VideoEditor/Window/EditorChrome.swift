@@ -89,7 +89,9 @@ final class EditorTopBar: NSView {
 }
 
 /// The strip over the timeline: the tool (Selection, Blade), snapping,
-/// undo and redo, timeline zoom, then Export and the assistant.
+/// undo and redo, timeline zoom, then Export and the assistant. Tool and
+/// snapping are the session's (the timeline, menus and keys share them);
+/// zoom acts on the timeline and its buttons follow its limits.
 final class EditorToolbarStrip: NSView {
     static let height: CGFloat = 36
     let session: EditorSession
@@ -221,9 +223,15 @@ final class EditorToolbarStrip: NSView {
     @objc private func snapTapped() { session.snapping = snapButton.state == .on }
     @objc private func undoTapped() { session.undo() }
     @objc private func redoTapped() { session.redo() }
-    @objc private func zoomOutTapped() { onAction?(#selector(VideoEditorWindowController.zoomTimelineOut(_:))) }
-    @objc private func zoomInTapped() { onAction?(#selector(VideoEditorWindowController.zoomTimelineIn(_:))) }
-    @objc private func zoomFitTapped() { onAction?(#selector(VideoEditorWindowController.zoomTimelineToFit(_:))) }
+    @objc private func zoomOutTapped() { onAction?(#selector(TimelineView.zoomTimelineOut(_:))) }
+    @objc private func zoomInTapped() { onAction?(#selector(TimelineView.zoomTimelineIn(_:))) }
+    @objc private func zoomFitTapped() { onAction?(#selector(TimelineView.zoomTimelineToFit(_:))) }
+
+    /// The timeline's zoom limits, as it reports them.
+    func setZoom(canZoomIn: Bool, canZoomOut: Bool) {
+        zoomIn.isEnabled = canZoomIn
+        zoomOut.isEnabled = canZoomOut
+    }
     @objc private func exportTapped() { onExport?() }
     @objc private func assistantTapped() { onAssistant?() }
 }

@@ -215,6 +215,11 @@ final class TimelineClipArea: NSView {
                 place(clip, key: clip.id, row: row, kind: row.kind, locked: track.locked, ghost: false)
             }
         }
+        // Clips a ripple brings into view.
+        for (clip, address) in preview.shifted where !seen.contains(clip.id) {
+            guard let row = layout.row(address), row.maxY > scrollY, row.y < scrollY + height else { continue }
+            place(clip, key: clip.id, row: row, kind: address.kind, locked: project[track: address].locked, ghost: false)
+        }
         // Clips being dragged, at their preview places (copies when Option-dragging).
         for (clip, address) in preview.placed {
             guard let row = layout.row(address), row.maxY > scrollY, row.y < scrollY + height else { continue }
@@ -455,5 +460,7 @@ struct TimelineDragPreview {
     var duplicate = false
     /// Clips drawn changed in place (trims, fades).
     var adjusted: [String: Clip] = [:]
+    /// Clips a ripple moves, with their tracks: drawn even if they were off screen.
+    var shifted: [(Clip, TrackAddress)] = []
     var transitionDuration: [String: Int] = [:]
 }

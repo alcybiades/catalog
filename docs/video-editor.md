@@ -348,7 +348,11 @@ swapped for originals at rest and on export.
     start; there are no markers yet. Playback pages the view when the
     playhead nears its edge. Changes from elsewhere (undo, the assistant,
     the file, `--timeline-apply`) animate for 0.22 s; the view's own
-    gestures don't.
+    gestures don't, nor do a gesture's edits from elsewhere
+    (`ProjectChange.gesture`: an inspector slider or viewer drag inside an
+    undo group). A ripple trim previews the reducer's result live, so
+    later clips (and those on linked tracks) slide as the edge moves. Clip
+    names keep clear of the fade handles.
 - **ViewerView**: the program monitor with transport, timecode, zoom-to-fit,
   full screen; on-screen crop and transform handles for the selected clip.
 - **MediaPoolView**: grid of imported media with thumbnails and durations;
@@ -371,14 +375,38 @@ swapped for originals at rest and on export.
   strip, `ExportSheetController`, `VideoEditorWindows` (one window per
   project, `VideoEditorLauncher`, session restore), `EditorAssistantContext`
   (`AgentContext.Kind.videoProject`) and `EditorScripting` (test mode).
+  The timeline fills the lower area under the toolbar strip; the inspector
+  is the collapsible column right of the viewer (one scrolling column at
+  that width).
+- **Commands and keys, as integrated.** The timeline's responder actions
+  are the only implementation of the clip commands: `cut:`, `copy:`,
+  `paste:`, `delete:`, `rippleDelete:`, `duplicate:`, `selectAll:`,
+  `splitAtPlayhead:`, `addTransition:`, `toggleLink:`, `toggleClipEnabled:`,
+  `toggleSnapping:`, `selectTool:` (tag 0/1), `zoomTimelineIn:/Out:/ToFit:`
+  (`TimelineView.commandActions`). When the viewer, pool or assistant has
+  focus, `VideoEditorWindow.supplementalTarget` hands them to the timeline,
+  so the Timeline and Edit menus, toolbar, context menus and keys act the
+  same anywhere. Tool and snapping live on the session (one source for the
+  toolbar, menus, keys and timeline); the toolbar's zoom buttons follow the
+  timeline's limits (`onZoomChange`). Keys are `EditorKeys`: the
+  transport's (`TransportKeys`: Space, J/K/L, ←/→, ⇧←/⇧→, ↑/↓ cuts,
+  Home/End, F) plus ⌫ delete, ⇧⌫ ripple delete, A/B tools, N snapping, D
+  enable/disable, ⇧Z fit, Esc deselect (timeline), for whichever of the
+  timeline, viewer or window has focus; the pool keeps ⌫ for removing
+  media. ⌘B split, ⌘T transition, ⌘L link/unlink, ⌘D duplicate, ⌘=/⌘−
+  zoom, ⇧⌘E export, ⌥⌘I inspector are matched before the menus
+  (`EditorKeys.shortcuts`); ⌘Z/⇧⌘Z, ⌘X/C/V, ⌘A come from the Edit menu. A
+  text field being edited (inspector, assistant) takes its keys first.
 - **InspectorView**: numeric and slider editing of the selected clip.
   As built: project settings (resolution, frame rate with a confirmation
   when clips would be re-timed) with nothing selected; position, zoom,
   rotation, crop, opacity, fades, volume (dB) and enabled for clips (shared
   values across several, "—" where they differ, each with a reset); kind
   and length for a transition. Fields drag to scrub (Shift fine, Option
-  coarse) or take typed values; a drag or slider is one undo step. Sections
-  flow into columns when the view is wider than tall.
+  coarse) or take typed values; a drag or slider is one undo step (an undo
+  group), applied at pointer rate through the engine's in-place update.
+  Sections flow into columns when the view is wide and short, else stack
+  in one column that scrolls under the title.
 - Styled with `WikiTheme` like the rest of the app, in every theme.
 
 ## Assistant (agents drive the editor)

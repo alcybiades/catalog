@@ -6,8 +6,15 @@ import Observation
 /// crop, opacity, fades and volume for clips (shared values for several,
 /// "—" where they differ); kind and length for a transition. Every field
 /// scrubs by dragging and takes typed values; a drag is one undo step.
+///
+/// Sections flow into columns when the view is wide and short (under a
+/// timeline, in the harness); in a narrow panel (the editor window's,
+/// beside the viewer) they stack in one column that scrolls under the
+/// fixed title.
 final class InspectorView: NSView, ThemeRefreshing {
     let session: EditorSession
+    private let scrollView = NSScrollView()
+    private let content = InspectorContentView()
 
     private var subject: InspectorSubject = .project
     private var structure = ""
@@ -40,6 +47,15 @@ final class InspectorView: NSView, ThemeRefreshing {
         subtitleLabel.lineBreakMode = .byTruncatingTail
         addSubview(titleLabel)
         addSubview(subtitleLabel)
+        scrollView.drawsBackground = false
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.scrollerStyle = .overlay
+        scrollView.verticalScrollElasticity = .allowed
+        scrollView.contentView.drawsBackground = false
+        scrollView.documentView = content
+        addSubview(scrollView)
         setAccessibilityRole(.group)
         setAccessibilityLabel("Inspector")
         applyTheme()
@@ -128,7 +144,7 @@ final class InspectorView: NSView, ThemeRefreshing {
         case .clips(let ids): buildClips(ClipInspection(project: session.project, ids: ids), single: ids.count == 1)
         case .transition: buildTransition()
         }
-        for section in sections { addSubview(section) }
+        for section in sections { content.addSubview(section) }
         needsLayout = true
     }
 
@@ -426,25 +442,35 @@ final class InspectorView: NSView, ThemeRefreshing {
         let width = bounds.width, height = bounds.height
         titleLabel.frame = NSRect(x: 12, y: 8, width: width - 24, height: 18)
         subtitleLabel.frame = NSRect(x: 12, y: 26, width: width - 24, height: 15)
+        let available = max(0, height - Self.headerHeight)
+        scrollView.frame = NSRect(x: 0, y: Self.headerHeight, width: width, height: available)
         // Sections flow into columns when the view is wider than tall (under a timeline).
         // Greedily: a section that doesn't fit below the last starts a new column.
+        // One column (a narrow panel) scrolls instead.
         let maxColumns = max(1, Int(width / Self.columnWidth))
         var placement: [(column: Int, y: CGFloat)] = []
-        var column = 0, y = Self.headerHeight
+        var column = 0, y: CGFloat = 0
         for section in sections {
-            if y + section.height > height, y > Self.headerHeight, column + 1 < maxColumns {
+            if y + section.height > available, y > 0, column + 1 < maxColumns {
                 column += 1
-                y = Self.headerHeight
+                y = 0
             }
             placement.append((column, y))
             y += section.height
         }
         let columns = (placement.map(\.column).max() ?? 0) + 1
-        let columnWidth = columns == 1 ? min(width, max(Self.columnWidth, width)) : min(width / CGFloat(columns), Self.columnWidth * 1.25)
+        let contentHeight = zip(sections, placement).map { $1.y + $0.height }.max() ?? 0
+        let columnWidth = columns == 1 ? width : min(width / CGFloat(columns), Self.columnWidth * 1.25)
+        content.frame = NSRect(x: 0, y: 0, width: width, height: max(available, contentHeight + 8))
         for (section, place) in zip(sections, placement) {
             section.frame = NSRect(x: CGFloat(place.column) * columnWidth, y: place.y, width: columnWidth, height: section.height)
         }
     }
+}
+
+/// The scrolling page of sections.
+final class InspectorContentView: NSView {
+    override var isFlipped: Bool { true }
 }
 
 /// A titled group of rows.
@@ -534,13 +560,17 @@ final class InspectorFieldRow: NSView {
     override func layout() {
         super.layout()
         let w = bounds.width, h = bounds.height
-        label.frame = NSRect(x: 12, y: (h - 15) / 2, width: 68, height: 15)
-        field.frame = NSRect(x: 82, y: 2, width: 70, height: h - 4)
-        unit.frame = NSRect(x: 155, y: (h - 13) / 2, width: 22, height: 13)
+        // Narrow (a side panel): tighter label and field columns, so the slider keeps room.
+        let narrow = w < 300
+        let labelWidth: CGFloat = narrow ? 58 : 68, fieldWidth: CGFloat = narrow ? 62 : 70
+        label.frame = NSRect(x: 12, y: (h - 15) / 2, width: labelWidth, height: 15)
+        field.frame = NSRect(x: 14 + labelWidth, y: 2, width: fieldWidth, height: h - 4)
+        unit.frame = NSRect(x: field.frame.maxX + 3, y: (h - 13) / 2, width: 22, height: 13)
         let right = w - (resetButton == nil ? 10 : 28)
         if let slider {
-            slider.isHidden = right - 180 < 30
-            slider.frame = NSRect(x: 180, y: (h - 16) / 2, width: max(0, right - 180), height: 16)
+            let x = unit.frame.maxX + 3
+            slider.isHidden = right - x < 30
+            slider.frame = NSRect(x: x, y: (h - 16) / 2, width: max(0, right - x), height: 16)
         }
         resetButton?.frame = NSRect(x: w - 24, y: (h - 16) / 2, width: 16, height: 16)
     }

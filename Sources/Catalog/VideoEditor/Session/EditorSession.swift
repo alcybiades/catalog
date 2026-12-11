@@ -31,6 +31,9 @@ struct ProjectChange: Sendable {
     let reason: Reason
     /// The undo name of the step ("Ripple Delete", "Assistant Edit").
     let actionName: String
+    /// One of a gesture's edits (an undo group is open: a slider, a viewer
+    /// drag): views follow it at once instead of animating.
+    var gesture = false
 }
 
 /// The editor's one mutable hub: the project, its file, undo, selection,
@@ -227,7 +230,8 @@ final class EditorSession {
         let old = project
         project = new
         revision += 1
-        let change = ProjectChange(old: old, new: new, diff: diff ?? ProjectDiff(from: old, to: new), reason: reason, actionName: actionName)
+        let change = ProjectChange(old: old, new: new, diff: diff ?? ProjectDiff(from: old, to: new), reason: reason, actionName: actionName,
+                                   gesture: reason == .edit && undoGroup != nil)
         pruneSelection()
         lastChange = change
         for continuation in subscribers.values { continuation.yield(change) }

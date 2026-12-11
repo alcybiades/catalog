@@ -112,7 +112,13 @@
   `--editor-fullscreen` (in test mode the full-screen window opens behind
   others), `--editor-export <path>` (exports through the sheet),
   `--editor-export-sheet` (shows it), `--editor-inspector-hidden`,
-  `--assistant-docked`; `--editor-quit-after <seconds>` quits. With
+  `--assistant-docked`, and for the timeline in the window
+  `--editor-timeline-zoom <pixels a second|fit>`, `--editor-timeline-scrub
+  <from>,<to>,<seconds>` (the ruler dragged with synthetic pointer events
+  through the timeline's own handlers, so through the transport),
+  `--editor-timeline-trim "<clip id>,head|tail,<frames>[,ripple]"` (a trim
+  left in progress) and `--editor-timeline-sweep` (the harness's sweep,
+  logged with `CATALOG_TIMELINE_LOG`); `--editor-quit-after <seconds>` quits. With
   `CATALOG_EDITOR_LOG=path` the editor logs one line per event (`frame`
   presentation times and `drop`s while playing, `scrub` request → frame
   latency per step, `seek`, `swap` edit → frame latency, `scrubaudio`
@@ -147,7 +153,7 @@
   `--timeline-apply-delay` seconds after launch, default 1.5, then one a
   second, animating as outside edits do; `$clipN`, `$transitionN`, `$mediaN`
   and `$track:V2` stand for ids), `--timeline-drag "clip,frames[,tracks]"`
-  and `--timeline-trim "clip,head|tail,frames"` (a drag left in progress,
+  and `--timeline-trim "clip,head|tail,frames[,ripple]"` (a drag left in progress,
   snapping, to snapshot the preview and snap line), `--timeline-size w,h`
   and `--timeline-quit-after seconds`. The harness takes `--snapshot`,
   `--snapshot-delay` (default 2), `--snapshot-frames` and

@@ -17,7 +17,7 @@ enum TimelineHarness {
     private static var window: NSWindow?
     private static var session: EditorSession?
     private static var timeline: TimelineView?
-    private static var sweep: TimelineSweep?
+    static var sweep: TimelineSweep?
 
     /// Opens the harness if the launch asked for it; true when it did.
     static func launchIfRequested() -> Bool {
@@ -187,12 +187,12 @@ enum TimelineHarness {
         timeline.stageMove(clip: clips[parts[0]].id, deltaFrames: parts[1], trackOffset: parts.count > 2 ? parts[2] : 0)
     }
 
-    /// `--timeline-trim "index,head|tail,deltaFrames"`.
+    /// `--timeline-trim "index,head|tail,deltaFrames[,ripple]"`.
     private static func stageTrim(_ spec: String, timeline: TimelineView, session: EditorSession) {
         let parts = spec.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
         let clips = orderedClips(session.project)
-        guard parts.count == 3, let index = Int(parts[0]), clips.indices.contains(index), let delta = Int(parts[2]) else { return }
-        timeline.stageTrim(clip: clips[index].id, edge: parts[1] == "head" ? .head : .tail, deltaFrames: delta)
+        guard parts.count >= 3, let index = Int(parts[0]), clips.indices.contains(index), let delta = Int(parts[2]) else { return }
+        timeline.stageTrim(clip: clips[index].id, edge: parts[1] == "head" ? .head : .tail, deltaFrames: delta, ripple: parts.count > 3 && parts[3] == "ripple")
     }
 
     static func snapshot(_ window: NSWindow, to path: String) {
@@ -238,9 +238,9 @@ extension TimelineView {
     }
 
     /// Starts a trim of one edge by `deltaFrames` and leaves it in progress (scripting).
-    func stageTrim(clip id: String, edge: TrimEdge, deltaFrames: Int) {
+    func stageTrim(clip id: String, edge: TrimEdge, deltaFrames: Int, ripple: Bool = false) {
         let project = session.project
-        guard let clip = project.clip(id), let limits = TimelineGestures.trimLimits(project: project, clip: id, edge: edge, ripple: false) else { return }
+        guard let clip = project.clip(id), let limits = TimelineGestures.trimLimits(project: project, clip: id, edge: edge, ripple: ripple) else { return }
         let group = Set(project.linkedClips(of: id))
         session.selection = EditorSelection(clips: group)
         let snapper = Snapper(project: project, playhead: session.playhead, excluding: group)
@@ -252,8 +252,9 @@ extension TimelineView {
             snapFrame = snap.frame
         }
         frame = min(max(frame, limits.lowerBound), limits.upperBound)
-        drag = .trim(TrimDrag(clip: id, edge: edge, ripple: false, start: .zero, original: original, toFrame: frame, limits: limits,
+        drag = .trim(TrimDrag(clip: id, edge: edge, ripple: ripple, start: .zero, original: original, toFrame: frame, limits: limits,
                               snapper: snapper, group: group))
+        ripplePreview = nil
         markDirty(.all)
     }
 }
@@ -369,6 +370,9 @@ final class TimelineSweep: NSObject {
         frame += 1
     }
 
+    /// Called once the sweep has logged its summary.
+    var onFinish: (() -> Void)?
+
     private func finish() {
         link?.invalidate()
         link = nil
@@ -395,6 +399,9 @@ final class TimelineSweep: NSObject {
             TimelineHarness.log(line)
             print(line)
         }
+        timeline?.onRender = nil
+        onFinish?()
+        onFinish = nil
     }
 }
 

@@ -15,11 +15,19 @@ import AppKit
 /// - `--editor-export <path>` (exports through the sheet),
 ///   `--editor-export-sheet` (shows it without starting);
 /// - `--editor-quit-after <seconds>` (test mode): quits that long after launch.
+/// - The timeline in the window: `--editor-timeline-zoom <pixels a second|fit>`,
+///   `--editor-timeline-scrub <from>,<to>,<seconds>` (the ruler dragged by
+///   synthetic pointer events through the timeline's own handlers, so through
+///   the transport), `--editor-timeline-trim "<clip id>,head|tail,<frames>[,ripple]"`
+///   (a trim left in progress), `--editor-timeline-sweep` (the harness's
+///   scroll-and-zoom sweep, waited for; `CATALOG_TIMELINE_LOG` logs it).
 @MainActor enum EditorScripting {
     static let valueFlags: Set<String> = ["--video-editor", "--editor-seek", "--editor-apply", "--editor-scrub", "--editor-export",
-                                          "--editor-wait", "--editor-select", "--editor-zoom", "--editor-quit-after", "--editor-rate"]
+                                          "--editor-wait", "--editor-select", "--editor-zoom", "--editor-quit-after", "--editor-rate",
+                                          "--editor-timeline-zoom", "--editor-timeline-scrub", "--editor-timeline-trim"]
     private static let steps: Set<String> = valueFlags.union(["--editor-play", "--editor-pause", "--editor-fullscreen", "--editor-crop",
-                                                               "--editor-export-sheet", "--editor-inspector-hidden", "--assistant-docked"])
+                                                               "--editor-export-sheet", "--editor-inspector-hidden", "--assistant-docked",
+                                                               "--editor-timeline-sweep"])
 
     static func run(_ args: [String]) {
         guard let index = args.firstIndex(of: "--video-editor"), args.indices.contains(index + 1) else { return }
@@ -109,6 +117,8 @@ import AppKit
                 try? await Task.sleep(for: .milliseconds(500))
             case "--editor-export":
                 controller.showExportSheet(autostartTo: URL(fileURLWithPath: value))
+            case "--editor-timeline-zoom", "--editor-timeline-scrub", "--editor-timeline-trim", "--editor-timeline-sweep":
+                await timelineStep(flag, value, controller: controller)
             case "--editor-export-sheet":
                 controller.showExportSheet(autostartTo: nil)
                 try? await Task.sleep(for: .milliseconds(300))
@@ -118,6 +128,55 @@ import AppKit
             }
         }
         EditorLog.shared.log("script", "done")
+    }
+
+    private static func timelineStep(_ flag: String, _ value: String, controller: VideoEditorWindowController) async {
+        let timeline = controller.timeline
+        switch flag {
+        case "--editor-timeline-zoom":
+            if let pps = Double(value) { timeline.pixelsPerSecond = pps } else { timeline.zoomToFit() }
+        case "--editor-timeline-scrub":
+            let parts = value.split(separator: ",").compactMap { Double($0) }
+            guard parts.count == 3 else { return }
+            await rulerScrub(timeline, from: parts[0], to: parts[1], seconds: parts[2])
+            try? await Task.sleep(for: .milliseconds(300))
+        case "--editor-timeline-trim":
+            let parts = value.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+            guard parts.count >= 3, let frames = Int(parts[2]) else { return }
+            timeline.stageTrim(clip: parts[0], edge: parts[1] == "head" ? .head : .tail, deltaFrames: frames,
+                               ripple: parts.count > 3 && parts[3] == "ripple")
+        case "--editor-timeline-sweep":
+            let sweep = TimelineSweep(timeline: timeline, logPath: ProcessInfo.processInfo.environment["CATALOG_TIMELINE_LOG"])
+            TimelineHarness.sweep = sweep
+            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                sweep.onFinish = { done.resume() }
+                sweep.start()
+            }
+        default:
+            break
+        }
+    }
+
+    /// The ruler dragged from one frame to another at 120 pointer events a
+    /// second, through the timeline's mouse handlers (events are made, not posted).
+    static func rulerScrub(_ timeline: TimelineView, from: Double, to: Double, seconds: Double) async {
+        guard let window = timeline.window else { return }
+        func event(_ type: NSEvent.EventType, frame: Double) -> NSEvent? {
+            let x = timeline.scale.x(ofFrame: Int(frame.rounded()))
+            let point = timeline.ruler.convert(NSPoint(x: x, y: timeline.ruler.bounds.midY), to: nil)
+            return NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                      windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+        }
+        guard let down = event(.leftMouseDown, frame: from) else { return }
+        timeline.rulerMouseDown(down)
+        let start = Date()
+        while true {
+            let t = min(1, Date().timeIntervalSince(start) / max(seconds, 0.01))
+            if let drag = event(.leftMouseDragged, frame: from + (to - from) * t) { timeline.rulerMouseDragged(drag) }
+            if t >= 1 { break }
+            try? await Task.sleep(for: .milliseconds(8))
+        }
+        if let up = event(.leftMouseUp, frame: to) { timeline.rulerMouseUp(up) }
     }
 
     /// A pointer dragging the playhead from one frame to another, at 120 steps a second.

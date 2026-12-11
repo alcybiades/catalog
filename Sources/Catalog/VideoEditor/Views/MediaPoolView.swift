@@ -360,7 +360,9 @@ final class MediaPoolGrid: NSView, NSDraggingSource {
 
     private func layoutTiles() {
         let spacing = Self.spacing
-        let columns = max(1, Int((width - spacing) / (Self.tileWidth + spacing)))
+        // The nearest column count to the nominal tile width (not the most
+        // that fit), so a narrow pool doesn't jump to one huge column.
+        let columns = max(1, min(Int(((width - spacing) / (Self.tileWidth + spacing)).rounded()), Int((width - spacing) / (100 + spacing))))
         let tileWidth = floor((width - spacing * CGFloat(columns + 1)) / CGFloat(columns))
         let tileHeight = MediaTile.height(forWidth: tileWidth)
         for (index, tile) in tiles.enumerated() {

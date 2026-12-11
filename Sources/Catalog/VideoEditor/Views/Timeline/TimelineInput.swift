@@ -94,6 +94,22 @@ extension TimelineView {
                     preview.placed.append((moved, destination.track))
                 }
             }
+        case .trim(let trim) where trim.ripple:
+            // A ripple moves later clips (on this track and on tracks linked
+            // to what moves): preview the reducer's own result, so it matches.
+            let key = "\(trim.clip)|\(trim.edge)|\(trim.toFrame)"
+            if let cached = ripplePreview, cached.key == key { return cached.preview }
+            if let command = TimelineGestures.trimCommand(project: project, clip: trim.clip, edge: trim.edge, toFrame: trim.toFrame, ripple: true),
+               let result = try? project.applying(command) {
+                let changed = Set(result.diff.changed(.clip))
+                for address in result.project.trackAddresses {
+                    for clip in result.project[track: address].clips where changed.contains(clip.id) {
+                        preview.adjusted[clip.id] = clip
+                        preview.shifted.append((clip, address))
+                    }
+                }
+            }
+            ripplePreview = (key, preview)
         case .trim(let trim):
             let d = trim.toFrame - trim.original
             for id in trim.group {
@@ -300,6 +316,7 @@ extension TimelineView {
         let project = session.project
         defer {
             drag = nil
+            ripplePreview = nil
             snapFrame = nil
             marqueeRect = nil
             markDirty(.clips)
@@ -504,81 +521,28 @@ extension TimelineView {
 
     // MARK: Keys
 
+    /// The editor's keys (`EditorKeys`: the transport's, delete and ripple
+    /// delete, tools, snapping), plus Esc to deselect. The view follows the
+    /// playhead a key moves.
     override func keyDown(with event: NSEvent) {
-        let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
-        let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
-        let fps = Int(fps.framesPerSecond.rounded())
-        switch event.keyCode {
-        case 123: // ←
-            step(flags.contains(.shift) ? -fps : -1); return
-        case 124: // →
-            step(flags.contains(.shift) ? fps : 1); return
-        case 126: // ↑ previous cut
-            if let cut = TimelineGestures.adjacentCut(project: session.project, from: session.playhead, forward: false) { seek(to: cut); reveal(frame: cut) }
+        if event.keyCode == 53, event.modifierFlags.intersection([.command, .shift, .option, .control]).isEmpty {
+            session.selection = EditorSelection()
             return
-        case 125: // ↓ next cut
-            if let cut = TimelineGestures.adjacentCut(project: session.project, from: session.playhead, forward: true) { seek(to: cut); reveal(frame: cut) }
-            return
-        case 115: // Home
-            seek(to: 0); reveal(frame: 0); return
-        case 119: // End
-            seek(to: session.project.duration); reveal(frame: session.project.duration); return
-        case 51, 117: // ⌫ and ⌦
-            if flags.contains(.shift) { rippleDelete(nil) } else { delete(nil) }
-            return
-        case 53: // Esc
-            session.selection = EditorSelection(); return
-        default:
-            break
         }
-        guard flags.isEmpty || flags == .shift else { super.keyDown(with: event); return }
-        switch (key, flags.contains(.shift)) {
-        case (" ", false): session.transport?.togglePlay()
-        case ("j", false): session.transport?.shuttle(direction: -1)
-        case ("k", false): session.transport?.pause()
-        case ("l", false): session.transport?.shuttle(direction: 1)
-        case ("a", false): session.tool = .selection
-        case ("b", false): session.tool = .blade
-        case ("n", false): session.snapping.toggle()
-        case ("z", true): zoomToFit()
-        default: super.keyDown(with: event)
+        let before = session.playhead
+        if EditorKeys.handle(event, session: session, fullScreen: nil, from: self) {
+            if session.playhead != before, !(session.transport?.isPlaying ?? false) { reveal(frame: session.playhead) }
+            return
         }
+        super.keyDown(with: event)
     }
 
-    private func step(_ frames: Int) {
-        if let transport = session.transport {
-            transport.step(frames: frames)
-        } else {
-            session.playhead = max(0, session.playhead + frames)
-        }
-        reveal(frame: session.playhead)
-    }
-
-    /// ⌘-keys the timeline handles itself when it has focus and no menu took them.
+    /// The editor's ⌘-shortcuts that other menus also use (`EditorKeys.shortcuts`), when
+    /// the timeline has focus outside the editor window (the harness);
+    /// `VideoEditorWindow` matches them itself.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard window?.firstResponder === self else { return super.performKeyEquivalent(with: event) }
-        let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
-        let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
-        guard flags.contains(.command) else { return super.performKeyEquivalent(with: event) }
-        let shift = flags.contains(.shift)
-        let action: Selector? = switch (key, shift) {
-        case ("b", false): #selector(splitAtPlayhead(_:))
-        case ("t", false): #selector(addTransition(_:))
-        case ("l", false): #selector(toggleLink(_:))
-        case ("d", false): #selector(duplicate(_:))
-        case ("a", false): #selector(selectAll(_:))
-        case ("c", false): #selector(copy(_:))
-        case ("x", false): #selector(cut(_:))
-        case ("v", false): #selector(paste(_:))
-        case ("z", false): #selector(undo(_:))
-        case ("z", true): #selector(redo(_:))
-        case ("=", _), ("+", _): #selector(zoomTimelineIn(_:))
-        case ("-", _): #selector(zoomTimelineOut(_:))
-        default: nil
-        }
-        guard let action else { return super.performKeyEquivalent(with: event) }
-        if validate(action) { NSApp.sendAction(action, to: self, from: self) } else { NSSound.beep() }
-        return true
+        if window?.firstResponder === self, !(window is VideoEditorWindow), EditorKeys.performShortcut(event, in: window) { return true }
+        return super.performKeyEquivalent(with: event)
     }
 }
 
