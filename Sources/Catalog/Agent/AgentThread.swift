@@ -27,8 +27,10 @@ struct AgentTurnRequest {
     var documents: [URL] = []
     /// The open note or image, which the API's tools may edit wherever it is.
     var openFile: URL?
-    /// The window's own tools (the video editor's), added to this run only.
+    /// The window's own tools (the video editor's, a note window's tables), added to this run only.
     var windowTools: AgentWindowTools? = nil
+    /// Sandboxed scripting for the CLIs (nil: off, as before).
+    var scripting: AgentScripting.Plan? = nil
     /// Opens a file in a tab (the API's file tools).
     var openInTab: @MainActor (URL) -> Void
 }
@@ -51,18 +53,18 @@ struct DefaultAgentTurnRunner: AgentTurnRunner {
                 mcp.servers.removeAll { $0.key == server.key }
                 mcp.servers.append(server)
             } catch {
-                onEvent(.failure("The video editor's tools couldn't start: \(error.localizedDescription)"))
+                onEvent(.failure("The window's tools couldn't start: \(error.localizedDescription)"))
             }
         }
         switch request.backend {
         case .claudeCode(let model):
             try await ClaudeCodeRunner.run(prompt: request.prompt, model: model, sessionID: request.sessionID,
                                            directory: request.directory, extraDirectory: request.extraDirectory,
-                                           systemPrompt: request.systemPrompt, mcp: mcp, onEvent: onEvent)
+                                           systemPrompt: request.systemPrompt, mcp: mcp, scripting: request.scripting, onEvent: onEvent)
         case .codex(let model):
             try await CodexRunner.run(prompt: request.prompt, model: model, sessionID: request.sessionID,
                                       directory: request.directory, extraDirectory: request.extraDirectory,
-                                      images: request.images, mcp: mcp, onEvent: onEvent)
+                                      images: request.images, mcp: mcp, scripting: request.scripting, onEvent: onEvent)
         case .claudeAPI:
             guard let key = APIKeyStore.key else { throw AssistantError.needsSetup }
             try await ClaudeAPITurn.run(request, apiKey: key, mcp: mcp, onEvent: onEvent)
@@ -225,6 +227,9 @@ final class AgentThread {
     @ObservationIgnored var task: Task<Void, Never>?
     /// The items the running turn added.
     @ObservationIgnored var turnItems: [UUID] = []
+    /// Names its scripting scratch folder, stable for the thread so the
+    /// system prompt naming it doesn't change every turn.
+    @ObservationIgnored let scratchName = UUID().uuidString
 
     init(agentID: UUID?) {
         self.agentID = agentID

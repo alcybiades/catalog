@@ -223,9 +223,10 @@ enum MarkdownTable {
     // MARK: - Lines
 
     private static let fence = try! NSRegularExpression(pattern: #"^\s*(```|~~~)"#)
-    /// Lines that start another block, which ends a table.
+    /// Lines that start another block, which ends a table (an HTML comment
+    /// too, such as the `<!-- table: name -->` of a table right below).
     private static let blockStart = try! NSRegularExpression(
-        pattern: #"^[ \t]{0,3}(#{1,6}([ \t]|$)|>|```|~~~|[-*+][ \t]|\d+[.)][ \t])|^[ \t]*([-*_])([ \t]*\3){2,}[ \t]*$"#)
+        pattern: #"^[ \t]{0,3}(#{1,6}([ \t]|$)|>|```|~~~|[-*+][ \t]|\d+[.)][ \t]|<!--)|^[ \t]*([-*_])([ \t]*\3){2,}[ \t]*$"#)
     private static let quoteMarker = try! NSRegularExpression(pattern: #"^[ \t]*>[ \t]?"#)
 
     private static func content(_ text: NSString, _ line: NSRange) -> NSString {

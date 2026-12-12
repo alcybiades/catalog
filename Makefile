@@ -9,7 +9,7 @@ SOURCES := $(shell find Sources/Catalog -name '*.swift')
 BUNDLE := dist/$(APP).app
 BIN    := .build/release/$(APP)
 
-.PHONY: build app run install clean test test-editor-mcp benchmark-gallery benchmark-video benchmark-editor
+.PHONY: build app run install clean test test-editor-mcp test-table-mcp test-agent-sandbox benchmark-gallery benchmark-video benchmark-editor
 
 test:
 	@mkdir -p .build/tests
@@ -35,6 +35,9 @@ test:
 		Sources/Catalog/TaskList.swift \
 		Support/BehaviorTests/main.swift
 	@.build/tests/behavior
+	@xcrun swiftc -o .build/tests/tables Sources/Catalog/MarkdownTables.swift Sources/Catalog/MarkdownTableEdits.swift \
+		Sources/Catalog/TextDiff.swift Support/TableTests/main.swift
+	@.build/tests/tables
 	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/workspace $(filter-out Sources/Catalog/main.swift,$(SOURCES)) \
 		Support/TestFixtures/MediaFixtures.swift Support/TestFixtures/DocumentFixtures.swift Support/ModelFixtures.swift Support/WorkspaceTests/main.swift
 	@.build/tests/workspace
@@ -64,6 +67,18 @@ test-editor-mcp: app
 	@mkdir -p .build/tests
 	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/editor-mcp-test $(filter-out Sources/Catalog/main.swift,$(SOURCES)) Support/VideoTests/FixtureMedia.swift Support/EditorMCPTest/main.swift
 	@.build/tests/editor-mcp-test $(EDITOR_MCP_ARGS)
+
+# The assistant's table tools end to end: builds the app, launches it in
+# test mode on a generated 22-table note and drives its MCP server with curl.
+test-table-mcp: app
+	@mkdir -p .build/tests
+	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/table-mcp-test $(filter-out Sources/Catalog/main.swift,$(SOURCES)) Support/TableMCPTest/main.swift
+	@.build/tests/table-mcp-test $(TABLE_MCP_ARGS)
+
+# Proves the scripting sandbox's confinement with real Claude Code runs
+# (costs a few cents; needs a signed-in `claude`). See docs/agent-tables.md.
+test-agent-sandbox:
+	@Support/TableMCPTest/sandbox-proof.sh
 
 benchmark-gallery:
 	@mkdir -p .build/tests

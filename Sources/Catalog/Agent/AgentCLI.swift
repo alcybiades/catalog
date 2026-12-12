@@ -45,12 +45,12 @@ enum ClaudeCodeRunner {
     /// resumed session follows the latest one.
     static func run(prompt: String, model: String, sessionID: String?, directory: URL, extraDirectory: URL?,
                     systemPrompt: String = AgentCLIPrompt.instructions, mcp: MCPLaunch = .empty,
-                    onEvent: @MainActor (AgentStreamEvent) -> Void) async throws {
+                    scripting: AgentScripting.Plan? = nil, onEvent: @MainActor (AgentStreamEvent) -> Void) async throws {
         guard let claude = ShellEnvironment.executable("claude") else {
             throw AssistantError.api("Claude Code isn’t installed. Install it, then sign in from the model menu.")
         }
         let (arguments, environment) = arguments(model: model, sessionID: sessionID, extraDirectory: extraDirectory,
-                                                 systemPrompt: systemPrompt, mcp: mcp)
+                                                 systemPrompt: systemPrompt, mcp: mcp, scripting: scripting, directory: directory)
         // An API key in the environment would bill the API instead of the subscription.
         let process = CLIProcess(claude, arguments, directory: directory, input: prompt, removing: ["ANTHROPIC_API_KEY"],
                                  adding: environment)
@@ -132,9 +132,13 @@ enum ClaudeCodeRunner {
                         guard let id = block["tool_use_id"] as? String else { continue }
                         let name = tools[id]?.name ?? ""
                         let failed = block["is_error"] as? Bool == true
+                        if name.hasPrefix("mcp__\(NoteTableTools.serverKey)__"), !failed,
+                           let summary = NoteTableTools.summary(fromResultContent: block["content"]) {
+                            await onEvent(.toolUpdated(key: id, label: summary, url: nil))
+                        }
                         if !failed, name.hasPrefix("mcp__") {
-                            // The editor's tools show only the frames they return, not paths in their JSON.
-                            let content = name.hasPrefix("mcp__\(AgentWindowTools.windowServerKey)__")
+                            // Window tools show only the frames they return, not paths in their JSON.
+                            let content = AgentWindowTools.isWindowTool(name: name)
                                 ? AgentWindowTools.transcriptContent(block["content"]) : block["content"]
                             let media = AgentMediaParser.references(inToolResult: content, directory: directory,
                                                                     cache: AgentMediaLoader.directory)
@@ -165,8 +169,11 @@ enum ClaudeCodeRunner {
 
     /// The command line, and the environment holding MCP secrets that the
     /// `--mcp-config` JSON names as `${VAR}`.
+    /// With `scripting`, Bash runs in Claude Code's OS sandbox (see
+    /// `AgentScripting`), configured by `--settings` for this run only.
     static func arguments(model: String, sessionID: String?, extraDirectory: URL?, systemPrompt: String = AgentCLIPrompt.instructions,
-                          mcp: MCPLaunch) -> (arguments: [String], environment: [String: String]) {
+                          mcp: MCPLaunch, scripting: AgentScripting.Plan? = nil,
+                          directory: URL? = nil) -> (arguments: [String], environment: [String: String]) {
         // Headless runs can't ask, so tools that would prompt are denied unless allowed here.
         var allowed = ["WebSearch", "WebFetch"]
         var arguments = ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
@@ -178,6 +185,12 @@ enum ClaudeCodeRunner {
             allowed += claude.allowedTools
             environment = claude.environment
         }
+        if let scripting {
+            arguments += ["--settings", AgentScripting.claudeSettings(scripting, directory: directory ?? scripting.scratch),
+                          "--add-dir", scripting.scratch.path]
+        }
+        // `--allowedTools` takes every value up to the next flag, so a flag
+        // always follows it; nothing positional may.
         arguments += ["--allowedTools", allowed.joined(separator: ","),
                       "--append-system-prompt", systemPrompt]
         if let sessionID { arguments += ["--resume", sessionID] }
@@ -235,25 +248,14 @@ enum ClaudeCodeTools {
 /// ChatGPT subscription, sandboxed to the working directory.
 enum CodexRunner {
     static func run(prompt: String, model: String, sessionID: String?, directory: URL, extraDirectory: URL?,
-                    images: [URL], mcp: MCPLaunch = .empty, onEvent: @MainActor (AgentStreamEvent) -> Void) async throws {
+                    images: [URL], mcp: MCPLaunch = .empty, scripting: AgentScripting.Plan? = nil,
+                    onEvent: @MainActor (AgentStreamEvent) -> Void) async throws {
         guard let codex = ShellEnvironment.executable("codex") else {
             throw AssistantError.api("Codex isn’t installed. Install it, then sign in from the model menu.")
         }
-        var arguments = ["exec"]
-        if let sessionID {
-            // `resume` takes no --sandbox or --cd; the config override and
-            // the process's directory stand in for them.
-            arguments += ["resume", sessionID, "-c", "sandbox_mode=\"workspace-write\""]
-        } else {
-            arguments += ["--sandbox", "workspace-write", "--cd", directory.path]
-            if let extraDirectory { arguments += ["--add-dir", extraDirectory.path] }
-        }
-        arguments += ["--json", "--skip-git-repo-check", "-m", model]
-        let servers = mcp.codex()
-        arguments += servers.arguments
-        for image in images { arguments += ["-i", image.path] }
-        arguments.append("-")
-        let process = CLIProcess(codex, arguments, directory: directory, input: prompt, adding: servers.environment)
+        let (arguments, environment) = arguments(model: model, sessionID: sessionID, directory: directory, extraDirectory: extraDirectory,
+                                                 images: images, mcp: mcp, scripting: scripting)
+        let process = CLIProcess(codex, arguments, directory: directory, input: prompt, adding: environment)
         let names = mcp.displayNames
         var failed = false
         do {
@@ -289,6 +291,31 @@ enum CodexRunner {
         }
     }
 
+    /// The command line and the environment holding MCP secrets. Codex
+    /// always runs in its workspace-write sandbox; with `scripting`, also
+    /// with approvals off, no network, `/tmp` and `$TMPDIR` excluded and the
+    /// scratch folder writable (see `AgentScripting`).
+    static func arguments(model: String, sessionID: String?, directory: URL, extraDirectory: URL?, images: [URL] = [],
+                          mcp: MCPLaunch, scripting: AgentScripting.Plan? = nil) -> (arguments: [String], environment: [String: String]) {
+        var arguments = ["exec"]
+        if let sessionID {
+            // `resume` takes no --sandbox or --cd; the config override and
+            // the process's directory stand in for them.
+            arguments += ["resume", sessionID, "-c", "sandbox_mode=\"workspace-write\""]
+        } else {
+            arguments += ["--sandbox", "workspace-write", "--cd", directory.path]
+            if let extraDirectory { arguments += ["--add-dir", extraDirectory.path] }
+            if let scripting { arguments += ["--add-dir", scripting.scratch.path] }
+        }
+        if let scripting { arguments += AgentScripting.codexArguments(scripting, resuming: sessionID != nil) }
+        arguments += ["--json", "--skip-git-repo-check", "-m", model]
+        let servers = mcp.codex()
+        arguments += servers.arguments
+        for image in images { arguments += ["-i", image.path] }
+        arguments.append("-")
+        return (arguments, servers.environment)
+    }
+
     @MainActor
     private static func handle(item: [String: Any], id: String, completed: Bool, directory: URL,
                                mcpNames: [String: String] = [:], onEvent: @MainActor (AgentStreamEvent) -> Void) {
@@ -322,6 +349,10 @@ enum CodexRunner {
             onEvent(.toolStarted(key: id, label: label))
             if completed {
                 let failed = item["status"] as? String == "failed"
+                if !failed, server == NoteTableTools.serverKey, let result = item["result"] as? [String: Any],
+                   let summary = NoteTableTools.summary(fromResultContent: result["content"]) {
+                    onEvent(.toolUpdated(key: id, label: summary, url: nil))
+                }
                 if !failed, let result = item["result"] as? [String: Any] {
                     // The editor's tools show only the frames they return, not paths in their JSON.
                     let editor = AgentWindowTools.isWindowTool(server: server)
@@ -357,6 +388,7 @@ enum CodexRunner {
 enum MCPToolLabel {
     static func label(server: String, tool: String, input: [String: Any]) -> String {
         if server == EditorAgentTools.displayName, let label = EditorAgentTools.label(tool: tool, input: input) { return label }
+        if server == NoteTableTools.displayName, let label = NoteTableTools.label(tool: tool, input: input) { return label }
         let action = tool.replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ")
         var label = "Using \(server.isEmpty ? "a tool" : server)" + (action.isEmpty ? "" : " · " + action)
         if let prompt = (input["prompt"] ?? input["query"] ?? input["text"]) as? String, !prompt.isEmpty {

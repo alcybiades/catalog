@@ -162,6 +162,24 @@
   budgets in `docs/video-editor.md`; `.build/tests/editor-benchmark
   --fixtures <folder>` only writes the fixture project (`Benchmark.cve`,
   fixed clip ids such as `clip-v2-overlay`) for UI checks.
+- The assistant's table tools and scripting sandbox (`docs/agent-tables.md`):
+  `--notes-mcp-info <file>` (test mode) writes, once the note window is up,
+  the table tools' MCP endpoint for its runs (`url`, `port`, `token`,
+  `target`, the open note's `path`, the run's `directory` and `scratch`
+  folder) and the `claude`/`codex` arguments and environment a run from it
+  would use (sandbox `--settings` included), then answers `<file>.cmd` (a
+  line: `undo`, `redo` or `state`) in `<file>.state` with the open note's
+  buffer, edited flag and undo name. `make test-table-mcp` drives it with
+  curl on a generated 22-table note (`TABLE_MCP_ARGS="--snapshot path.png
+  --theme dark"` captures the window after the batch; `--serve N --keep`
+  only keeps the instance up N seconds for a real `claude` run from your
+  shell with those arguments; `.build/tests/table-mcp-test --fixtures-only
+  <folder>` writes just the note). `make test-agent-sandbox` proves the
+  scripting sandbox with real haiku runs (needs a signed-in `claude`; a few
+  cents). `--settings` (with `--snapshot`) captures the Settings window,
+  which has the "Let the agent run scripts inside the workspace" toggle
+  (`.build/tests/table-mcp-test --settings-shot path.png --theme dark`).
+  `--snapshot` captures come out blank while the screen is locked.
 - A freshly built `dist/Catalog.app` lists `~/Documents` in its sidebar before
   any folder passed at launch opens, which can raise a privacy prompt; for
   automated checks, run its executable directly with `CATALOG_TEST_MODE=1` and

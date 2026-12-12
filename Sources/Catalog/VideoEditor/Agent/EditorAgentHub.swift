@@ -1,7 +1,7 @@
 import AppKit
 
-/// The app's one in-process MCP server for the video editor, and the
-/// editor windows it routes to.
+/// The video editor windows the assistant's tools route to, on the app's
+/// shared MCP server (`AgentToolServer`).
 ///
 /// Each editor window registers its session; a run started from that
 /// window's assistant gets `http://127.0.0.1:<port>/mcp/<window id>` with
@@ -9,17 +9,20 @@ import AppKit
 /// `EditorSession` (on the main actor): edits animate in the timeline and
 /// the user can undo them. The server starts the first time a run needs it.
 @MainActor final class EditorAgentHub {
-    static let shared = EditorAgentHub()
+    static let shared = EditorAgentHub(server: .shared)
 
     private var targets: [String: EditorToolTarget] = [:]
-    private var server: LoopbackHTTPServer?
-    private var starting: Task<UInt16, Error>?
-    private(set) var port: UInt16?
-    /// Made once per app launch; required on every request.
-    let token: String
+    let server: AgentToolServer
+    var port: UInt16? { server.port }
+    var token: String { server.token }
 
-    init(token: String = LoopbackHTTPServer.makeToken()) {
-        self.token = token
+    init(server: AgentToolServer) {
+        self.server = server
+    }
+
+    /// A hub on its own server (tests).
+    convenience init(token: String = LoopbackHTTPServer.makeToken()) {
+        self.init(server: AgentToolServer(token: token))
     }
 
     // MARK: Windows
@@ -35,6 +38,7 @@ import AppKit
         }
         let target = EditorToolTarget(session: session, timeline: timeline, workspace: workspace)
         targets[target.id] = target
+        server.register(target, id: target.id)
         return target
     }
 
@@ -49,71 +53,29 @@ import AppKit
 
     /// Windows that have closed drop out.
     private func prune() {
+        for (id, target) in targets where target.session == nil { server.unregister(id: id) }
         targets = targets.filter { $0.value.session != nil }
     }
 
     // MARK: The server
 
-    /// Starts the server (once) and returns its port.
-    func start() async throws -> UInt16 {
-        if let port { return port }
-        if let starting { return try await starting.value }
-        let server = LoopbackHTTPServer(token: token) { [weak self] request in
-            guard let self else { return .text("Gone", status: 503) }
-            return await self.handle(request)
-        }
-        self.server = server
-        let task = Task { try await server.start() }
-        starting = task
-        do {
-            let port = try await task.value
-            self.port = port
-            starting = nil
-            return port
-        } catch {
-            starting = nil
-            self.server = nil
-            throw error
-        }
-    }
+    func start() async throws -> UInt16 { try await server.start() }
 
     func endpoint(for target: EditorToolTarget) async throws -> URL {
-        let port = try await start()
-        return URL(string: "http://127.0.0.1:\(port)/mcp/\(target.id)")!
+        try await server.endpoint(id: target.id)
     }
 
     /// The server as the CLIs launch it: its URL, and the token as an
     /// `Authorization` header (which `MCPLaunch` passes through the
     /// environment, never the command line).
     func resolvedServer(for target: EditorToolTarget) async throws -> MCPResolvedServer {
-        let url = try await endpoint(for: target)
-        let server = MCPServer(name: EditorAgentTools.displayName, transport: .http, url: url.absoluteString)
-        return MCPResolvedServer(server: server, key: AgentWindowTools.windowServerKey,
-                                 headers: [(name: "Authorization", value: "Bearer \(token)")], environment: [])
+        try await server.resolvedServer(id: target.id, key: AgentWindowTools.windowServerKey, name: EditorAgentTools.displayName)
     }
 
     /// Requests that passed the server's checks: `/mcp/<window id>`, POST only.
     func handle(_ request: HTTPRequest) async -> HTTPResponse {
-        let path = request.path.split(separator: "?").first.map(String.init) ?? request.path
-        let parts = path.split(separator: "/").map(String.init)
-        guard parts.count == 2, parts[0] == "mcp" else { return .text("Not found", status: 404) }
-        guard let target = target(id: parts[1]) else {
-            return .text("No open editor window with id \(parts[1]); it may have closed", status: 404)
-        }
-        switch request.method {
-        case "POST":
-            if let type = request.headers["content-type"], !type.lowercased().hasPrefix("application/json") {
-                return .text("Send JSON-RPC as application/json", status: 415)
-            }
-            guard let reply = await MCPRPC.handle(request.body, provider: target) else { return .empty(202) }
-            return .json(reply)
-        case "DELETE":
-            // No server-side session to end.
-            return .empty(200)
-        default:
-            // No server-initiated stream (GET) in this server.
-            return .text("Method not allowed", status: 405, headers: ["Allow": "POST, DELETE"])
-        }
+        prune()
+        return await server.handle(request)
     }
 
     // MARK: The assistant

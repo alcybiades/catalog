@@ -3,7 +3,7 @@ import AppKit
 /// One editor window: its own tab set, text view, inline title, status line,
 /// and autosave. Menu actions reach the key window's controller through the
 /// responder chain.
-final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTextViewDelegate {
+final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTextViewDelegate, NoteBufferHost {
 
     private(set) var documents: [Document]
     private(set) var current = 0
@@ -98,6 +98,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         )
         super.init(window: window)
         window.delegate = self
+        NoteTableHub.shared.register(self)
         window.isReleasedWhenClosed = false
         window.isMovableByWindowBackground = true
         window.minSize = NSSize(width: 420, height: 320)
@@ -1824,8 +1825,14 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
     private func configureAgent() {
         chrome.toggleChat = { [weak self] in self?.toggleAgent(nil) }
         agent.contextProvider = { [weak self] in
-            self?.agentContext(includingText: true)
-                ?? AgentContext(kind: .other, title: "", workingDirectory: AgentSession.defaultDirectory)
+            guard let self else { return AgentContext(kind: .other, title: "", workingDirectory: AgentSession.defaultDirectory) }
+            var context = self.agentContext(includingText: true)
+            // The table tools, for any note in reach of this window's runs.
+            context.workspaceRoot = self.workspace?.root
+            let note = self.currentDocument.kind == .markdown ? self.currentDocument : nil
+            let roots = [context.workingDirectory] + (note?.url.map { [$0.deletingLastPathComponent()] } ?? [])
+            context.windowTools = NoteTableHub.shared.windowTools(for: self, roots: roots, openNote: note)
+            return context
         }
         agent.openFile = { [weak self] url in
             guard let self else { return }
@@ -2244,6 +2251,69 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
             if keepsEdits { scheduleAutosave() }
         }
         updateTabs()
+    }
+
+    // MARK: - Table tools
+
+    var noteDocuments: [Document] { documents.filter { $0.kind == .markdown } }
+
+    /// Before the table tools read a named note's buffer, outside changes
+    /// to its file (another tool's) are folded in, so the edit builds on both.
+    func prepareForAgentEdit(_ doc: Document) {
+        if liveEdit?.doc === doc { finishLiveEdit() }
+        guard doc.kind == .markdown, let url = doc.url, let disk = try? String(contentsOf: url, encoding: .utf8),
+              disk != doc.diskText else { return }
+        syncFromDisk(doc, animated: false)
+    }
+
+    /// The table tools' edit to an open note: applied to its buffer (unsaved
+    /// edits included) as one undo step, the view staying where it was, the
+    /// changed text highlighted; then a named note saves, as before any
+    /// assistant write, so the file and the tab agree.
+    func applyAgentTableEdit(_ doc: Document, edits: [TextEdit], actionName: String) -> Bool {
+        guard doc.kind == .markdown, documents.contains(where: { $0 === doc }) else { return false }
+        if edits.isEmpty { return true }
+        if liveEdit?.doc === doc { finishLiveEdit() }
+        let length = doc.storage.length
+        guard edits.allSatisfy({ NSMaxRange($0.range) <= length }) else { return false }
+        let onScreen = doc === currentDocument && textView.textStorage === doc.storage
+        let origin = onScreen ? scrollView.contentView.bounds.origin : nil
+        let selection = onScreen ? textView.selectedRange() : doc.selection
+        if onScreen { textView.breakUndoCoalescing() }
+        doc.undoManager.beginUndoGrouping()
+        for edit in edits.reversed() { replaceUndoably(doc, range: edit.range, with: edit.replacement, fromAssistant: true) }
+        doc.undoManager.setActionName(actionName)
+        doc.undoManager.endUndoGrouping()
+        // Where the new text sits now.
+        var changed: [NSRange] = []
+        var delta = 0
+        for edit in edits {
+            let count = (edit.replacement as NSString).length
+            if count > 0 { changed.append(NSRange(location: edit.range.location + delta, length: count)) }
+            delta += count - edit.range.length
+        }
+        let clamped = NSRange(location: min(selection.location, doc.storage.length), length: 0)
+        if onScreen {
+            textView.rehighlight()
+            textView.setSelectedRange(clamped)
+            if let origin {
+                scrollView.contentView.scroll(to: origin)
+                scrollView.reflectScrolledClipView(scrollView.contentView)
+            }
+            LiveHighlight.fade(changed, in: textView)
+        } else {
+            doc.selection = clamped
+            doc.pendingHighlight = changed
+        }
+        if doc.url != nil {
+            writeToDisk(doc)
+        } else {
+            doc.edited = true
+            RecoveryStore.write(doc)
+        }
+        if doc === currentDocument { window?.isDocumentEdited = doc.edited; updateStatus() }
+        updateTabs()
+        return true
     }
 
     /// One change made by the assistant's live edit: through the text view

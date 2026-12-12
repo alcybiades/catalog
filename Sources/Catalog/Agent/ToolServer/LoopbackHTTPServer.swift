@@ -43,7 +43,7 @@ final class LoopbackHTTPServer: @unchecked Sendable {
 
     let token: String
     private let handler: Handler
-    private let queue = DispatchQueue(label: "com.grant.catalog.editor-mcp")
+    private let queue = DispatchQueue(label: "com.grant.catalog.agent-tools")
     private var listener: NWListener?
     private var connections: [ObjectIdentifier: NWConnection] = [:]
     private let lock = NSLock()
