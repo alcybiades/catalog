@@ -2268,7 +2268,7 @@ MainActor.assumeIsolated {
     chat.send("Hi", context: context)
     settle()
     check("generic: a chat without agents goes to the generic thread", runner.turns.count == 1 && runner.turns[0].agent == "generic"
-          && runner.turns[0].request.systemPrompt == AgentCLIPrompt.instructions && runner.turns[0].request.prompt.hasSuffix("</context>\n\nHi"))
+          && runner.turns[0].request.systemPrompt.hasPrefix(AgentCLIPrompt.instructions) && runner.turns[0].request.prompt.hasSuffix("</context>\n\nHi"))
     runner.turns[0].stream("Hel")
     settle()
     chat.send("Actually, hello?", context: context)
@@ -2504,6 +2504,203 @@ MainActor.assumeIsolated {
           ClaudeCodeRunner.arguments(model: "haiku", sessionID: nil, extraDirectory: nil, systemPrompt: "Be Cartographer.", mcp: .empty)
             .arguments.split(separator: "--append-system-prompt").last?.first == "Be Cartographer.")
     _ = outsider
+}
+
+// MARK: - Table tools: open notes, files, confinement, wiring
+
+MainActor.assumeIsolated {
+    let manager = FileManager.default
+    let tablesRoot = fixture.appendingPathComponent("Table Notes", isDirectory: true)
+    let outside = fixture.appendingPathComponent("Outside", isDirectory: true)
+    try? manager.createDirectory(at: tablesRoot, withIntermediateDirectories: true)
+    try? manager.createDirectory(at: outside, withIntermediateDirectories: true)
+    let leadsText = "# Leads\n\nIntro line.\n\n## West\n\n| Name | Stage |\n|---|---|\n| Ada Example | open |\n| Bo Placeholder | won |\n\n## East\n\n| Name | Stage |\n|---|---|\n| Cy Sample | open |\n\nOutro.\n"
+    let leads = tablesRoot.appendingPathComponent("Leads.md")
+    try? leadsText.write(to: leads, atomically: true, encoding: .utf8)
+    let closed = tablesRoot.appendingPathComponent("Closed.md")
+    try? leadsText.write(to: closed, atomically: true, encoding: .utf8)
+    try? "| a |\n|---|\n| 1 |\n".write(to: outside.appendingPathComponent("Secret.md"), atomically: true, encoding: .utf8)
+    try? manager.createSymbolicLink(at: tablesRoot.appendingPathComponent("Link.md"), withDestinationURL: outside.appendingPathComponent("Secret.md"))
+
+    let window = EditorWindowController(app: nil)
+    window.window?.setFrame(NSRect(x: 0, y: 0, width: 760, height: 640), display: false)
+    check("tables: open the note", window.open(url: leads))
+    let doc = window.currentDocument
+    let tools = NoteTableHub.shared.windowTools(for: window, roots: [tablesRoot], openNote: doc)
+    func call(_ name: String, _ json: String) -> ToolOutcome {
+        let input = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] ?? [:]
+        return awaitTask { await tools.call(name, input) }
+    }
+    func text(_ outcome: ToolOutcome) -> String { (outcome.content.first?["text"] as? String) ?? "" }
+
+    // Listing the open note (no path: the open tab).
+    let listed = call("tables_list", "{}")
+    check("tables: list the open note", !listed.isError && text(listed).contains("\"ref\":\"Leads > West\"") && text(listed).contains("\"keyColumn\":\"Name\""))
+    check("tables: list summary", listed.summary == "Listed 2 tables in Leads.md")
+
+    // A batch on the open note: one undo step, saved, the rest untouched.
+    let batch = call("tables_edit", #"{"ops":[{"op":"add_column","tables":{"hasColumns":["Name"]},"name":"Notes"},{"op":"set_cells","table":"West","updates":[{"row":"Bo Placeholder","column":"Notes","value":"follow up in January"}]},{"op":"sort","table":"West","by":[{"column":"Name","direction":"desc"}]}]}"#)
+    let expected = "# Leads\n\nIntro line.\n\n## West\n\n| Name | Stage | Notes |\n|---|---|---|\n| Bo Placeholder | won | follow up in January |\n| Ada Example | open | |\n\n## East\n\n| Name | Stage | Notes |\n|---|---|---|\n| Cy Sample | open | |\n\nOutro.\n"
+    check("tables: the batch applies to the open tab", !batch.isError && window.textView.string == expected)
+    check("tables: the transcript reads naturally", batch.summary == "Added column Notes to 2 tables; Set 1 cell in Leads > West; Sorted Leads > West by Name (descending)")
+    check("tables: the open note saves", disk(leads) == expected && !doc.edited)
+    check("tables: one undo step", doc.undoManager.canUndo && doc.undoManager.undoActionName == "Table Edit")
+    doc.undoManager.undo()
+    check("tables: one undo reverts the whole batch", window.textView.string == leadsText)
+    doc.undoManager.redo()
+    check("tables: redo brings it back", window.textView.string == expected)
+    spin(until: { !doc.edited }, timeout: 3)
+
+    // Unsaved edits in the tab: the edit builds on them and they save with it.
+    let end = (window.textView.string as NSString).length
+    window.textView.setSelectedRange(NSRange(location: end, length: 0))
+    window.textView.insertText("My own line.\n", replacementRange: NSRange(location: end, length: 0))
+    check("tables: typing marks the note edited", doc.edited)
+    let dirty = call("tables_edit", #"{"ops":[{"op":"set_cells","table":"East","updates":[{"row":"Cy Sample","column":"Stage","value":"won"}]}]}"#)
+    check("tables: a dirty buffer takes the edit with the user's text kept",
+          !dirty.isError && window.textView.string == expected.replacingOccurrences(of: "| Cy Sample | open |", with: "| Cy Sample | won |") + "My own line.\n")
+    check("tables: the dirty buffer then saves, both changes included", disk(leads) == window.textView.string && !doc.edited)
+    doc.undoManager.undo()
+    check("tables: undo takes back only the table edit", window.textView.string == expected + "My own line.\n")
+
+    // Versions: a stale one is refused.
+    let stale = call("tables_edit", #"{"fileVersion":"000000000000","ops":[{"op":"delete_rows","table":"East","rows":[1]}]}"#)
+    check("tables: a stale fileVersion is refused", stale.isError && text(stale).contains("Re-read"))
+    let dry = call("tables_edit", #"{"dryRun":true,"ops":[{"op":"delete_rows","table":"East","rows":[1]}]}"#)
+    check("tables: dryRun previews without writing", !dry.isError && text(dry).contains("\"applied\":false") && window.textView.string == expected + "My own line.\n")
+    let failed = call("tables_edit", #"{"ops":[{"op":"add_column","tables":"all","name":"X"},{"op":"set_cells","table":"East","updates":[{"row":"Nobody","column":"X","value":"1"}]}]}"#)
+    check("tables: a failing batch changes nothing", failed.isError && window.textView.string == expected + "My own line.\n" && text(failed).contains("ops[1]"))
+
+    // A note that isn't open: its file, atomically.
+    let fileEdit = call("tables_edit", #"{"path":"Closed.md","ops":[{"op":"rename_column","tables":"all","column":"Stage","to":"Status"}]}"#)
+    check("tables: a closed note's file is written", !fileEdit.isError && disk(closed) == leadsText.replacingOccurrences(of: "| Name | Stage |", with: "| Name | Status |"))
+    check("tables: reading a closed note", text(call("tables_read", #"{"path":"Closed.md","table":"West","columns":["Name"],"plain":true}"#)).contains("[[1,\"Ada Example\"],[2,\"Bo Placeholder\"]]"))
+
+    // Confinement.
+    let escape = call("tables_list", #"{"path":"../Outside/Secret.md"}"#)
+    check("tables: .. can't leave the roots", escape.isError && text(escape).contains("outside the folders"))
+    let absolute = call("tables_list", "{\"path\":\"\(outside.appendingPathComponent("Secret.md").path)\"}")
+    check("tables: an absolute path outside is refused", absolute.isError)
+    let link = call("tables_list", #"{"path":"Link.md"}"#)
+    check("tables: a symlink out of the roots is refused", link.isError && text(link).contains("outside the folders"))
+    check("tables: only notes", call("tables_list", #"{"path":"x.png"}"#).isError)
+
+    // An untitled note: through its buffer.
+    window.newTab(nil)
+    let untitled = window.currentDocument
+    window.textView.insertText("| k | v |\n|---|---|\n| a | 1 |\n", replacementRange: NSRange(location: 0, length: 0))
+    let untitledTools = NoteTableHub.shared.windowTools(for: window, roots: [tablesRoot], openNote: untitled)
+    let untitledEdit = awaitTask { await untitledTools.call("tables_edit", ["ops": [["op": "add_rows", "table": 1, "rows": [["b", "2"]]]]]) }
+    check("tables: an untitled note is edited in its buffer", !untitledEdit.isError && untitled.storage.string == "| k | v |\n|---|---|\n| a | 1 |\n| b | 2 |\n")
+    check("tables: an untitled edit is undoable", untitled.undoManager.undoActionName == "Add Rows")
+
+    // Over MCP: the shared server routes to the window's tools.
+    let target = NoteTableHub.shared.target(for: window)!
+    let server = AgentToolServer(token: "tables-token")
+    server.register(target, id: target.id)
+    let body = try! JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": 1, "method": "tools/list"])
+    let response = awaitTask { await server.handle(HTTPRequest(method: "POST", path: "/mcp/\(target.id)", headers: ["content-type": "application/json"], body: body)) }
+    let listing = String(decoding: response.body, as: UTF8.self)
+    check("tables: MCP tools/list", response.status == 200 && listing.contains("tables_edit") && listing.contains("tables_list"))
+    let initialize = try! JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": 2, "method": "initialize", "params": [:]])
+    let initialized = awaitTask { await server.handle(HTTPRequest(method: "POST", path: "/mcp/\(target.id)", headers: [:], body: initialize)) }
+    check("tables: MCP server info", String(decoding: initialized.body, as: UTF8.self).contains("\"name\":\"catalog-notes\""))
+
+    // Which runs get the tools, and the prompt.
+    check("tables: CLIs and the API get them, Apple doesn't",
+          AgentWindowTools.supports(.claudeCode(model: "haiku")) && AgentWindowTools.supports(.codex(model: "gpt-5")) && AgentWindowTools.supports(.claudeAPI) && !AgentWindowTools.supports(.apple))
+    check("tables: Claude Code's prompt names the MCP tools", NoteTableTools.instructions(for: .claudeCode(model: "haiku")).contains("mcp__catalog-notes__tables_edit"))
+    check("tables: Apple is told they're unavailable", NoteTableTools.instructions(for: .apple).contains("unavailable"))
+    check("tables: CLI labels", MCPToolLabel.label(server: "Notes", tool: "tables_edit", input: ["path": "Leads.md"]) == "Editing the tables in Leads.md")
+    check("tables: a CLI result's summary becomes the label",
+          NoteTableTools.summary(fromResultContent: [["type": "text", "text": text(batch)]]) == batch.summary)
+    check("tables: editor and note servers are window tools", AgentWindowTools.isWindowTool(server: "catalog-notes") && AgentWindowTools.isWindowTool(name: "mcp__catalog-notes__tables_list"))
+
+    // A run from the window: the request carries the tools and the scripting plan.
+    let runner = ScriptedRunner()
+    for backend in [AgentBackend.claudeCode(model: "haiku"), .codex(model: "gpt-5"), .claudeAPI] {
+        let chat = AgentConversation(backend: backend)
+        chat.runner = runner
+        var context = AgentContext(kind: .note, title: "Leads", fileURL: leads, workingDirectory: AgentSession.defaultDirectory)
+        context.windowTools = tools
+        chat.send("Add a column", context: context)
+        let deadline = Date().addingTimeInterval(2)
+        while runner.turns.count < 1 || runner.turns.last?.request.backend != backend, Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
+        let request = runner.turns.last?.request
+        check("tables (\(backend.label)): the run has the tools", request?.windowTools != nil && request?.systemPrompt.contains("tables_edit") == true)
+        if backend.isCLI {
+            check("tables (\(backend.label)): single-file mode scripts in the note's folder",
+                  request?.scripting != nil && request?.directory.standardizedFileURL.path == tablesRoot.standardizedFileURL.path
+                  && request?.scripting?.denyWorkingDirectory == false && request?.systemPrompt.contains("Sandboxed scripting") == true)
+        } else {
+            check("tables (API): no scripting", request?.scripting == nil)
+        }
+        runner.turns.last?.reply("ok")
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        chat.stop()
+    }
+    AgentScripting.isEnabled = false
+    let offChat = AgentConversation(backend: .claudeCode(model: "haiku"))
+    offChat.runner = runner
+    offChat.send("Hi", context: AgentContext(kind: .home, title: "Home", workingDirectory: fixture))
+    let offDeadline = Date().addingTimeInterval(2)
+    while runner.turns.last?.request.prompt.hasSuffix("Hi") != true, Date() < offDeadline { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
+    check("scripting off: no plan, prompt as before", runner.turns.last?.request.scripting == nil && runner.turns.last?.request.systemPrompt == AgentCLIPrompt.instructions)
+    runner.turns.last?.reply("ok")
+    offChat.stop()
+    AgentScripting.isEnabled = true
+    let homeChat = AgentConversation(backend: .claudeCode(model: "haiku"))
+    homeChat.runner = runner
+    homeChat.send("Hi there", context: AgentContext(kind: .home, title: "Home", workingDirectory: fixture))
+    let homeDeadline = Date().addingTimeInterval(2)
+    while runner.turns.last?.request.prompt.hasSuffix("Hi there") != true, Date() < homeDeadline { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
+    check("scripting, nothing open and no workspace: scratch only", runner.turns.last?.request.scripting?.denyWorkingDirectory == true)
+    runner.turns.last?.reply("ok")
+    homeChat.stop()
+    var workspaceContext = AgentContext(kind: .note, title: "Leads", fileURL: leads, workingDirectory: fixture)
+    workspaceContext.workspaceRoot = fixture
+    let wsChat = AgentConversation(backend: .claudeCode(model: "haiku"))
+    wsChat.runner = runner
+    wsChat.send("In the workspace", context: workspaceContext)
+    let wsDeadline = Date().addingTimeInterval(2)
+    while runner.turns.last?.request.prompt.hasSuffix("In the workspace") != true, Date() < wsDeadline { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
+    check("scripting with a workspace: it is the working directory", runner.turns.last?.request.directory == fixture && runner.turns.last?.request.scripting?.denyWorkingDirectory == false)
+    runner.turns.last?.reply("ok")
+    wsChat.stop()
+
+    // Command lines, with and without scripting.
+    let scratch = URL(fileURLWithPath: "/tmp/scratch dir")
+    let plan = AgentScripting.Plan(scratch: scratch, denyWorkingDirectory: false)
+    let claudeOn = ClaudeCodeRunner.arguments(model: "haiku", sessionID: nil, extraDirectory: nil, mcp: .empty, scripting: plan, directory: tablesRoot).arguments
+    let claudeOff = ClaudeCodeRunner.arguments(model: "haiku", sessionID: "s1", extraDirectory: outside, mcp: .empty).arguments
+    let settingsJSON = claudeOn.firstIndex(of: "--settings").map { claudeOn[$0 + 1] } ?? ""
+    let settings = (try? JSONSerialization.jsonObject(with: Data(settingsJSON.utf8))) as? [String: Any]
+    let sandbox = settings?["sandbox"] as? [String: Any]
+    check("claude args: scripting turns on the sandbox", sandbox?["enabled"] as? Bool == true && sandbox?["autoAllowBashIfSandboxed"] as? Bool == true
+          && sandbox?["allowUnsandboxedCommands"] as? Bool == false && sandbox?["failIfUnavailable"] as? Bool == true
+          && (sandbox?["network"] as? [String: Any])?["strictAllowlist"] as? Bool == true && sandbox?["filesystem"] == nil)
+    check("claude args: the scratch folder is added", claudeOn.contains("--add-dir") && claudeOn[claudeOn.firstIndex(of: "--add-dir")! + 1] == scratch.path)
+    func flagFollowsAllowedTools(_ arguments: [String]) -> Bool {
+        guard let index = arguments.firstIndex(of: "--allowedTools") else { return false }
+        return arguments.indices.contains(index + 2) && arguments[index + 2].hasPrefix("--")
+    }
+    check("claude args: a flag, never a positional, follows --allowedTools' value", flagFollowsAllowedTools(claudeOn) && flagFollowsAllowedTools(claudeOff))
+    check("claude args: no scripting, no --settings", !claudeOff.contains("--settings") && claudeOff.contains("--resume") && claudeOff.contains(outside.path))
+    let denied = ClaudeCodeRunner.arguments(model: "haiku", sessionID: nil, extraDirectory: nil, mcp: .empty,
+                                            scripting: AgentScripting.Plan(scratch: scratch, denyWorkingDirectory: true), directory: tablesRoot).arguments
+    check("claude args: scratch-only runs deny the working directory",
+          denied.firstIndex(of: "--settings").map { denied[$0 + 1].contains("\"denyWrite\":[\"\(tablesRoot.standardizedFileURL.path)\"]") } == true)
+    let codexFresh = CodexRunner.arguments(model: "gpt-5", sessionID: nil, directory: tablesRoot, extraDirectory: nil, mcp: .empty, scripting: plan).arguments
+    let codexResume = CodexRunner.arguments(model: "gpt-5", sessionID: "t1", directory: tablesRoot, extraDirectory: nil, mcp: .empty, scripting: plan).arguments
+    let codexOff = CodexRunner.arguments(model: "gpt-5", sessionID: nil, directory: tablesRoot, extraDirectory: nil, mcp: .empty).arguments
+    check("codex args: fresh scripting run", codexFresh.contains("workspace-write") && codexFresh.contains(scratch.path)
+          && codexFresh.contains("sandbox_workspace_write.network_access=false") && codexFresh.contains("approval_policy=\"never\"")
+          && codexFresh.contains("sandbox_workspace_write.exclude_slash_tmp=true") && codexFresh.last == "-")
+    check("codex args: resume names the scratch folder as a writable root",
+          codexResume.contains("sandbox_workspace_write.writable_roots=[\"\(scratch.path)\"]") && !codexResume.contains("--add-dir"))
+    check("codex args: off is as before", codexOff == ["exec", "--sandbox", "workspace-write", "--cd", tablesRoot.path, "--json", "--skip-git-repo-check", "-m", "gpt-5", "-"])
+    check("scripting: scratch folders live in a temporary folder in tests", AgentScripting.scratchParent.path.hasPrefix(manager.temporaryDirectory.path))
+    window.window?.close()
 }
 
 print(failures == 0 ? "ALL WORKSPACE TESTS PASS" : "\(failures) FAILURES")

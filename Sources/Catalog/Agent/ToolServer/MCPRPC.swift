@@ -6,14 +6,19 @@ import Foundation
     var mcpTools: [[String: Any]] { get }
     /// Short instructions returned from `initialize`.
     var mcpInstructions: String { get }
+    /// The server's name and title in `initialize`.
+    var mcpServerInfo: (name: String, title: String) { get }
     /// MCP `content` blocks and whether the call failed.
     func callTool(_ name: String, arguments: [String: Any]) async -> (content: [[String: Any]], isError: Bool)
+}
+
+extension MCPToolProvider {
+    var mcpServerInfo: (name: String, title: String) { ("catalog-editor", "Catalog video editor") }
 }
 
 /// MCP's JSON-RPC 2.0 methods over the streamable-HTTP transport, answered
 /// with plain JSON (no SSE stream: every call returns one response).
 @MainActor enum MCPRPC {
-    static let serverName = "catalog-editor"
     /// Protocol versions this server speaks; a client asking for another gets the newest.
     static let protocolVersions = ["2025-06-18", "2025-03-26", "2024-11-05"]
 
@@ -53,7 +58,7 @@ import Foundation
             return result(id: id, [
                 "protocolVersion": version,
                 "capabilities": ["tools": ["listChanged": false]],
-                "serverInfo": ["name": serverName, "title": "Catalog video editor", "version": "1.0"],
+                "serverInfo": ["name": provider.mcpServerInfo.name, "title": provider.mcpServerInfo.title, "version": "1.0"],
                 "instructions": provider.mcpInstructions,
             ])
         case "ping":

@@ -13,6 +13,7 @@ final class SettingsWindowController: NSObject {
     private var noColorButtons: [Int: NSButton] = [:]
     private var keyField: NSSecureTextField?
     private var keyButton: NSButton?
+    private var scriptingToggle: NSButton?
     private var keyStatus: NSTextField?
     private var themePopup: NSPopUpButton?
     /// Color assignments to repeat when the theme changes.
@@ -70,7 +71,7 @@ final class SettingsWindowController: NSObject {
 
     private func build() {
         let panel = CatalogWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 455, height: 770),
+            contentRect: NSRect(x: 0, y: 0, width: 455, height: 840),
             styleMask: [.titled, .fullSizeContentView, .closable],
             backing: .buffered,
             defer: false
@@ -328,12 +329,31 @@ final class SettingsWindowController: NSObject {
         keyStatus = status
         interfaceLabels.append((status, 11))
 
-        let stack = NSStackView(views: [row, status])
+        // Sandboxed scripting for Claude Code and Codex (see AgentScripting).
+        let scripts = NSButton(checkboxWithTitle: "Let the agent run scripts inside the workspace", target: self,
+                               action: #selector(scriptingToggled(_:)))
+        scripts.font = Theme.interfaceFont(size: 12)
+        scripts.state = AgentScripting.isEnabled ? .on : .off
+        scripts.setAccessibilityIdentifier("agent-scripting")
+        scriptingToggle = scripts
+        let scriptsNote = NSTextField(wrappingLabelWithString: "Claude and Codex can run commands such as python3 or sed without asking, sandboxed: they can change files only in the open folder (or the note’s folder) and a scratch folder, and can’t reach the network.")
+        scriptsNote.font = Theme.interfaceFont(size: 11)
+        themed { scriptsNote.textColor = Theme.secondary }
+        scriptsNote.translatesAutoresizingMaskIntoConstraints = false
+        scriptsNote.widthAnchor.constraint(equalToConstant: 405).isActive = true
+        interfaceLabels.append((scriptsNote, 11))
+
+        let stack = NSStackView(views: [row, status, scripts, scriptsNote])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 6
+        stack.setCustomSpacing(12, after: status)
         refreshKeyRow()
         return stack
+    }
+
+    @objc private func scriptingToggled(_ sender: NSButton) {
+        AgentScripting.isEnabled = sender.state == .on
     }
 
     private func refreshKeyRow() {

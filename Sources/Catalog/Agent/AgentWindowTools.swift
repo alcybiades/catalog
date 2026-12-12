@@ -1,7 +1,7 @@
 import Foundation
 
 /// Tools a window lends to the assistant runs started from it: the video
-/// editor's live editing tools. Carried by the window's `AgentContext`, so
+/// editor's live editing tools, or a note window's table tools. Carried by the window's `AgentContext`, so
 /// a run started from any other window (a note, an article) never has them.
 ///
 /// The CLIs (Claude Code, Codex) reach them as an MCP server Catalog runs
@@ -36,8 +36,13 @@ struct AgentWindowTools {
         return blocks.filter { $0["type"] as? String == "image" }
     }
 
-    /// Whether a CLI tool name (`mcp__<key>__…`) or MCP server key is one of these tools'.
-    static func isWindowTool(server: String) -> Bool { server == windowServerKey }
+    /// Whether an MCP server key is a window's (the editor's or a note window's).
+    static func isWindowTool(server: String) -> Bool { server == windowServerKey || server == NoteTableTools.serverKey }
+
+    /// Whether a Claude Code tool name (`mcp__<key>__…`) is a window tool.
+    static func isWindowTool(name: String) -> Bool {
+        [windowServerKey, NoteTableTools.serverKey].contains { name.hasPrefix("mcp__\($0)__") }
+    }
 
     /// The video editor's server key (also used by labels).
     static let windowServerKey = "catalog-editor"

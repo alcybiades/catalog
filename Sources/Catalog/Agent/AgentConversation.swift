@@ -355,6 +355,18 @@ final class AgentConversation: Identifiable {
     /// Resumes the CLI's session; when the CLI no longer has it (a chat
     /// from an earlier launch, or another folder), starts a fresh one.
     private func runModel(_ thread: AgentThread, profile: AgentProfile?, body: String, context: AgentContext) async throws {
+        var context = context
+        // Sandboxed scripting (CLIs): the workspace, else the open note's
+        // folder (which becomes the working directory), else scratch only.
+        var scripting: AgentScripting.Plan?
+        if backend.isCLI, AgentScripting.isEnabled {
+            let scratch = AgentScripting.scratchParent.appendingPathComponent(thread.scratchName, isDirectory: true)
+            try? FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+            let planned = AgentScripting.plan(for: context, backend: backend, agent: profile != nil, scratch: scratch)
+            scripting = planned.plan
+            context.workingDirectory = planned.directory
+        }
+        defer { if let scripting { AgentScripting.removeScratch(scripting.scratch) } }
         var systemPrompt: String
         if let profile, let workspace {
             // Rebuilt every turn, so edits to the agent, the roster or the chat apply.
@@ -364,18 +376,21 @@ final class AgentConversation: Identifiable {
         }
         // The editor window's tools: how to use them, or that this model can't.
         if let tools = context.windowTools { systemPrompt += "\n\n" + tools.instructions(backend) }
+        let scriptingNote = AgentScripting.instructions(scripting, backend: backend)
+        if !scriptingNote.isEmpty { systemPrompt += "\n\n" + scriptingNote }
         let isCLI = backend != .claudeAPI
         if isCLI { try FileManager.default.createDirectory(at: context.workingDirectory, withIntermediateDirectories: true) }
         let resuming = thread.cliSessionID != nil
         do {
-            try await runTurn(thread, body: body, context: context, systemPrompt: systemPrompt)
+            try await runTurn(thread, body: body, context: context, systemPrompt: systemPrompt, scripting: scripting)
         } catch AssistantError.api(let message) where isCLI && resuming && AgentCLISession.isMissing(message) && thread.turnItems.isEmpty {
             thread.resetSession()
-            try await runTurn(thread, body: body, context: context, systemPrompt: systemPrompt)
+            try await runTurn(thread, body: body, context: context, systemPrompt: systemPrompt, scripting: scripting)
         }
     }
 
-    private func runTurn(_ thread: AgentThread, body: String, context: AgentContext, systemPrompt: String) async throws {
+    private func runTurn(_ thread: AgentThread, body: String, context: AgentContext, systemPrompt: String,
+                         scripting: AgentScripting.Plan? = nil) async throws {
         var images: [URL] = []
         if context.kind == .image, let url = context.fileURL {
             if backend.isCodex || backend == .claudeAPI && thread.sentImages.insert(url.path).inserted { images = [url] }
@@ -396,6 +411,7 @@ final class AgentConversation: Identifiable {
             (self?.origin ?? self?.store?.frontmost)?.openFile?(url)
         }
         if AgentWindowTools.supports(backend) { request.windowTools = context.windowTools }
+        request.scripting = scripting
         var textItems: [String: UUID] = [:]
         var toolItems: [String: UUID] = [:]
         var failure: String?
@@ -633,7 +649,9 @@ final class AgentConversation: Identifiable {
         }
         let reply = Item(kind: .assistant, text: "")
         append(reply, to: thread)
-        let source = (context.text ?? "").isEmpty ? "The reader has \(context.title) open." : context.text!
+        var source = (context.text ?? "").isEmpty ? "The reader has \(context.title) open." : context.text!
+        // The window's tools aren't available on device: say so first.
+        if let tools = context.windowTools { source = tools.instructions(.apple) + "\n\n" + source }
         for try await text in AppleAssistant.stream(context: source, history: Array(turns), question: question) {
             update(reply.id) { $0.text = text }
         }
