@@ -121,16 +121,9 @@ final class PDFPane: NSView, ThemeRefreshing, NSSearchFieldDelegate, PDFDocument
     func show(_ url: URL) {
         suspend()
         self.url = url
-        generation += 1
-        let token = generation
+        presentations = 0
         showMessage("Loading PDF…")
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let document = PDFDocument(url: url)
-            DispatchQueue.main.async {
-                guard let self, self.generation == token else { return }
-                self.present(document, url: url, page: Self.positions[url.standardizedFileURL.path])
-            }
-        }
+        load(url)
         watcher = FileWatcher(url: url) { [weak self] in self?.reload() }
     }
 
@@ -139,6 +132,7 @@ final class PDFPane: NSView, ThemeRefreshing, NSSearchFieldDelegate, PDFDocument
         rememberPosition()
         generation += 1
         watcher = nil
+        version = nil
         hideFind()
         pdfView.document?.cancelFindString()
         pdfView.document = nil
@@ -147,27 +141,51 @@ final class PDFPane: NSView, ThemeRefreshing, NSSearchFieldDelegate, PDFDocument
     }
 
     private func rememberPosition() {
-        if let url, let document = pdfView.document, let current = pdfView.currentPage {
+        if let url, let document = pdfView.document, let current = pageOnScreen {
             Self.positions[url.standardizedFileURL.path] = document.index(for: current)
         }
     }
 
+    /// The file as last read (inode, modification date, size).
+    private var version: DocumentFile.Version?
+    /// How many times a document has been put on screen since `show`
+    /// (the first load included): tests check a file is read only once.
+    private(set) var presentations = 0
+
     /// The file changed on disk: read it again, staying on the same page.
+    /// Only a real change counts: opening a PDF maps it, and mapping a file
+    /// touches its access time, which the watcher sees as an attribute
+    /// change. Reloading on that would map it again and loop for good, the
+    /// pages replaced every few frames before they finish drawing.
     private func reload() {
         guard let url else { return }
+        let current = DocumentFile.Version(url)
+        guard current != version else { return }
+        AgentMediaLoader.log("pdf reload \(url.lastPathComponent)")
         rememberPosition()
+        load(url)
+    }
+
+    private func load(_ url: URL) {
+        version = DocumentFile.Version(url)
         generation += 1
         let token = generation
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let started = Date()
             let document = PDFDocument(url: url)
+            let read = Date().timeIntervalSince(started)
             DispatchQueue.main.async {
                 guard let self, self.generation == token else { return }
+                let shown = Date()
                 self.present(document, url: url, page: Self.positions[url.standardizedFileURL.path])
+                AgentMediaLoader.log("pdf load \(url.lastPathComponent) \(document?.pageCount ?? 0) pages, read in \(Int(read * 1000))ms, "
+                                     + "shown in \(Int(Date().timeIntervalSince(shown) * 1000))ms on the main thread")
             }
         }
     }
 
     private func present(_ document: PDFDocument?, url: URL, page index: Int?) {
+        presentations += 1
         guard let document else {
             pdfView.document = nil
             page = nil
@@ -251,12 +269,36 @@ final class PDFPane: NSView, ThemeRefreshing, NSSearchFieldDelegate, PDFDocument
 
     @objc private func pageChanged() { updatePage() }
 
+    /// The page at the top of the view (where `go(to:)` puts a page). PDFKit's
+    /// `currentPage` only follows its own scrolling, not a scripted one.
+    private var pageOnScreen: PDFPage? {
+        let inset = PDFPane.pageMargins.top + 6
+        let top = NSPoint(x: pdfView.bounds.midX, y: pdfView.isFlipped ? inset : pdfView.bounds.maxY - inset)
+        return pdfView.page(for: top, nearest: true) ?? pdfView.currentPage
+    }
+
     private func updatePage() {
-        guard let document = pdfView.document, let current = pdfView.currentPage else { return }
+        guard let document = pdfView.document, let current = pageOnScreen else { return }
         let next = (document.index(for: current) + 1, document.pageCount)
         if page?.number != next.0 || page?.count != next.1 {
             page = next
             onChange?()
+        }
+    }
+
+    /// How far down the pages are scrolled, in points from the top of the
+    /// document view (scripting's `--scroll` and tests).
+    var scrollOffset: CGFloat {
+        get {
+            guard let documentView = pdfView.documentView, let clip = documentView.enclosingScrollView?.contentView else { return 0 }
+            let visible = documentView.convert(clip.bounds, from: clip)
+            return documentView.isFlipped ? visible.minY : documentView.bounds.maxY - visible.maxY
+        }
+        set {
+            guard let documentView = pdfView.documentView, let clip = documentView.enclosingScrollView?.contentView else { return }
+            let visible = documentView.convert(clip.bounds, from: clip)
+            documentView.scroll(NSPoint(x: visible.minX, y: documentView.isFlipped ? newValue : documentView.bounds.maxY - newValue - visible.height))
+            updatePage()
         }
     }
 

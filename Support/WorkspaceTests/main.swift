@@ -1453,6 +1453,86 @@ do {
     check("context: a PDF tab names its file", AgentContext(kind: .pdf, title: "Paper.pdf", fileURL: paper, workingDirectory: fixture).label == "Paper.pdf")
 }
 
+/// An image-heavy PDF, like a pitch deck: wide pages each covered by a
+/// large photo-like (incompressible) image, then a few US Letter pages.
+func writeImageHeavyPDF(_ url: URL, imagePages: Int, letterPages: Int) {
+    var box = CGRect(x: 0, y: 0, width: 4000, height: 2262)
+    let context = CGContext(url as CFURL, mediaBox: &box, nil)!
+    let width = 1200, height = 675
+    var seed: UInt32 = 0x2545F491
+    for index in 0..<imagePages {
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        for offset in stride(from: 0, to: pixels.count, by: 4) {
+            seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5
+            pixels[offset] = UInt8(truncatingIfNeeded: seed)
+            pixels[offset + 1] = UInt8(truncatingIfNeeded: seed >> 8 &+ UInt32(index * 20))
+            pixels[offset + 2] = UInt8(truncatingIfNeeded: seed >> 16)
+            pixels[offset + 3] = 255
+        }
+        let image = CGContext(data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                              space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!.makeImage()!
+        context.beginPDFPage([kCGPDFContextMediaBox: NSValue(rect: box)] as CFDictionary)
+        context.draw(image, in: box)
+        context.endPDFPage()
+    }
+    let letter = CGRect(x: 0, y: 0, width: 612, height: 792)
+    for _ in 0..<letterPages {
+        context.beginPDFPage([kCGPDFContextMediaBox: NSValue(rect: letter)] as CFDictionary)
+        context.setFillColor(CGColor(red: 0.2, green: 0.3, blue: 0.6, alpha: 1))
+        context.fill(CGRect(x: 72, y: 600, width: 468, height: 120))
+        context.endPDFPage()
+    }
+    context.closePDF()
+}
+
+// MARK: - The PDF viewer: a large, image-heavy PDF loads once and scrolls
+
+MainActor.assumeIsolated {
+    let deck = fixture.appendingPathComponent("Deck.pdf")
+    writeImageHeavyPDF(deck, imagePages: 12, letterPages: 4)
+    let pane = PDFPane(frame: NSRect(x: 0, y: 0, width: 900, height: 700))
+    let window = NSWindow(contentRect: pane.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = pane
+    func spin(_ seconds: Double, until condition: () -> Bool = { false }) {
+        let deadline = Date().addingTimeInterval(seconds)
+        while !condition(), Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
+    }
+    /// Another reader opening the file (Quick Look, a thumbnailer, Finder):
+    /// mapping it touches its access time, an attribute change the pane's
+    /// watcher sees.
+    func readElsewhere() { _ = CGPDFDocument(deck as CFURL)?.numberOfPages }
+    pane.show(deck)
+    spin(15) { pane.presentations > 0 }
+    let shown = pane.pdfView.document
+    check("viewer: an image-heavy PDF loads", shown?.pageCount == 16 && pane.page?.count == 16)
+    spin(1.5)
+    check("viewer: opening the PDF reads it once (its own read doesn't reload it)", pane.presentations == 1 && pane.pdfView.document === shown)
+    readElsewhere()
+    spin(2)
+    check("viewer: another app reading the PDF doesn't reload it (no reload loop)", pane.presentations == 1 && pane.pdfView.document === shown)
+
+    pane.pdfView.layoutDocumentView()
+    let height = pane.pdfView.documentView?.bounds.height ?? 0
+    let target = (height * 0.6).rounded()
+    pane.scrollOffset = target
+    check("viewer: the pages scroll", height > 0 && abs(pane.scrollOffset - target) < 1 && (pane.page?.number ?? 0) > 1)
+    let page = pane.page?.number
+    readElsewhere()
+    spin(2)
+    check("viewer: the scroll position stays where it was put", abs(pane.scrollOffset - target) < 1 && pane.page?.number == page
+          && pane.presentations == 1 && pane.pdfView.document === shown)
+
+    // A real change on disk still shows, keeping the page.
+    writeImageHeavyPDF(deck, imagePages: 12, letterPages: 6)
+    spin(10) { pane.presentations > 1 }
+    spin(1)
+    check("viewer: a PDF saved on disk reloads once, on the same page", pane.presentations == 2 && pane.pdfView.document?.pageCount == 18
+          && pane.page?.number == page)
+    pane.suspend()
+    window.close()
+}
+
 // MARK: - Video and audio
 
 MainActor.assumeIsolated {
