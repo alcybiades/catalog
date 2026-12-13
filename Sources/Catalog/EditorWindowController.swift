@@ -1727,6 +1727,16 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
     /// Wikipedia page to that block).
     func scrollPage(to offset: CGFloat) {
         if let page = currentDocument.wiki { page.scrollTarget = "block-\(Int(offset))"; return }
+        if currentDocument.kind == .pdf {
+            let pdf = preview.pdf
+            pdf.scrollOffset = offset
+            // Test runs: say where it went, and again later, to show it stays put.
+            AgentMediaLoader.log("pdf scrolled to \(Int(pdf.scrollOffset)) (page \(pdf.page?.number ?? 0))")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                AgentMediaLoader.log("pdf scroll 3s later \(Int(pdf.scrollOffset)) (page \(pdf.page?.number ?? 0)), \(pdf.presentations) loads")
+            }
+            return
+        }
         guard currentDocument.kind == .markdown else { return }
         let clip = scrollView.contentView
         var bounds = clip.bounds
