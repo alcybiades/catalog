@@ -248,13 +248,21 @@ struct AgentTools {
         if FileKind.classify(url) == .document {
             // A Word file's text (a Pages file's only when it embeds a PDF).
             guard let text = DocumentFile.plainText(url) else {
-                throw ToolError(message: DocumentFormat(url: url) == .pages
-                    ? "\(display(url)) is a Pages document; its text can’t be read here (it’s shown in Catalog’s viewer)."
+                let format = DocumentFormat(url: url)
+                throw ToolError(message: format == .pages || format == .numbers || format == .excel
+                    ? "\(display(url)) is a \(format?.displayName ?? "document"); its text can’t be read here (it’s shown in Catalog’s viewer)."
                     : "Couldn’t read the Word document \(display(url)). It may be damaged.")
             }
             let limit = 400_000
             let body = text.count > limit ? String(text.prefix(limit)) + "\n… (truncated at \(limit) characters)" : text
             return .text(body.isEmpty ? "(no text)" : body, summary: "Read \(display(url))", url: url)
+        }
+        if SpreadsheetFormat(url: url) == .xlsx {
+            // A workbook's sheets as tab-separated text (cached values; read-only).
+            guard let text = try? XLSXReader.text(url, characterLimit: 400_000) else {
+                throw ToolError(message: "Couldn’t read the Excel workbook \(display(url)). It may be damaged.")
+            }
+            return .text(text, summary: "Read \(display(url))", url: url)
         }
         let data = try Data(contentsOf: url)
         guard let text = String(data: data, encoding: .utf8) else {

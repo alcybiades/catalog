@@ -159,8 +159,11 @@ enum FileKind {
     /// A Word or Pages document, shown read-only (see `DocumentFormat`).
     /// A Pages package folder is one too, not a folder.
     case document
+    /// A CSV, TSV or Excel workbook, shown in Catalog's grid (see `SpreadsheetFormat`).
+    case spreadsheet
     static let videoProjectExtension = "cve"
     static func classify(_ url: URL) -> FileKind {
+        if SpreadsheetFile.isSpreadsheet(url) { return .spreadsheet }
         if DocumentFile.isDocument(url) { return .document }
         if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true { return .folder }
         let ext = url.pathExtension.lowercased()

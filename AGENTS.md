@@ -125,6 +125,7 @@
   pressing it only logs (`CATALOG_MEDIA_LOG=path`; `document open …`, and
   `document <name> <rendering> in <ms>` per load). Quick Look's remote view
   shows in `--snapshot` captures of hidden test windows.
+- Spreadsheets (CSV, TSV, XLSX in a native grid; Numbers and `.xls` via Quick Look; the table tools on CSV/TSV): see `docs/spreadsheets.md` (fixtures in `Support/TestFixtures/SpreadsheetFixtures.swift`, `--sheet-*` test flags).
 - Video editor (test mode; see `EditorScripting`): `--video-editor <media or
   .cve>` opens the editor window alone (snapshots capture it, or the viewer's
   full-screen window). Once its media has loaded and a frame shows, these

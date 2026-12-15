@@ -438,6 +438,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Flags whose next argument is a value, not a file to open.
     static let valueFlags: Set<String> = EditorScripting.valueFlags.union(NoteToolScripting.valueFlags).union(["--snapshot", "--snapshot-delay", "--wiki", "--ask", "--scroll", "--caret", "--assistant-model", "--theme", "--browse", "--view-zoom", "--view-caption", "--wiki-search", "--snapshot-frames", "--snapshot-interval", "--frame", "--transcript", "--swipe", "--resize-sweep", "--mcp-servers", "--lightbox", "--agent-sheet", "--agents-dump", "--send", "--draft", "--video-time", "--document-apps"])
         .union(TimelineHarness.valueFlags)
+        .union(SpreadsheetPane.valueFlags)
 
     /// AppKit also delivers path-like launch arguments here, including flag
     /// values such as the --snapshot output path (which doesn't exist yet).

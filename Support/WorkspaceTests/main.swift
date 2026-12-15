@@ -2783,5 +2783,227 @@ MainActor.assumeIsolated {
     window.window?.close()
 }
 
+// MARK: - Spreadsheets: kinds, the grid, reloads, speed, and the table tools on CSV/TSV/XLSX
+
+MainActor.assumeIsolated {
+    let sheets = fixture.appendingPathComponent("Sheets", isDirectory: true)
+    try? FileManager.default.createDirectory(at: sheets, withIntermediateDirectories: true)
+    func wait(_ seconds: Double, until condition: () -> Bool = { false }) {
+        let deadline = Date().addingTimeInterval(seconds)
+        while !condition(), Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
+    }
+    let people = sheets.appendingPathComponent("People.csv")
+    try? "Name,City,Amount,Note\r\nAda Example,Zürich,1200,\"likes \"\"tea\"\", a lot\"\r\nBo Placeholder,Oslo,300,\r\nCy Sample,Lima,45,\"two\nlines\"\r\n"
+        .write(to: people, atomically: true, encoding: .utf8)
+    let tabbed = sheets.appendingPathComponent("Tabbed.tsv")
+    try? "Key\tValue\na\t1\n".write(to: tabbed, atomically: true, encoding: .utf8)
+    let workbook = SpreadsheetFixtures.xlsx(at: sheets.appendingPathComponent("Sales.xlsx"))
+    let broken = sheets.appendingPathComponent("Broken.xlsx")
+    try? Data("PK not really".utf8).write(to: broken)
+
+    // Kinds: CSV, TSV and Excel go to the grid; Numbers and Excel 97 to Quick Look.
+    check("spreadsheets: CSV, TSV and xlsx are spreadsheets", [people, tabbed, workbook].allSatisfy { FileKind.classify($0) == .spreadsheet }
+          && FileKind.classify(URL(fileURLWithPath: "/x/A.CSV")) == .spreadsheet && FileKind.classify(URL(fileURLWithPath: "/x/m.xlsm")) == .spreadsheet)
+    check("spreadsheets: Numbers and .xls are Quick Look documents", FileKind.classify(URL(fileURLWithPath: "/x/Budget.numbers")) == .document
+          && FileKind.classify(URL(fileURLWithPath: "/x/Old.xls")) == .document && DocumentFormat(url: URL(fileURLWithPath: "/x/Old.xls")) == .excel
+          && DocumentFormat(url: URL(fileURLWithPath: "/x/Budget.numbers"))?.badge == "Numbers")
+    check("spreadsheets: a Document for a CSV is a spreadsheet tab", Document(url: people).kind == .spreadsheet)
+    check("spreadsheets: an xlsx Quick Look can show (the fallback path)", {
+        if case .success(.quickLook) = DocumentFile.rendering(for: workbook) { return true }; return false }())
+
+    // Open in Numbers / Excel.
+    let both: (String) -> URL? = { $0 == DocumentApps.numbersID ? URL(fileURLWithPath: "/Applications/Numbers.app")
+        : $0 == DocumentApps.excelID ? URL(fileURLWithPath: "/Applications/Microsoft Excel.app") : nil }
+    check("spreadsheets: a CSV opens in Numbers, then Excel", DocumentApps.choices(for: people, locate: both, defaultApp: { _ in nil }).map(\.title)
+          == ["Open in Numbers", "Open in Excel", "Reveal in Finder"])
+    check("spreadsheets: a workbook opens in Excel, then Numbers", DocumentApps.choices(for: workbook, locate: both, defaultApp: { _ in nil }).map(\.title)
+          == ["Open in Excel", "Open in Numbers", "Reveal in Finder"])
+    check("spreadsheets: a Numbers file opens in Numbers", DocumentApps.choices(for: URL(fileURLWithPath: "/x/B.numbers"), locate: both, defaultApp: { _ in nil })
+          .first?.title == "Open in Numbers")
+
+    // The grid.
+    let pane = SpreadsheetPane(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+    let window = NSWindow(contentRect: pane.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = pane
+    pane.show(people)
+    wait(10) { pane.presentations > 0 }
+    window.layoutIfNeeded()
+    window.displayIfNeeded()
+    check("grid: a CSV loads (header, rows, columns)", pane.state == .ready && pane.source?.rowCount == 3 && pane.source?.columnCount == 4
+          && pane.tableView.numberOfRows == 3 && pane.tableView.tableColumns.count == 5)
+    check("grid: the header row is the CSV's first line", (pane.tableView.tableColumns[1].headerCell as? SheetHeaderCell)?.stringValue == "Name")
+    let cell = pane.tableView.view(atColumn: 4, row: 0, makeIfNecessary: true) as? SheetCellView
+    check("grid: quoted cells read back", cell?.text == "likes \"tea\", a lot" && pane.string(row: 2, column: 3) == "two\nlines")
+    let rowNumber = pane.tableView.view(atColumn: 0, row: 2, makeIfNecessary: true) as? SheetCellView
+    check("grid: rows are numbered", rowNumber?.text == "3")
+    check("grid: the status line", pane.status(name: "People.csv").hasPrefix("People.csv · CSV · 3 rows × 4"))
+    check("grid: the assistant is told how to edit it", pane.agentText?.contains("tables_edit") == true && pane.agentText?.contains("Ada Example") == true)
+
+    // Sorting is the view's only: the file is untouched.
+    let before = disk(people)
+    pane.sort(column: 2, ascending: true)
+    wait(5) { pane.order != nil }
+    check("grid: sorting by a number column", pane.order == [2, 1, 0] && pane.string(row: 0, column: 0) == "Cy Sample")
+    pane.sort(column: 1, ascending: false)
+    wait(5) { pane.order == [0, 1, 2] }
+    check("grid: sorting text, descending", pane.string(row: 0, column: 1) == "Zürich" && pane.string(row: 2, column: 1) == "Lima")
+    check("grid: a sort never changes the file", disk(people) == before)
+    pane.clearSort()
+    wait(2) { pane.order == nil }
+    check("grid: back to the file's order", pane.order == nil && pane.string(row: 0, column: 0) == "Ada Example")
+
+    // Picking and copying cells.
+    let board = NSPasteboard(name: .init("catalog-sheet-test-\(UUID().uuidString)"))
+    pane.pick(row: 1, column: 1)
+    pane.copySelection(to: board)
+    check("grid: ⌘C copies the picked cell", board.string(forType: .string) == "Oslo")
+    pane.tableView.selectRowIndexes(IndexSet([0, 2]), byExtendingSelection: false)
+    pane.copySelection(to: board)
+    check("grid: ⌘C with rows selected copies them as tab-separated text",
+          board.string(forType: .string) == "Ada Example\tZürich\t1200\t\"likes \"\"tea\"\", a lot\"\nCy Sample\tLima\t45\t\"two\nlines\"")
+
+    // Find.
+    pane.find("LIMA")
+    wait(5) { pane.matches.count == 1 }
+    check("grid: find ignores case and picks the match", pane.matches.count == 1 && pane.current?.row == 2 && pane.current?.column == 1)
+    pane.find("zurich")
+    wait(5) { pane.matches.count == 1 }
+    check("grid: find ignores accents", pane.matches.first?.row == 0)
+    pane.hideFind()
+
+    // Reloads only when the file's version changes (no reload loop).
+    _ = try? Data(contentsOf: people)
+    try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: people.path)
+    wait(1.5)
+    check("grid: reading the file or touching its attributes doesn't reload it", pane.presentations == 1)
+    pane.scrollViewForTests.contentView.scroll(to: NSPoint(x: 0, y: 0))
+    try? "Name,City,Amount,Note\r\nAda Example,Zürich,1200,changed\r\nBo Placeholder,Oslo,300,\r\nCy Sample,Lima,45,x\r\nDee New,Rome,7,\r\n"
+        .write(to: people, atomically: true, encoding: .utf8)
+    wait(5) { pane.presentations > 1 }
+    wait(1)
+    check("grid: a saved change reloads once, in place", pane.presentations == 2 && pane.source?.rowCount == 4 && pane.string(row: 0, column: 3) == "changed")
+
+    // A TSV.
+    pane.show(tabbed)
+    wait(5) { pane.state == .ready && pane.source?.columnCount == 2 }
+    check("grid: a TSV splits on tabs", pane.string(row: 0, column: 1) == "1" && pane.status(name: "Tabbed.tsv").contains("TSV"))
+
+    // A workbook: sheet tabs, formatted values, letters and the sheet's row numbers.
+    pane.show(workbook)
+    wait(10) { pane.state == .ready && pane.sheetNames.count == 3 }
+    check("grid: a workbook's sheets", pane.sheetNames == ["Sales", "Notes", "Hidden (hidden)"] && pane.sheetIndex == 0)
+    check("grid: formatted cells", pane.string(row: 1, column: 2) == "€1,234.50" && pane.string(row: 1, column: 3) == "12.5%")
+    check("grid: lettered columns, the sheet's own row numbers",
+          (pane.tableView.tableColumns[1].headerCell as? SheetHeaderCell)?.stringValue == "A"
+          && (pane.tableView.view(atColumn: 0, row: 3, makeIfNecessary: true) as? SheetCellView)?.text == "5")
+    check("grid: Excel's column widths", abs((pane.tableView.tableColumns[1].width) - 145) < 0.5)
+    pane.sort(column: 2, ascending: false)
+    wait(5) { pane.order != nil }
+    check("grid: numbers sort by value, not by their text", (0..<4).map { pane.string(row: $0, column: 2) } == ["Revenue", "1.23E+04", "€1,234.50", "99.95"])
+    pane.selectSheet(1)
+    wait(5) { pane.sheetIndex == 1 && pane.source?.name == "Notes" }
+    check("grid: switching sheets", pane.string(row: 0, column: 0) == "Hello & welcome" && pane.order == nil && pane.status(name: "Sales.xlsx").contains("Notes"))
+
+    // A workbook that can't be read falls back to Quick Look.
+    pane.show(broken)
+    wait(5) { pane.state == .fallback }
+    check("grid: an unreadable workbook falls back to Quick Look", pane.state == .fallback && pane.fallback != nil)
+    wait(5) { pane.fallback?.state != .loading }
+    check("grid: … which says it's damaged", pane.fallback?.state == .failed && pane.status(name: "Broken.xlsx").contains("Excel workbook"))
+    pane.suspend()
+
+    // Speed: a 100,000 × 20 CSV — first rows, the whole file, and scrolling.
+    let large = sheets.appendingPathComponent("Large.csv")
+    try? SpreadsheetFixtures.largeCSV(rows: 100_000, columns: 20).write(to: large, atomically: true, encoding: .utf8)
+    var firstRows: TimeInterval = 0
+    let opened = Date()
+    pane.show(large)
+    wait(20) {
+        if firstRows == 0, (pane.source?.rowCount ?? 0) > 0 { firstRows = Date().timeIntervalSince(opened) }
+        return pane.presentations > 0 && pane.isComplete
+    }
+    let loaded = Date().timeIntervalSince(opened)
+    window.layoutIfNeeded()
+    window.displayIfNeeded()
+    check("grid speed: 100k rows load", pane.source?.rowCount == 100_000 && pane.source?.columnCount == 20)
+    // Scroll through the sheet a screen at a time, laying out and drawing each step.
+    let clip = pane.scrollViewForTests.contentView
+    var steps: [TimeInterval] = []
+    var y: CGFloat = 0
+    let documentHeight = pane.tableView.bounds.height
+    for _ in 0..<300 {
+        y = min(y + 557, documentHeight - clip.bounds.height)
+        let start = Date()
+        clip.scroll(to: NSPoint(x: 0, y: y))
+        pane.scrollViewForTests.reflectScrolledClipView(clip)
+        window.layoutIfNeeded()
+        window.displayIfNeeded()
+        steps.append(Date().timeIntervalSince(start))
+    }
+    // And sideways, across all twenty columns.
+    for x in stride(from: 0, through: max(0, pane.tableView.bounds.width - clip.bounds.width), by: 150) {
+        let start = Date()
+        clip.scroll(to: NSPoint(x: x, y: y))
+        window.layoutIfNeeded()
+        window.displayIfNeeded()
+        steps.append(Date().timeIntervalSince(start))
+    }
+    steps.sort()
+    let p50 = steps[steps.count / 2], p95 = steps[steps.count * 95 / 100], worst = steps.last ?? 0
+    let sortStart = Date()
+    pane.sort(column: 1, ascending: true)
+    wait(20) { pane.order != nil }
+    let sortTime = Date().timeIntervalSince(sortStart)
+    let findStart = Date()
+    pane.find("v976-19")
+    wait(20) { !pane.isFinding && !pane.matches.isEmpty }
+    let findTime = Date().timeIntervalSince(findStart)
+    print(String(format: "SPEED grid 100k×20 CSV: first rows %.0f ms, whole file %.0f ms; scroll step (layout+draw) p50 %.1f ms, p95 %.1f ms, max %.1f ms over %d steps; sort by text %.0f ms; find (%d matches) %.0f ms",
+                 firstRows * 1000, loaded * 1000, p50 * 1000, p95 * 1000, worst * 1000, steps.count, sortTime * 1000, pane.matches.count, findTime * 1000))
+    check("grid speed: first rows within 1 s, the whole file within 5 s", firstRows < 1 && loaded < 5)
+    check("grid speed: a scroll step takes under 16 ms at p95", p95 < 0.016)
+    check("grid: find goes through every row of the sorted view", pane.matches.count == 102 && pane.current.map { pane.string(row: $0.row, column: $0.column) } == "v976-19")
+    check("grid speed: only the visible rows have views", pane.tableView.rows(in: pane.tableView.visibleRect).length < 40)
+    pane.suspend()
+    window.close()
+
+    // The table tools on a CSV, a TSV and a workbook.
+    let host = EditorWindowController(app: nil)
+    let tools = NoteTableHub.shared.windowTools(for: host, roots: [sheets], openNote: nil)
+    func call(_ name: String, _ json: String) -> ToolOutcome {
+        let input = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] ?? [:]
+        return awaitTask { await tools.call(name, input) }
+    }
+    func text(_ outcome: ToolOutcome) -> String { (outcome.content.first?["text"] as? String) ?? "" }
+    let listed = call("tables_list", #"{"path":"People.csv"}"#)
+    check("csv tools: list", !listed.isError && text(listed).contains("\"columns\":[\"Name\",\"City\",\"Amount\",\"Note\"]")
+          && text(listed).contains("\"rows\":4") && text(listed).contains("\"keyColumn\":\"Name\"") && listed.summary == "Listed 1 table in People.csv")
+    let readRows = call("tables_read", #"{"path":"People.csv","columns":["Name","Amount"],"where":{"column":"City","equals":"oslo"}}"#)
+    check("csv tools: read with a filter", text(readRows).contains("[[2,\"Bo Placeholder\",\"300\"]]"))
+    let crlfBefore = disk(people)
+    let edited = call("tables_edit", #"{"path":"People.csv","ops":[{"op":"set_cells","updates":[{"row":"Bo Placeholder","column":"Note","value":"call, back"}]}]}"#)
+    check("csv tools: set a cell by key; only that record changes", !edited.isError && edited.summary == "Set 1 cell in People.csv"
+          && disk(people) == crlfBefore.replacingOccurrences(of: "Bo Placeholder,Oslo,300,\r\n", with: "Bo Placeholder,Oslo,300,\"call, back\"\r\n"))
+    let tsvEdit = call("tables_edit", #"{"path":"Tabbed.tsv","ops":[{"op":"add_rows","rows":[["b","2"]]},{"op":"sort","by":[{"column":"Value","direction":"desc"}]}]}"#)
+    check("csv tools: a TSV edits with tabs", !tsvEdit.isError && disk(tabbed) == "Key\tValue\nb\t2\na\t1\n")
+    let latin = sheets.appendingPathComponent("Latin.csv")
+    try? (Data("Name,Ort\nJos".utf8) + Data([0xE9]) + Data(",K".utf8) + Data([0xF6]) + Data("ln\n".utf8)).write(to: latin)
+    _ = call("tables_edit", #"{"path":"Latin.csv","ops":[{"op":"set_cells","updates":[{"row":"José","column":"Ort","value":"Málaga"}]}]}"#)
+    check("csv tools: a Latin-1 file is written back in Latin-1", (try? Data(contentsOf: latin)) == Data("Name,Ort\nJos".utf8) + Data([0xE9]) + Data(",M".utf8) + Data([0xE1]) + Data("laga\n".utf8))
+    let sheetRead = call("tables_read", #"{"path":"Sales.xlsx","table":"Sales","columns":["Region","Revenue"]}"#)
+    check("xlsx tools: a sheet reads as a table (first row the header)", !sheetRead.isError && text(sheetRead).contains("[1,\"North\",\"€1,234.50\"]"))
+    check("xlsx tools: sheets list as tables", text(call("tables_list", #"{"path":"Sales.xlsx"}"#)).contains("\"readOnly\":true"))
+    let refused = call("tables_edit", #"{"path":"Sales.xlsx","ops":[{"op":"set_cells","updates":[{"row":1,"column":1,"value":"x"}]}]}"#)
+    check("xlsx tools: editing a workbook is refused", refused.isError && text(refused).contains("only read"))
+    let peopleTab = Document(url: people)
+    let openTab = NoteTableHub.shared.windowTools(for: host, roots: [sheets], openNote: peopleTab)
+    let noPath = awaitTask { await openTab.call("tables_read", ["rows": ["Dee New"]]) }
+    check("csv tools: no path reads the spreadsheet open in the tab", !noPath.isError && ((noPath.content.first?["text"] as? String) ?? "").contains("Rome"))
+    check("csv tools: still confined to the roots", call("tables_list", "{\"path\":\"\(fixture.appendingPathComponent("elsewhere.csv").path)\"}").isError)
+    host.window?.close()
+    _ = peopleTab
+}
+
 print(failures == 0 ? "ALL WORKSPACE TESTS PASS" : "\(failures) FAILURES")
 exit(failures == 0 ? 0 : 1)

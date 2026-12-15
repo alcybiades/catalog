@@ -91,7 +91,7 @@ import Foundation
 extension NoteToolTarget: MCPToolProvider {
     var mcpTools: [[String: Any]] { NoteTableTools.mcpTools }
     var mcpInstructions: String {
-        "Tools for the Markdown tables in the user's notes: tables_list, tables_read, tables_edit (atomic batches, one undo step in an open tab)."
+        "Tools for the Markdown tables in the user's notes and for CSV/TSV files (and reading Excel workbooks): tables_list, tables_read, tables_edit (atomic batches, one undo step in an open tab)."
     }
     var mcpServerInfo: (name: String, title: String) { (NoteTableTools.serverKey, "Catalog note tables") }
 
@@ -156,7 +156,7 @@ struct NoteToolResult {
     keys are errors listing the matching rows; nothing is guessed.
     """
 
-    static let pathDescription = "The note, relative to the working directory or absolute. Omit for the note open in the user's tab (including an unsaved one)."
+    static let pathDescription = "The note (or a .csv/.tsv file, or an .xlsx to read), relative to the working directory or absolute. Omit for the note or spreadsheet open in the user's tab (including an unsaved note)."
 
     static var definitions: [(name: String, description: String, schema: [String: Any])] {
         [
@@ -272,7 +272,11 @@ struct NoteToolResult {
         table in a note, use them; never retype a table with Edit/Write or rewrite it with a script. Start with tables_list \
         (handles, columns, key column; no need to read the whole note first, and tables_read finds a row's table), then make the whole change in one tables_edit call: address rows by key (e.g. the \
         Name cell), not by quoting them, and use one op with a bulk selector ("all", {"hasColumns": ["Name"]}, \
-        {"under": "Heading"}) for a change across many tables. Edits to an open note land in its tab as one undo step.
+        {"under": "Heading"}) for a change across many tables. Edits to an open note land in its tab as one undo step. \
+        CSV and TSV files are tables too: give their path; the file is one table (its first line the header, cells plain \
+        text), edited with the same ops (set_cells by key, add/rename/delete/move/fill columns, add/delete/move rows, sort) \
+        and written back with only the changed records rewritten, quoted as needed. Excel workbooks (.xlsx) are read-only: \
+        tables_list and tables_read show each sheet as a table.
         """
     }
 
@@ -281,6 +285,10 @@ struct NoteToolResult {
     static func call(_ name: String, _ input: [String: Any], target: NoteToolTarget) async -> NoteToolResult {
         let summary = label(tool: name, input: input) ?? name
         do {
+            // CSV, TSV and Excel files have their own reader and writer.
+            if names.contains(name), let url = try SpreadsheetTableTools.file(input, target: target) {
+                return try SpreadsheetTableTools.call(name, input, url: url, target: target)
+            }
             switch name {
             case "tables_list": return try list(input, target: target)
             case "tables_read": return try read(input, target: target)
