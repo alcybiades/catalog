@@ -272,7 +272,11 @@ final class AgentConversation: Identifiable {
         let profile = thread.agentID.flatMap(profile)
         var context = latestContext ?? AgentContext(kind: .home, title: "Catalog", workingDirectory: workspace ?? AgentSession.defaultDirectory)
         // Agents work in their workspace, whatever the window has open.
-        if profile != nil, let workspace { context.workingDirectory = workspace }
+        if profile != nil, let workspace {
+            context.workingDirectory = workspace
+            // Nothing from a workspace the agent's repository isn't in.
+            context.scope(toRepository: workspace)
+        }
         let unseen = messages(from: thread.cursor, for: thread)
         // The generic assistant's plain turn reads as it always has: just the question.
         let question = profile == nil && unseen.count == 1 && unseen[0].name == "User" && !reason.interrupted && reason.note == nil
@@ -656,6 +660,7 @@ final class AgentConversation: Identifiable {
     private func contextText(_ context: AgentContext, thread: AgentThread, attachedPDF: Bool = false) -> String {
         let tools = AgentTools(root: context.workingDirectory, openFile: nil) { _ in }
         var lines = ["<context>", "Working directory: \(context.workingDirectory.path)"]
+        if let workspace = context.workspaceSummary { lines.append(workspace) }
         switch context.kind {
         case .article:
             lines.append("Open tab: the Wikipedia article “\(context.title)” (\(context.articleURL?.absoluteString ?? ""))")
@@ -706,6 +711,7 @@ final class AgentConversation: Identifiable {
     /// gets its instructions here, in a new session and whenever they change.
     private func cliContextText(_ context: AgentContext, thread: AgentThread, systemPrompt: String) -> String {
         var lines = ["<context>", "Working directory: \(context.workingDirectory.path)"]
+        if let workspace = context.workspaceSummary { lines.append(workspace) }
         switch context.kind {
         case .article:
             lines.append("Open tab: the Wikipedia article “\(context.title)” (\(context.articleURL?.absoluteString ?? ""))")

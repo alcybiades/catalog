@@ -29,6 +29,11 @@ struct AgentContext {
     var windowTools: AgentWindowTools? = nil
     /// The window's workspace folder, if one is open (scripting scopes to it).
     var workspaceRoot: URL? = nil
+    /// The window's workspace and its repositories, one per line (only
+    /// the current workspace's; see docs/workspaces.md).
+    var workspaceSummary: String? = nil
+    /// The folders of the window's workspace's repositories.
+    var workspaceRepositories: [URL] = []
 
     var label: String {
         switch kind {

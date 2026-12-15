@@ -2890,6 +2890,165 @@ MainActor.assumeIsolated {
     check("permissions: codex gets the folder as a writable root and the network",
           codexResume.contains { $0.hasPrefix("sandbox_workspace_write.writable_roots=") && $0.contains(elsewhere.path) }
           && codexResume.contains("sandbox_workspace_write.network_access=true"))
+// MARK: - Workspaces of repositories (docs/workspaces.md)
+
+try MainActor.assumeIsolated {
+    let store = WorkspaceGroupStore.shared
+    let manager = FileManager.default
+    let spaces = fixture.appendingPathComponent("Workspaces")
+    func repository(_ name: String, files: [String]) throws -> URL {
+        let url = spaces.appendingPathComponent(name)
+        for file in files {
+            let path = url.appendingPathComponent(file)
+            try manager.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try "# \(path.deletingPathExtension().lastPathComponent)\n".write(to: path, atomically: true, encoding: .utf8)
+        }
+        return url
+    }
+    let legal = try repository("Legal", files: ["Will.md", "Notes.md"])
+    let fitness = try repository("Fitness", files: ["Plan.md"])
+    let bible = try repository("Story Bible", files: ["Characters/Hero.md", "Notes.md"])
+    let production = try repository("Production", files: ["Schedule.md"])
+    let lone = spaces.appendingPathComponent("Lone.md")
+    try "# Lone\n".write(to: lone, atomically: true, encoding: .utf8)
+    let personal = store.addWorkspace(name: "Personal Life", symbol: "house", color: "blue")
+    let starchild = store.addWorkspace(name: "Starchild", symbol: "film", color: "orange")
+    for (url, group) in [(legal, personal), (fitness, personal), (bible, starchild), (production, starchild)] {
+        store.addRepository(url, to: group.id)
+    }
+    func settle(_ seconds: TimeInterval = 0.1) { RunLoop.current.run(until: Date().addingTimeInterval(seconds)) }
+    func waitFor(_ condition: () -> Bool) {
+        let deadline = Date().addingTimeInterval(5)
+        while !condition(), Date() < deadline { RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02)) }
+    }
+    func same(_ a: URL?, _ b: URL) -> Bool { a?.resolvingSymlinksInPath().path == b.resolvingSymlinksInPath().path }
+
+    let window = EditorWindowController(app: nil)
+    window.window?.setFrame(NSRect(x: 120, y: 120, width: 960, height: 700), display: true)
+    window.showWindow(nil)
+    window.switchWorkspace(to: personal.id)
+    settle()
+    check("workspaces: the sidebar lists the workspace's repositories", window.sidebar.listedRepositories.map(\.name) == ["Legal", "Fitness"])
+    check("workspaces: the switcher shows the workspace", window.sidebar.switcher.workspace?.name == "Personal Life")
+    check("workspaces: switching works in the first repository", same(window.workspace?.root, legal) && window.textView.referencesEnabled)
+    check("workspaces: the switch becomes the workspace new windows open in", store.current.id == personal.id)
+    waitFor { window.quickOpenResults("Notes").count == 1 && !window.quickOpenResults("Plan").isEmpty }
+    check("quick open: finds files across the workspace's repositories",
+          window.quickOpenResults("Plan").map { "\($0.repository)/\($0.relativePath)" } == ["Fitness/Plan.md"])
+    check("quick open: nothing from another workspace",
+          window.quickOpenResults("Notes").map(\.repository) == ["Legal"] && window.quickOpenResults("Hero").isEmpty)
+
+    window.switchWorkspace(to: starchild.id)
+    settle()
+    check("workspaces: switching lists the other workspace's repositories", window.sidebar.listedRepositories.map(\.name) == ["Story Bible", "Production"]
+          && window.sidebar.switcher.workspace?.name == "Starchild")
+    waitFor { !window.quickOpenResults("Hero").isEmpty && !window.quickOpenResults("Schedule").isEmpty }
+    check("quick open: follows the switch", window.quickOpenResults("Hero").map(\.relativePath) == ["Characters/Hero.md"]
+          && window.quickOpenResults("Will").isEmpty && window.quickOpenResults("Notes").map(\.repository) == ["Story Bible"])
+    window.showQuickOpen(query: "sched")
+    check("quick open: the panel lists the matches", window.quickOpenPanel.isVisible && window.quickOpenPanel.results.map(\.url.lastPathComponent) == ["Schedule.md"])
+    window.quickOpenPanel.openSelected()
+    check("quick open: Return opens the file and closes the panel", !window.quickOpenPanel.isVisible && same(window.currentDocument.url, production.appendingPathComponent("Schedule.md")))
+    check("workspaces: the open tab's repository becomes the active one", same(window.workspace?.root, production))
+    check("agents: keyed by the repository, exactly as by an open folder",
+          same(window.agent.workspaceRoot, production) && same(window.agent.workingDirectory, production))
+    let starContext = window.agent.contextProvider!()
+    check("agents: told this workspace's repositories, the current one marked",
+          starContext.workspaceSummary?.contains("Workspace: Starchild") == true
+          && starContext.workspaceSummary?.contains("Repository Production: ") == true
+          && starContext.workspaceSummary?.contains("(current)") == true
+          && starContext.workspaceSummary?.contains("Story Bible") == true)
+    check("agents: told nothing of another workspace", starContext.workspaceSummary?.contains("Legal") == false
+          && starContext.workspaceRepositories.count == 2)
+    waitFor { !window.referenceCandidates("Hero").isEmpty }
+    check("@ picker: the active repository first, then the workspace's others by name",
+          window.referenceCandidates("Schedule").map(\.1) == ["Schedule.md"]
+          && window.referenceCandidates("Hero").map(\.1) == ["Story Bible/Characters/Hero.md"]
+          && window.referenceCandidates("Will").isEmpty)
+
+    // A tab from the other workspace stays open but private to it.
+    check("workspaces: a tab from another workspace opens", window.open(url: legal.appendingPathComponent("Will.md"), forceNewTab: true))
+    check("workspaces: it doesn't move the window into that workspace", window.spaceID == starchild.id && same(window.workspace?.root, production))
+    let redacted = window.agent.contextProvider!()
+    check("agents: another workspace's tab is withheld", window.isFromAnotherWorkspace(window.currentDocument.url)
+          && redacted.fileURL == nil && redacted.text == nil && redacted.kind == .other && window.agent.contextLabel == "a tab from another workspace")
+    var agentInPersonal = redacted
+    agentInPersonal.fileURL = production.appendingPathComponent("Schedule.md")
+    agentInPersonal.kind = .note
+    agentInPersonal.scope(toRepository: legal)
+    check("agents: one living in another workspace's repository sees neither this workspace nor its tab",
+          agentInPersonal.workspaceSummary == nil && agentInPersonal.fileURL == nil && agentInPersonal.kind == .other)
+    var agentHere = starContext
+    agentHere.scope(toRepository: bible)
+    check("agents: one in this workspace keeps its context", agentHere.workspaceSummary == starContext.workspaceSummary && agentHere.fileURL == starContext.fileURL)
+
+    // Opening a folder another workspace holds moves the window there.
+    window.open(url: fitness)
+    settle()
+    check("workspaces: opening a folder switches to the workspace holding it", window.spaceID == personal.id && same(window.workspace?.root, fitness)
+          && window.sidebar.listedRepositories.map(\.name) == ["Legal", "Fitness"])
+    let newFolder = try repository("Taxes", files: ["2026.md"])
+    window.open(url: newFolder)
+    settle()
+    check("workspaces: opening a new folder adds it to the window's workspace", store.workspace(personal.id)?.repositories.map(\.displayName) == ["Legal", "Fitness", "Taxes"]
+          && same(window.workspace?.root, newFolder) && window.sidebar.listedRepositories.last?.name == "Taxes")
+    window.newTab(nil)
+    window.switchWorkspace(to: starchild.id)
+    check("workspaces: switching works in the repository last used there", same(window.workspace?.root, production))
+    window.switchWorkspace(to: personal.id)
+    check("workspaces: each workspace remembers the window's repository", same(window.workspace?.root, newFolder))
+
+    // Reorder, rename, remove (never deleting), missing folders.
+    let taxesID = store.workspace(personal.id)!.repositories.last!.id
+    store.moveRepository(taxesID, in: personal.id, to: 0)
+    store.renameRepository(taxesID, in: personal.id, to: "Taxes & Returns")
+    settle()
+    check("repositories: reorder and rename show in the sidebar", window.sidebar.listedRepositories.map(\.name) == ["Taxes & Returns", "Legal", "Fitness"])
+    store.removeRepository(taxesID, from: personal.id)
+    settle()
+    check("repositories: removing one keeps its files", manager.fileExists(atPath: newFolder.appendingPathComponent("2026.md").path)
+          && window.sidebar.listedRepositories.map(\.name) == ["Legal", "Fitness"])
+    check("repositories: removing the active one moves to another", window.workspace != nil && !same(window.workspace?.root, newFolder))
+    let doomed = try repository("Old Trip", files: ["Itinerary.md"])
+    store.addRepository(doomed, to: personal.id)
+    settle()
+    try manager.removeItem(at: doomed)
+    window.reloadRepositories()
+    check("repositories: a missing folder stays listed, marked", window.sidebar.listedRepositories.last.map { $0.name == "Old Trip" && $0.missing } == true)
+    check("repositories: and Quick Open skips it", window.quickOpenResults("Itinerary").isEmpty)
+    let tree = descendants(window.sidebar).compactMap { $0 as? NSOutlineView }.first!
+    let missingRow = (0..<tree.numberOfRows).first { tree.item(atRow: $0) is MissingRepositoryItem }
+    if let missingRow {
+        tree.selectRowIndexes(IndexSet(integer: missingRow), byExtendingSelection: false)
+        let point = tree.convert(NSPoint(x: 40, y: tree.rect(ofRow: missingRow).midY), to: nil)
+        let event = NSEvent.mouseEvent(with: .rightMouseDown, location: point, modifierFlags: [], timestamp: 0,
+                                       windowNumber: window.window!.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        let titles = tree.menu(for: event)?.items.map(\.title) ?? []
+        check("repositories: a missing one offers Locate and Remove", titles.contains("Locate “Old Trip”…") && titles.contains("Remove from Workspace…"))
+    } else { check("repositories: a missing one has a row", false) }
+    let rootRow = (0..<tree.numberOfRows).first { (tree.item(atRow: $0) as? FileNode)?.url.lastPathComponent == "Legal" }!
+    tree.selectRowIndexes(IndexSet(integer: rootRow), byExtendingSelection: false)
+    let rootPoint = tree.convert(NSPoint(x: 40, y: tree.rect(ofRow: rootRow).midY), to: nil)
+    let rootEvent = NSEvent.mouseEvent(with: .rightMouseDown, location: rootPoint, modifierFlags: [], timestamp: 0,
+                                       windowNumber: window.window!.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+    let rootTitles = tree.menu(for: rootEvent)?.items.map(\.title) ?? []
+    check("repositories: a repository's menu renames, reorders, reveals and removes",
+          ["Rename Repository…", "Move Up", "Move Down", "Reveal in Finder", "Remove from Workspace…", "New Folder…"].allSatisfy(rootTitles.contains))
+
+    // Single-file mode: a lone file still opens with no repository.
+    let single = EditorWindowController(app: nil)
+    check("single file: opens", single.open(url: lone))
+    check("single file: works in no repository, as before", single.workspace == nil && !single.textView.referencesEnabled
+          && single.agent.contextProvider!().fileURL == lone.standardizedFileURL)
+    single.window?.close()
+
+    // Deleting a window's workspace moves the window to another one.
+    window.switchWorkspace(to: starchild.id)
+    store.removeWorkspace(starchild.id)
+    settle()
+    check("workspaces: deleting the window's workspace moves it to the current one",
+          window.spaceID == store.current.id && store.workspace(starchild.id) == nil && manager.fileExists(atPath: bible.path))
+    window.window?.close()
 }
 
 print(failures == 0 ? "ALL WORKSPACE TESTS PASS" : "\(failures) FAILURES")
