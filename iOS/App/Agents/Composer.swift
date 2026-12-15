@@ -59,6 +59,8 @@ struct Composer: View {
     var isResponding: Bool
     var onSend: () -> Void
     var onStop: () -> Void
+    /// Photos or files wait to be sent: Send works without text.
+    var hasAttachments = false
 
     @Environment(\.theme) private var theme
     @Environment(\.composerMicControl) private var micControl
@@ -104,5 +106,5 @@ struct Composer: View {
         .padding(.bottom, 8)
     }
 
-    private var canSend: Bool { !input.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var canSend: Bool { hasAttachments || !input.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 }

@@ -35,10 +35,10 @@ import CatalogCore
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let archive = ChatArchive(directory: root.appendingPathComponent(".chats"))
         let store = ChatStore(archive: archive)
-        let session = store.newChat(agent: nil, model: ClaudeModel.sonnet.id)
+        let session = store.newChat(agents: [], workspace: nil, model: ClaudeModel.sonnet.id)
         let transport = ScriptedTransport(steps: [.tool("write_file", #"{"path": "hello.md", "content": "hi"}"#), .text("Wrote it.")],
                                           wordDelay: .zero)
-        session.send("Write hello", context: ChatTurnContext(transport: transport, scope: FileScope(root: root), agent: nil, roster: []))
+        session.send("Write hello", context: ChatTurnContext(transport: transport, scope: FileScope(root: root), roster: [], permissions: nil))
         #expect(session.isResponding)
         while session.isResponding { try await Task.sleep(for: .milliseconds(20)) }
 

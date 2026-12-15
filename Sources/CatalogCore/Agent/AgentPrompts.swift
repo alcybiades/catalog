@@ -17,8 +17,9 @@ public enum AgentPrompts {
     loosely worded; read for intent.
 
     You work in one folder the user picked (usually synced with iCloud Drive). You can list, read, search, create, edit \
-    and move files in it with your tools; paths are relative to it, and nothing outside it is reachable. You cannot \
-    delete files. For Markdown tables use the table tools (tables_list, tables_read, tables_edit), never retype a table.
+    and move files in it with your tools; paths are relative to it, and nothing outside it is reachable. Deleting, \
+    moving or renaming files, and changing another agent's folder or hidden files, show the user an approval card first; \
+    if they decline, the tool result says so (with their note, if any): respect it and don't try another way. For Markdown tables use the table tools (tables_list, tables_read, tables_edit), never retype a table.
     - When the user asks you to write, save, or change notes, do it with your tools instead of pasting the content into \
     the chat. Use edit_file for targeted changes, and read a file before editing it unless its current text is already \
     in the conversation. New notes are Markdown files (.md) with a short, descriptive file name; match nearby notes.
