@@ -1,22 +1,59 @@
 import AppKit
 import QuartzCore
 
+/// One repository root the sidebar lists (see `WorkspaceGroups.swift`).
+struct SidebarRepository: Equatable {
+    /// Nil for the ~/Documents listing shown when the workspace has none.
+    let id: UUID?
+    let name: String
+    let url: URL
+    let missing: Bool
+}
+
+/// What a repository row's menu asks the window to do.
+enum SidebarRepositoryAction { case rename, moveUp, moveDown, reveal, remove, locate }
+
+/// A repository whose folder can't be found: listed, dimmed, until it is
+/// located again or removed.
+final class MissingRepositoryItem {
+    let repository: SidebarRepository
+    init(_ repository: SidebarRepository) { self.repository = repository }
+}
+
 final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, ThemeRefreshing {
     var onRefresh: (() -> Void)?
     var onOpen: ((URL) -> Void)?
     var onToggleSidebar: (() -> Void)?
     var onBrowse: (() -> Void)?
+    /// The workspace switcher was clicked; it anchors the switcher popover.
+    var onSwitcher: ((NSView) -> Void)?
+    /// A repository root was expanded (the user is working in it).
+    var onExpandRepository: ((URL) -> Void)?
+    var onRepositoryAction: ((SidebarRepositoryAction, UUID) -> Void)?
     private let outline = SidebarOutlineView()
     private let scroll = SidebarScrollView()
     private let toggle = SidebarIconButton()
     private let browseButton = SidebarIconButton()
+    let switcher = WorkspaceSwitcherButton()
     /// The browsed folder's path, in the lower-left corner.
     private let pathIcon = NSImageView()
     private let pathLabel = NSTextField(labelWithString: "")
-    private var root: FileNode?
+    /// Top-level rows: a `FileNode` per repository found, a
+    /// `MissingRepositoryItem` per one that isn't.
+    private var items: [AnyObject] = []
+    private var roots: [FileNode] { items.compactMap { $0 as? FileNode } }
+    private var repositories: [ObjectIdentifier: SidebarRepository] = [:]
+    private var canonicalRoots: [ObjectIdentifier: String] = [:]
+    /// The repository the window works in: bold, and its path in the footer.
+    private(set) var activeRoot: URL?
     /// The collapse toggle's x: just past the window buttons.
     var leadingInset = TabBarView.cornerPadding { didSet { needsLayout = true } }
-    var rootURL: URL? { root?.url }
+    /// The active repository's folder, else the first listed.
+    var rootURL: URL? { activeRoot ?? roots.first?.url }
+    /// Repositories listed, in order (scripting and tests).
+    var listedRepositories: [SidebarRepository] {
+        items.compactMap { ($0 as? MissingRepositoryItem)?.repository ?? repositories[ObjectIdentifier($0)] }
+    }
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
@@ -31,6 +68,9 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
             addSubview(button)
         }
         toggle.chevronName = "chevron.left"
+        switcher.target = self
+        switcher.action = #selector(showSwitcher)
+        addSubview(switcher)
         refreshControls()
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("files"))
         outline.addTableColumn(column)
@@ -72,16 +112,20 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
         toggle.frame = NSRect(x: leadingInset, y: rowY, width: 30, height: 31)
         browseButton.frame = NSRect(x: bounds.width - FileBrowser.toggleInset - 30, y: rowY, width: 30, height: 31)
         let controlsHeight = TabBarView.cornerPadding + 31 + 8
+        // The workspace switcher sits under the controls, over the tree.
+        let switcherHeight: CGFloat = 30
+        switcher.frame = NSRect(x: 8, y: bounds.height - controlsHeight - switcherHeight,
+                                width: max(0, bounds.width - 20), height: switcherHeight)
         let footerHeight: CGFloat = 30
         pathIcon.frame = NSRect(x: 14, y: 9, width: 14, height: 13)
         let labelHeight = ceil(pathLabel.intrinsicContentSize.height)
         pathLabel.frame = NSRect(x: 32, y: 15.5 - labelHeight / 2, width: max(0, bounds.width - 46), height: labelHeight)
         // Extra trailing inset keeps rows clear of the resize divider.
         scroll.frame = bounds.width < 16 ? .zero : NSRect(x: 6, y: footerHeight, width: bounds.width - 16,
-                                                          height: max(0, bounds.height - controlsHeight - footerHeight))
+                                                          height: max(0, bounds.height - controlsHeight - switcherHeight - 4 - footerHeight))
     }
     func fadeInContents() {
-        SidebarTransition.fadeIn([browseButton, scroll, pathIcon, pathLabel])
+        SidebarTransition.fadeIn([browseButton, switcher, scroll, pathIcon, pathLabel])
     }
     func applyTheme() {
         refreshControls()
@@ -93,75 +137,128 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
         browseButton.contentTintColor = Theme.secondary
         pathIcon.contentTintColor = Theme.secondary
         pathLabel.textColor = Theme.secondary
-        [toggle, browseButton].forEach { $0.needsDisplay = true }
+        [toggle, browseButton, switcher].forEach { $0.needsDisplay = true }
     }
     @objc private func collapse() { onToggleSidebar?() }
     @objc private func browse() { onBrowse?() }
+    @objc private func showSwitcher() { onSwitcher?(switcher) }
+
+    /// Lists a single folder (the ~/Documents fallback, or a test's root).
     func setRoot(_ url: URL) {
+        setRepositories([SidebarRepository(id: nil, name: url.lastPathComponent, url: url, missing: false)], active: url)
+    }
+
+    /// Lists the workspace's repositories, keeping expansion and selection
+    /// for those still listed. A repository new to the list opens expanded
+    /// when it is the active one.
+    func setRepositories(_ list: [SidebarRepository], active: URL?) {
         let expanded = Set((0..<outline.numberOfRows).compactMap { row -> String? in
             guard let node = outline.item(atRow: row) as? FileNode, outline.isItemExpanded(node) else { return nil }
-            return node.url.path
+            return node.url.standardizedFileURL.path
         })
-        let sameRoot = root?.url.standardizedFileURL == url.standardizedFileURL
+        let previous = Set(roots.map { $0.url.standardizedFileURL.path })
         let selected = (outline.item(atRow: outline.selectedRow) as? FileNode)?.url
-        root = FileNode(url)
-        pathLabel.stringValue = (url.path as NSString).abbreviatingWithTildeInPath
-        pathLabel.toolTip = url.path
+        let reused = Dictionary(roots.map { ($0.url.standardizedFileURL.path, $0) }, uniquingKeysWith: { first, _ in first })
+        items = []; repositories = [:]; canonicalRoots = [:]
+        for repository in list {
+            if repository.missing { items.append(MissingRepositoryItem(repository)); continue }
+            let node = reused[repository.url.standardizedFileURL.path] ?? FileNode(repository.url)
+            items.append(node)
+            repositories[ObjectIdentifier(node)] = repository
+            canonicalRoots[ObjectIdentifier(node)] = Workspace.canonicalPath(node.url)
+        }
+        activeRoot = active?.standardizedFileURL
+        updatePathLabel()
         outline.reloadData()
-        if !sameRoot, let root { outline.expandItem(root) }
+        for root in roots where !previous.contains(root.url.standardizedFileURL.path) && root.url.standardizedFileURL == activeRoot {
+            outline.expandItem(root)
+        }
         var row = 0
         while row < outline.numberOfRows {
-            if let node = outline.item(atRow: row) as? FileNode, expanded.contains(node.url.path) { outline.expandItem(node) }
+            if let node = outline.item(atRow: row) as? FileNode, expanded.contains(node.url.standardizedFileURL.path) { outline.expandItem(node) }
             row += 1
         }
-        if sameRoot, let selected { select(selected) }
+        if let selected { select(selected) }
         updateRootActions()
     }
+
+    /// Marks the repository the window works in.
+    func setActive(_ url: URL?, expand: Bool = false) {
+        let url = url?.standardizedFileURL
+        if url != activeRoot {
+            activeRoot = url
+            updatePathLabel()
+            for root in roots { reloadCell(root) }
+        }
+        if expand, let root = roots.first(where: { $0.url.standardizedFileURL == url }) { outline.expandItem(root) }
+    }
+
+    private func updatePathLabel() {
+        let url = rootURL
+        pathLabel.stringValue = url.map { ($0.path as NSString).abbreviatingWithTildeInPath } ?? ""
+        pathLabel.toolTip = url?.path
+    }
+    private func reloadCell(_ item: Any) {
+        let row = outline.row(forItem: item)
+        guard row >= 0 else { return }
+        outline.reloadData(forRowIndexes: IndexSet(integer: row), columnIndexes: IndexSet(integer: 0))
+    }
+    private func isRoot(_ node: FileNode) -> Bool { roots.contains { $0 === node } }
+    /// The repository root a node belongs to.
+    private func root(of node: FileNode) -> FileNode? { root(of: node.url) }
+    private func root(of url: URL) -> FileNode? {
+        let path = url.standardizedFileURL.pathComponents
+        return roots.filter { path.starts(with: $0.url.standardizedFileURL.pathComponents) }
+            .max { $0.url.pathComponents.count < $1.url.pathComponents.count }
+    }
+
     /// The workspace watcher applies filesystem changes as they happen, so
     /// window activation and post-operation nudges have nothing to rescan.
-    /// Whether a `Workspace` watches `root`; ~/Documents, browsed without
-    /// one, re-lists on activation instead.
+    /// Whether a `Workspace` watches the roots; ~/Documents, browsed
+    /// without one, re-lists on activation instead.
     var isWatched = true
     @objc func refresh() {
-        guard !isWatched, let root else { return }
-        apply(Workspace.Change(root: Workspace.canonicalPath(root.url), directories: nil))
+        guard !isWatched else { return }
+        for root in roots { apply(Workspace.Change(root: Workspace.canonicalPath(root.url), directories: nil)) }
     }
     /// Explicit "Refresh Folder": re-list every loaded directory and rescan
     /// anything else showing this workspace.
     @objc private func reloadFolder() {
-        guard let root else { return }
-        Workspace.Change(root: Workspace.canonicalPath(root.url), directories: nil).post()
+        let target = (outline.item(atRow: outline.selectedRow) as? FileNode).flatMap { root(of: $0) } ?? roots.first
+        guard let target else { return }
+        Workspace.Change(root: Workspace.canonicalPath(target.url), directories: nil).post()
         onRefresh?()
     }
     @objc private func workspaceChanged(_ notification: Notification) {
-        guard let change = notification.userInfo?["change"] as? Workspace.Change, let root,
-              change.root == Workspace.canonicalPath(root.url) else { return }
+        guard let change = notification.userInfo?["change"] as? Workspace.Change,
+              roots.contains(where: { canonicalRoots[ObjectIdentifier($0)] == change.root }) else { return }
         apply(change)
     }
     /// Updates changed directories in place, so expansion, selection and
     /// scroll position survive.
     private func apply(_ change: Workspace.Change) {
-        guard let root else { return }
-        // Listed children are already canonical; only the root's own
-        // spelling may differ (e.g. /var vs /private/var).
-        let prefix = root.url.path + "/"
-        func path(_ node: FileNode) -> String {
-            if node === root { return change.root }
-            return node.url.path.hasPrefix(prefix) ? change.root + "/" + node.url.path.dropFirst(prefix.count) : node.url.path
-        }
         var stale: [FileNode] = []
-        func visit(_ node: FileNode) {
-            guard let loaded = node.loadedChildren else { return }
-            if change.affects(path: path(node)) { stale.append(node) }
-            loaded.forEach(visit)
+        for root in roots where (canonicalRoots[ObjectIdentifier(root)] ?? Workspace.canonicalPath(root.url)) == change.root {
+            // Listed children are already canonical; only the root's own
+            // spelling may differ (e.g. /var vs /private/var).
+            let prefix = root.url.path + "/"
+            func path(_ node: FileNode) -> String {
+                if node === root { return change.root }
+                return node.url.path.hasPrefix(prefix) ? change.root + "/" + node.url.path.dropFirst(prefix.count) : node.url.path
+            }
+            func visit(_ node: FileNode) {
+                guard let loaded = node.loadedChildren else { return }
+                if change.affects(path: path(node)) { stale.append(node) }
+                loaded.forEach(visit)
+            }
+            visit(root)
         }
-        visit(root)
         guard !stale.isEmpty else { return }
         for node in stale {
             guard outline.row(forItem: node) >= 0, outline.isItemExpanded(node) else { node.invalidate(); continue }
-            let before = children(node).map(\.url.path)
+            let before = node.children.map(\.url.path)
             node.reloadChildren()
-            for step in children(node).map(\.url.path).difference(from: before) {
+            for step in node.children.map(\.url.path).difference(from: before) {
                 switch step {
                 case .remove(let offset, _, _): outline.removeItems(at: [offset], inParent: node, withAnimation: [])
                 case .insert(let offset, _, _): outline.insertItems(at: [offset], inParent: node, withAnimation: [])
@@ -172,21 +269,38 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
     }
     func refreshFont() {
         pathLabel.font = Theme.interfaceFont(size: 10.5)
+        switcher.needsDisplay = true
         needsLayout = true
         outline.reloadData()
         updateRootActions()
     }
     var creationDirectory: URL? {
-        guard let root else { return nil }
-        guard let node = outline.item(atRow: outline.selectedRow) as? FileNode else { return root.url }
+        guard let node = outline.item(atRow: outline.selectedRow) as? FileNode else { return rootURL }
         return node.isDirectory ? node.url : node.url.deletingLastPathComponent()
     }
     override func menu(for event: NSEvent) -> NSMenu? { contextMenu() }
 
     private func contextMenu() -> NSMenu {
         let menu = NSMenu()
+        let selectedItem = outline.item(atRow: outline.selectedRow)
+        // A repository's row: its own commands first.
+        let repository = (selectedItem as? MissingRepositoryItem)?.repository
+            ?? (selectedItem as? FileNode).flatMap { repositories[ObjectIdentifier($0)] }
+        if let repository, let id = repository.id {
+            var entries: [(String, SidebarRepositoryAction)] = repository.missing ? [("Locate “\(repository.name)”…", .locate)] : []
+            entries += [("Rename Repository…", .rename), ("Move Up", .moveUp), ("Move Down", .moveDown)]
+            if !repository.missing { entries.append(("Reveal in Finder", .reveal)) }
+            entries.append(("Remove from Workspace…", .remove))
+            for (title, action) in entries {
+                let item = menu.addItem(withTitle: title, action: #selector(repositoryCommand(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = RepositoryCommand(action: action, id: id)
+            }
+            if repository.missing { return menu }
+            menu.addItem(.separator())
+        }
         // An image or video: copy it, or quote it into a note.
-        if let node = outline.item(atRow: outline.selectedRow) as? FileNode, !node.isDirectory {
+        if let node = selectedItem as? FileNode, !node.isDirectory {
             let items = ImageClipboard.menuItems(for: node.url)
             items.forEach(menu.addItem)
             if !items.isEmpty { menu.addItem(.separator()) }
@@ -202,13 +316,36 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
         menu.addItem(withTitle: "Refresh Folder", action: #selector(reloadFolder), keyEquivalent: "").target = self
         return menu
     }
+    private final class RepositoryCommand {
+        let action: SidebarRepositoryAction, id: UUID
+        init(action: SidebarRepositoryAction, id: UUID) { self.action = action; self.id = id }
+    }
+    @objc private func repositoryCommand(_ sender: NSMenuItem) {
+        guard let command = sender.representedObject as? RepositoryCommand else { return }
+        onRepositoryAction?(command.action, command.id)
+    }
     @objc private func newFolder(_ sender: Any?) { promptForItem(.folder, sender: sender) }
     @objc private func newFile(_ sender: Any?) { promptForItem(.file, sender: sender) }
     @objc private func newMarkdown(_ sender: Any?) { promptForItem(.markdown, sender: sender) }
 
+    /// A root row's own creation buttons create in that repository, unless
+    /// a folder inside it is selected.
+    private func directory(for sender: Any?) -> URL? {
+        if let url = (sender as? NSMenuItem)?.representedObject as? URL { return url }
+        if let view = sender as? NSView {
+            let row = outline.row(for: view)
+            if row >= 0, let root = outline.item(atRow: row) as? FileNode, isRoot(root) {
+                if let selected = outline.item(atRow: outline.selectedRow) as? FileNode, self.root(of: selected) === root {
+                    return creationDirectory
+                }
+                return root.url
+            }
+        }
+        return creationDirectory
+    }
+
     private func promptForItem(_ kind: WorkspaceItemKind, sender: Any?) {
-        guard let window,
-              let directory = (sender as? NSMenuItem)?.representedObject as? URL ?? creationDirectory else { return }
+        guard let window, let directory = directory(for: sender) else { return }
         let alert = NSAlert()
         alert.messageText = kind == .folder ? "New Folder" : (kind == .markdown ? "New Markdown" : "New File")
         alert.informativeText = "Create in \(directory.lastPathComponent)"
@@ -224,7 +361,7 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
             do {
                 let url = try kind.create(named: field.stringValue, in: directory)
                 // Reveal it now rather than after the watcher's report.
-                if let root = self.root {
+                if let root = self.root(of: directory) {
                     self.apply(Workspace.Change(root: Workspace.canonicalPath(root.url), directories: [Workspace.canonicalPath(directory)]))
                 }
                 self.reveal(url)
@@ -261,14 +398,21 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
         outline.scrollRowToVisible(outline.selectedRow)
     }
     private func updateRootActions() {
-        guard let root, let cell = outline.view(atColumn: 0, row: outline.row(forItem: root), makeIfNecessary: false) as? SidebarFileCell else { return }
-        cell.showsActions = outline.isItemExpanded(root)
+        for root in roots {
+            guard let cell = outline.view(atColumn: 0, row: outline.row(forItem: root), makeIfNecessary: false) as? SidebarFileCell else { continue }
+            cell.showsActions = outline.isItemExpanded(root)
+        }
     }
-    func outlineViewItemDidExpand(_ notification: Notification) { updateRootActions() }
+    func outlineViewItemDidExpand(_ notification: Notification) {
+        updateRootActions()
+        if let node = notification.userInfo?["NSObject"] as? FileNode, isRoot(node), repositories[ObjectIdentifier(node)]?.id != nil {
+            onExpandRepository?(node.url)
+        }
+    }
     func outlineViewItemDidCollapse(_ notification: Notification) { updateRootActions() }
-    private func children(_ item: Any?) -> [FileNode] {
-        guard let node = item as? FileNode else { return root.map { [$0] } ?? [] }
-        return node.children
+    private func children(_ item: Any?) -> [AnyObject] {
+        guard let item else { return items }
+        return (item as? FileNode)?.children ?? []
     }
     func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int { children(item).count }
     func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any { children(item)[index] }
@@ -281,8 +425,19 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
         SidebarRowView()
     }
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
+        if let missing = item as? MissingRepositoryItem {
+            let identifier = NSUserInterfaceItemIdentifier("missing")
+            let cell = outlineView.makeView(withIdentifier: identifier, owner: self) as? SidebarFileCell ?? makeCell(identifier, isRoot: false)
+            cell.imageView?.image = NSImage(systemSymbolName: "questionmark.folder", accessibilityDescription: "Missing folder")
+            cell.imageView?.contentTintColor = Theme.secondary
+            cell.textField?.stringValue = missing.repository.name
+            cell.textField?.font = Theme.interfaceFont(size: 13.5)
+            cell.textField?.textColor = Theme.secondary
+            cell.toolTip = "Folder not found: \(missing.repository.url.path). Click to locate it."
+            return cell
+        }
         guard let node = item as? FileNode else { return nil }
-        let isRoot = node === root
+        let isRoot = isRoot(node)
         let identifier = NSUserInterfaceItemIdentifier(isRoot ? "root" : "file")
         let cell = outlineView.makeView(withIdentifier: identifier, owner: self) as? SidebarFileCell ?? makeCell(identifier, isRoot: isRoot)
         let symbol: String
@@ -299,8 +454,12 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
         }
         cell.imageView?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         cell.imageView?.contentTintColor = node.isDirectory ? (Theme.heading ?? Theme.foreground) : Theme.secondary
-        cell.textField?.stringValue = node.url.lastPathComponent
-        cell.textField?.font = Theme.interfaceFont(size: 13.5)
+        let repository = isRoot ? repositories[ObjectIdentifier(node)] : nil
+        cell.textField?.stringValue = repository?.name ?? node.url.lastPathComponent
+        let font = Theme.interfaceFont(size: 13.5)
+        // With several repositories listed, the active one reads bold.
+        let emphasized = isRoot && roots.count > 1 && node.url.standardizedFileURL == activeRoot
+        cell.textField?.font = emphasized ? NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask) : font
         cell.textField?.textColor = Theme.foreground.withAlphaComponent(0.85)
         cell.toolTip = node.url.path
         if isRoot { cell.showsActions = outline.isItemExpanded(node) }
@@ -327,7 +486,11 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
         return cell
     }
     @objc private func clicked() {
-        guard outline.clickedRow >= 0, let node = outline.item(atRow: outline.clickedRow) as? FileNode else { return }
+        guard outline.clickedRow >= 0 else { return }
+        if let missing = outline.item(atRow: outline.clickedRow) as? MissingRepositoryItem, let id = missing.repository.id {
+            onRepositoryAction?(.locate, id); return
+        }
+        guard let node = outline.item(atRow: outline.clickedRow) as? FileNode else { return }
         if node.isDirectory {
             if outline.isItemExpanded(node) { outline.collapseItem(node) } else { outline.expandItem(node) }
         } else { onOpen?(node.url) }
