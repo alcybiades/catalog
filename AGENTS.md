@@ -180,6 +180,7 @@
   which has the "Let the agent run scripts inside the workspace" toggle
   (`.build/tests/table-mcp-test --settings-shot path.png --theme dark`).
   `--snapshot` captures come out blank while the screen is locked.
+- Connected agents (the inbound MCP server, `docs/mcp-server.md`): `make test-inbound-mcp`; test flags `--inbound-mcp-fixture`, `--inbound-mcp-info`, `--connected-agents[-reveal|-shot]`.
 - A freshly built `dist/Catalog.app` lists `~/Documents` in its sidebar before
   any folder passed at launch opens, which can raise a privacy prompt; for
   automated checks, run its executable directly with `CATALOG_TEST_MODE=1` and
