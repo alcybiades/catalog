@@ -518,6 +518,12 @@ private struct ChatRow: View {
             .buttonStyle(.plain)
             .help("Close")
             .accessibilityLabel("Close")
+        } else if conversation.awaitingApproval {
+            Image(systemName: "hand.raised.fill")
+                .font(.system(size: 11))
+                .foregroundStyle(WikiTheme.link)
+                .help("Waiting for your approval")
+                .accessibilityLabel("Waiting for your approval")
         } else if conversation.isResponding {
             ProgressView()
                 .controlSize(.mini)

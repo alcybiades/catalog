@@ -113,6 +113,10 @@ extension AppDelegate {
         random.keyEquivalentModifierMask = [.command, .option]
         goMenu.addItem(.separator())
         goMenu.addItem(withTitle: "Show Assistant", action: #selector(toggleAgent(_:)), keyEquivalent: "j")
+        // Workspaces: Quick Open in the window's workspace, and switching (⌃⌘1…9).
+        goMenu.addItem(.separator())
+        goMenu.addItem(withTitle: "Quick Open…", action: #selector(EditorWindowController.quickOpen(_:)), keyEquivalent: "p")
+        goMenu.addItem(WorkspaceMenu.shared.makeItem())
 
         // Timeline: the video editor's clip commands, sent down the responder
         // chain to the timeline (`TimelineView`'s actions; the editor window
