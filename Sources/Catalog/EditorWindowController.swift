@@ -238,6 +238,11 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
             guard let self, self.currentDocument.kind.isPlayable else { return }
             self.updateStatus()
         }
+        // An audio file's tags and format arrive once its asset loads.
+        preview.audio.onChange = { [weak self] in
+            guard let self, self.currentDocument.kind == .audio else { return }
+            self.updateStatus()
+        }
         // A model's counts and size arrive once it loads.
         preview.model.onChange = { [weak self] in
             guard let self, self.currentDocument.kind == .model else { return }
@@ -641,7 +646,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         case .markdown: window?.makeFirstResponder(textView)
         case .wiki: window?.makeFirstResponder(currentDocument.wiki?.hostView)
         case .pdf: window?.makeFirstResponder(preview.pdf.pdfView)
-        case .video, .audio: window?.makeFirstResponder(preview.video)
+        case .video: window?.makeFirstResponder(preview.video)
+        case .audio: window?.makeFirstResponder(preview.audio)
         case .model: window?.makeFirstResponder(preview.model.sceneView)
         case .document: window?.makeFirstResponder(preview.document.focusView)
         default: window?.makeFirstResponder(preview)
@@ -969,7 +975,13 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
             if statusLabel.stringValue != status { statusLabel.stringValue = status }
             return
         }
-        // Video and audio: duration, picture size, frame rate, codec and size.
+        // Audio: duration, format, sample rate, channels, bitrate and size.
+        if doc.kind == .audio {
+            let status = preview.audio.status(name: doc.name) ?? doc.name
+            if statusLabel.stringValue != status { statusLabel.stringValue = status }
+            return
+        }
+        // Video: duration, picture size, frame rate, codec and size.
         if doc.kind.isPlayable {
             let status = preview.video.status(name: doc.name) ?? doc.name
             if statusLabel.stringValue != status { statusLabel.stringValue = status }
@@ -2012,7 +2024,9 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         case .video:
             return AgentContext(kind: .video, title: doc.name, fileURL: doc.url, workingDirectory: directory)
         case .audio:
-            return AgentContext(kind: .audio, title: doc.name, fileURL: doc.url, workingDirectory: directory)
+            // Its tags, format and where the player is.
+            return AgentContext(kind: .audio, title: doc.name, fileURL: doc.url, workingDirectory: directory,
+                                details: preview.audio.agentSummary)
         case .model:
             return AgentContext(kind: .model, title: doc.name, fileURL: doc.url, workingDirectory: directory)
         case .document:

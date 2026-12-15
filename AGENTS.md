@@ -215,3 +215,5 @@
   work (layout plus Core Animation commit), slow renders, and main-thread
   stalls over 8 ms (a watchdog thread), ending with p50/p95/max; the summary
   also prints to stdout.
+- Audio files open in the audio viewer (`AudioPane`: waveform, tags, speed;
+  `--video-time` applies too); see `docs/audio-viewer.md`.

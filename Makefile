@@ -39,7 +39,7 @@ test:
 		Sources/Catalog/TextDiff.swift Support/TableTests/main.swift
 	@.build/tests/tables
 	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/workspace $(filter-out Sources/Catalog/main.swift,$(SOURCES)) \
-		Support/TestFixtures/MediaFixtures.swift Support/TestFixtures/DocumentFixtures.swift Support/ModelFixtures.swift Support/WorkspaceTests/main.swift
+		Support/TestFixtures/MediaFixtures.swift Support/TestFixtures/DocumentFixtures.swift Support/ModelFixtures.swift Support/WorkspaceTests/main.swift Support/WorkspaceTests/AudioTests.swift
 	@.build/tests/workspace
 	@xcrun swiftc -o .build/tests/images Sources/Catalog/ImageLoader.swift Sources/Catalog/Model3D.swift Sources/Catalog/GLTF.swift \
 		Sources/Catalog/DocumentFile.swift \

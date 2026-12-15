@@ -2783,5 +2783,8 @@ MainActor.assumeIsolated {
     window.window?.close()
 }
 
+// The audio viewer (Support/WorkspaceTests/AudioTests.swift).
+MainActor.assumeIsolated { runAudioViewerTests(in: fixture) }
+
 print(failures == 0 ? "ALL WORKSPACE TESTS PASS" : "\(failures) FAILURES")
 exit(failures == 0 ? 0 : 1)

@@ -29,6 +29,9 @@ struct AgentContext {
     var windowTools: AgentWindowTools? = nil
     /// The window's workspace folder, if one is open (scripting scopes to it).
     var workspaceRoot: URL? = nil
+    /// Facts about the open file that its name doesn't say (an audio file's
+    /// tags, format and player position), added after the "Open tab" line.
+    var details: String? = nil
 
     var label: String {
         switch kind {
