@@ -296,11 +296,29 @@ struct AgentPanel: View {
             guard followsOutput else { return }
             scrollPosition.scrollTo(edge: .bottom)
         }
-        .onChange(of: session.items.count) { old, new in
-            if new > old, session.items.last?.kind == .user { followsOutput = true }
+        // Sending (from any window or path) jumps to the bottom and follows
+        // again. Its own task: in the growth handler, which can run first,
+        // the flag would still say the reader is scrolled up. The jump
+        // repeats for a moment, since the bottom moves while the rows it
+        // brings into view are measured (the stack is lazy) and the new
+        // message animates in.
+        .task(id: session.items.last(where: { $0.kind == .user })?.id) {
+            followsOutput = true
+            for _ in 0..<6 {
+                guard !userScrolling, !Task.isCancelled else { return }
+                jumpToBottom()
+                try? await Task.sleep(for: .milliseconds(100))
+            }
         }
         .scrollEdgeEffectStyle(.soft, for: .all)
         .animation(.snappy, value: session.items.count)
+    }
+
+    /// At once: an animated scroll aims at a bottom that is still moving.
+    private func jumpToBottom() {
+        var jump = Transaction()
+        jump.disablesAnimations = true
+        withTransaction(jump) { scrollPosition.scrollTo(edge: .bottom) }
     }
 
     /// The lightbox over this window, stepping through all the

@@ -2586,6 +2586,68 @@ MainActor.assumeIsolated {
     _ = outsider
 }
 
+// MARK: - Assistant transcript: sending scrolls to the bottom
+
+MainActor.assumeIsolated {
+    func settle(_ seconds: Double) {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
+    }
+    let runner = ScriptedRunner()
+    let store = AgentStore(archive: nil, runner: runner)
+    store.isAppActive = { true }
+    let session = AgentSession(store: store)
+    session.contextProvider = { AgentContext(kind: .home, title: "Home", workingDirectory: fixture) }
+    let long = String(repeating: "Some words to make the message wrap over several lines. ", count: 8)
+    let entries: [[String: Any]] = (0..<30).map { ["role": $0 % 2 == 0 ? "user" : "assistant", "text": "Message \($0). \(long)"] }
+    let transcript = fixture.appendingPathComponent("long-transcript.json")
+    try? JSONSerialization.data(withJSONObject: entries).write(to: transcript)
+    store.current.loadTranscript(transcript)
+    let panel = PageHostingView(rootView: AgentPanel(session: session, style: .docked, actions: .init(close: {}, toggleDocked: {}, dragChanged: {}, dragEnded: {})))
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 560), styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = panel
+    settle(1)
+    guard let scroller = descendants(panel).compactMap({ $0 as? NSScrollView }).first(where: { ($0.documentView?.frame.height ?? 0) > 2000 }),
+          let document = scroller.documentView, document.isFlipped else {
+        check("transcript scroll: the panel shows a long scrolling transcript", false); return
+    }
+    func fromBottom() -> CGFloat { document.frame.height - scroller.contentView.bounds.maxY }
+    /// A trackpad swipe up through the scroll view, as the reader scrolling back.
+    func readHistory() {
+        func wheel(_ dy: Int32, phase: Int64) {
+            let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: dy, wheel2: 0, wheel3: 0)!
+            event.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+            event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+            scroller.scrollWheel(with: NSEvent(cgEvent: event)!)
+            settle(0.03)
+        }
+        wheel(0, phase: 1)
+        for _ in 0..<10 { wheel(80, phase: 2) }
+        wheel(0, phase: 4)
+        settle(0.4)
+    }
+    check("transcript scroll: opens at the bottom", abs(fromBottom()) < 2)
+    readHistory()
+    check("transcript scroll: the reader can scroll up", fromBottom() > 300)
+    session.send("A new question")
+    settle(1)
+    check("transcript scroll: sending while scrolled up jumps to the bottom", abs(fromBottom()) < 2 && runner.turns.count == 1)
+    readHistory()
+    runner.turns[0].stream(String(repeating: "A reply that streams in while the reader looks back. ", count: 12))
+    settle(0.5)
+    check("transcript scroll: a streaming reply leaves a reader who scrolled up in place", fromBottom() > 300)
+    session.send("Actually, one more thing")
+    settle(1)
+    check("transcript scroll: sending while a reply runs (steering) jumps to the bottom too", abs(fromBottom()) < 2 && runner.turns.count == 2)
+    runner.turns[1].stream(String(repeating: "The new reply follows. ", count: 30))
+    settle(0.5)
+    check("transcript scroll: after a send the reply is followed", abs(fromBottom()) < 2)
+    runner.turns[1].push(.finish)
+    settle(0.2)
+    window.close()
+}
+
 // MARK: - Table tools: open notes, files, confinement, wiring
 
 MainActor.assumeIsolated {
