@@ -1,20 +1,21 @@
 import AppKit
 import QuartzCore
 
-/// One repository root the sidebar lists (see `WorkspaceGroups.swift`).
+/// One root folder the sidebar lists: the window's folder, or a
+/// workspace whose root is missing (see `WorkspaceGroups.swift`).
 struct SidebarRepository: Equatable {
-    /// Nil for the ~/Documents listing shown when the workspace has none.
+    /// The workspace's id for a missing root; nil for a folder shown.
     let id: UUID?
     let name: String
     let url: URL
     let missing: Bool
 }
 
-/// What a repository row's menu asks the window to do.
-enum SidebarRepositoryAction { case rename, moveUp, moveDown, reveal, remove, locate }
+/// What a missing workspace root's menu asks the window to do.
+enum SidebarRepositoryAction { case locate, delete }
 
-/// A repository whose folder can't be found: listed, dimmed, until it is
-/// located again or removed.
+/// A workspace whose root can't be found: listed, dimmed, until it is
+/// located again or the workspace deleted.
 final class MissingRepositoryItem {
     let repository: SidebarRepository
     init(_ repository: SidebarRepository) { self.repository = repository }
@@ -27,8 +28,6 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
     var onBrowse: (() -> Void)?
     /// The workspace switcher was clicked; it anchors the switcher popover.
     var onSwitcher: ((NSView) -> Void)?
-    /// A repository root was expanded (the user is working in it).
-    var onExpandRepository: ((URL) -> Void)?
     var onRepositoryAction: ((SidebarRepositoryAction, UUID) -> Void)?
     private let outline = SidebarOutlineView()
     private let scroll = SidebarScrollView()
@@ -287,21 +286,14 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
     private func contextMenu() -> NSMenu {
         let menu = NSMenu()
         let selectedItem = outline.item(atRow: outline.selectedRow)
-        // A repository's row: its own commands first.
-        let repository = (selectedItem as? MissingRepositoryItem)?.repository
-            ?? (selectedItem as? FileNode).flatMap { repositories[ObjectIdentifier($0)] }
-        if let repository, let id = repository.id {
-            var entries: [(String, SidebarRepositoryAction)] = repository.missing ? [("Locate “\(repository.name)”…", .locate)] : []
-            entries += [("Rename Repository…", .rename), ("Move Up", .moveUp), ("Move Down", .moveDown)]
-            if !repository.missing { entries.append(("Reveal in Finder", .reveal)) }
-            entries.append(("Remove from Workspace…", .remove))
-            for (title, action) in entries {
+        // A workspace whose root is missing: Locate… or Delete.
+        if let missing = (selectedItem as? MissingRepositoryItem)?.repository, let id = missing.id {
+            for (title, action) in [("Locate “\(missing.name)”…", SidebarRepositoryAction.locate), ("Delete Workspace…", .delete)] {
                 let item = menu.addItem(withTitle: title, action: #selector(repositoryCommand(_:)), keyEquivalent: "")
                 item.target = self
                 item.representedObject = RepositoryCommand(action: action, id: id)
             }
-            if repository.missing { return menu }
-            menu.addItem(.separator())
+            return menu
         }
         // An image or video: copy it, or quote it into a note.
         if let node = selectedItem as? FileNode, !node.isDirectory {
@@ -389,7 +381,8 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
             }
         }
     }
-    private func reveal(_ url: URL) {
+    /// Expands the tree down to `url` and selects it.
+    func reveal(_ url: URL) {
         var row = 0
         while row < outline.numberOfRows {
             if let node = outline.item(atRow: row) as? FileNode, node.isDirectory,
@@ -409,9 +402,6 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
     }
     func outlineViewItemDidExpand(_ notification: Notification) {
         updateRootActions()
-        if let node = notification.userInfo?["NSObject"] as? FileNode, isRoot(node), repositories[ObjectIdentifier(node)]?.id != nil {
-            onExpandRepository?(node.url)
-        }
     }
     func outlineViewItemDidCollapse(_ notification: Notification) { updateRootActions() }
     private func children(_ item: Any?) -> [AnyObject] {

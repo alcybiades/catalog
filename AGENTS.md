@@ -223,5 +223,5 @@
 - Audio files open in the audio viewer (`AudioPane`: waveform, tags, speed;
   `--video-time` applies too); see `docs/audio-viewer.md`.
 - iOS app (`iOS/`, `Sources/CatalogCore`): see `docs/ios.md` (`make ios-build`, `make ios-test`, simulator-only `-test-mode` flags).
-- Local mode (the default), workspaces and repositories (switcher, Quick Open, scoping, test flags
+- Local mode (the default) and workspaces, one root folder each (switcher, Quick Open, scoping, test flags
   and `make test-workspaces`): see `docs/workspaces.md`.

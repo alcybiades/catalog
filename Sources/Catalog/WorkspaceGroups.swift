@@ -1,62 +1,39 @@
 import Foundation
 
-// Workspaces and repositories (see docs/workspaces.md).
+// Workspaces (see docs/workspaces.md).
 //
-// Naming: in the UI a *Workspace* is a named, ordered list of *Repositories*
-// (folders). In code that is `WorkspaceGroup` and `Repository`, because the
-// older `Workspace` class (Workspace.swift) already means "one open folder's
-// file index", which is what a repository shown in a window uses. The rename
-// is deliberately left for later.
+// A *workspace* is one root directory on disk, made on purpose, with a name,
+// icon and colour: like a git repository, and later replicated to a cloud
+// store for other devices and collaborators (not built yet). In code it is
+// `WorkspaceGroup`, because the older `Workspace` class (Workspace.swift)
+// already means "one open folder's file index", which is what a window
+// showing the root uses. The rename is deliberately left for later.
 
-/// One folder in a workspace. Agents, their memory, chats and permission
-/// scope stay keyed by the folder itself, exactly as before.
-struct Repository: Codable, Equatable, Identifiable {
-    /// Stable across moves and renames, so sync can attach later.
-    let id: UUID
-    /// Last known location.
-    var path: String
-    /// A Finder bookmark, which follows the folder when it moves or is
-    /// renamed on the same volume.
-    var bookmark: Data?
-    /// A name shown instead of the folder's own.
-    var customName: String?
-
-    init(id: UUID = UUID(), url: URL, customName: String? = nil) {
-        self.id = id
-        self.path = url.standardizedFileURL.path
-        self.bookmark = Repository.bookmark(for: url)
-        self.customName = customName
-    }
-
-    var url: URL { URL(fileURLWithPath: path, isDirectory: true) }
-    var displayName: String {
-        if let customName, !customName.trimmingCharacters(in: .whitespaces).isEmpty { return customName }
-        return url.lastPathComponent
-    }
-
-    static func bookmark(for url: URL) -> Data? {
-        try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
-    }
-}
-
-/// A workspace: a named, ordered list of repositories with an icon and
-/// colour. Personal life and Starchild, say.
+/// A workspace: one root directory, with a name, an icon and a colour.
 struct WorkspaceGroup: Codable, Equatable, Identifiable {
+    /// Stable across renames and moves, so sync can attach later.
     let id: UUID
     var name: String
     /// An SF Symbol name.
     var symbol: String
     /// A key of `WorkspaceGroup.colors`.
     var color: String
-    var repositories: [Repository]
+    /// The root directory's last known location.
+    var root: String
+    /// A Finder bookmark of the root, which follows it when it moves or is
+    /// renamed on the same volume.
+    var rootBookmark: Data?
 
-    init(id: UUID = UUID(), name: String, symbol: String = "house", color: String = "blue", repositories: [Repository] = []) {
+    init(id: UUID = UUID(), name: String, symbol: String = "house", color: String = "blue", root: URL) {
         self.id = id
         self.name = name
         self.symbol = symbol
         self.color = color
-        self.repositories = repositories
+        self.root = root.standardizedFileURL.path
+        self.rootBookmark = Self.bookmark(for: root)
     }
+
+    var rootURL: URL { URL(fileURLWithPath: root, isDirectory: true) }
 
     static let symbols = ["house", "person.crop.circle", "star", "sparkles", "film", "book", "briefcase",
                           "heart", "leaf", "airplane", "building.2", "chart.line.uptrend.xyaxis",
@@ -67,33 +44,77 @@ struct WorkspaceGroup: Codable, Equatable, Identifiable {
         ("orange", 0xE08A3C), ("yellow", 0xC9A227), ("green", 0x4CA66B), ("teal", 0x3A9CA6), ("gray", 0x7D8590),
     ]
 
-    /// The deepest repository containing `url` (repositories may nest).
-    func repository(containing url: URL) -> Repository? {
-        let parts = url.standardizedFileURL.pathComponents
-        return repositories
-            .filter { parts.starts(with: $0.url.standardizedFileURL.pathComponents) }
-            .max { $0.url.pathComponents.count < $1.url.pathComponents.count }
+    static func bookmark(for url: URL) -> Data? {
+        try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
+    }
+
+    /// Whether `url` is the root or inside it (by its last known path).
+    func contains(_ url: URL) -> Bool {
+        Self.isWithin(url.standardizedFileURL.path, root)
+    }
+
+    /// Whether `path` is `ancestor` or inside it, by whole path components.
+    static func isWithin(_ path: String, _ ancestor: String) -> Bool {
+        URL(fileURLWithPath: path).standardizedFileURL.pathComponents
+            .starts(with: URL(fileURLWithPath: ancestor).standardizedFileURL.pathComponents)
     }
 }
 
 /// Everything the store persists, versioned for later migrations.
 ///
-/// Version 2: workspaces are optional. A window may show none ("Local"),
-/// and that is the default; `current == nil` means new windows open Local.
-/// Version 1 always held at least one, auto-made as "Personal".
+/// Version 3: a workspace is one root directory. Version 2 made workspaces
+/// optional (a window with none is "Local", the default; `current == nil`
+/// means new windows open Local). Versions 1 and 2 held lists of
+/// repositories (`LegacyWorkspaceLibrary`).
 struct WorkspaceLibrary: Codable, Equatable {
-    static let currentVersion = 2
+    static let currentVersion = 3
     var version = WorkspaceLibrary.currentVersion
     var workspaces: [WorkspaceGroup]
     /// The workspace new windows open in: the one last used, or nil for Local.
     var current: UUID?
 }
 
+/// The version 1 and 2 shape, read only to upgrade it.
+struct LegacyWorkspaceLibrary: Decodable {
+    struct Repository: Decodable {
+        let id: UUID
+        let path: String
+        let bookmark: Data?
+    }
+    struct Group: Decodable {
+        let id: UUID
+        let name: String
+        let symbol: String
+        let color: String
+        let repositories: [Repository]
+    }
+    let version: Int
+    let workspaces: [Group]
+    let current: UUID?
+}
+
+/// Why a folder can't become a workspace's root.
+enum WorkspaceRootError: Error, Equatable {
+    case notAFolder
+    case alreadyWorkspace(String)
+    case insideWorkspace(String)
+    case containsWorkspace(String)
+
+    var message: String {
+        switch self {
+        case .notAFolder: "Choose a folder for the workspace."
+        case .alreadyWorkspace(let name): "This folder is already the workspace “\(name)”."
+        case .insideWorkspace(let name): "This folder is inside the workspace “\(name)”. A workspace can't sit inside another one."
+        case .containsWorkspace(let name): "This folder contains the workspace “\(name)”. A workspace can't hold another one."
+        }
+    }
+}
+
 /// The app's workspaces, in this device's settings. One instance for the
 /// app (`shared`); tests make their own over a scratch `UserDefaults`.
 ///
-/// Workspaces are opt-in (meant for shared, later cloud-backed file
-/// systems); opening a folder never needs one. See docs/workspaces.md.
+/// Workspaces are opt-in; opening a folder never needs one. See
+/// docs/workspaces.md.
 final class WorkspaceGroupStore {
     /// Posted on the main queue (asynchronously) after anything changes.
     static let didChange = Notification.Name("CatalogWorkspaceGroupsDidChange")
@@ -106,16 +127,15 @@ final class WorkspaceGroupStore {
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
-        if let data = defaults.data(forKey: Self.defaultsKey),
-           let stored = try? JSONDecoder().decode(WorkspaceLibrary.self, from: data) {
-            library = stored
-            if stored.version < WorkspaceLibrary.currentVersion {
-                library = Self.upgrade(stored, defaults: defaults)
-                save()
-            }
-        } else {
-            // No workspaces until the user makes one: every window is Local.
-            library = WorkspaceLibrary(workspaces: [])
+        library = WorkspaceLibrary(workspaces: [])
+        guard let data = defaults.data(forKey: Self.defaultsKey) else { return }
+        struct Probe: Decodable { let version: Int }
+        let version = (try? JSONDecoder().decode(Probe.self, from: data))?.version ?? 0
+        if version >= WorkspaceLibrary.currentVersion {
+            if let stored = try? JSONDecoder().decode(WorkspaceLibrary.self, from: data) { library = stored }
+        } else if let legacy = try? JSONDecoder().decode(LegacyWorkspaceLibrary.self, from: data) {
+            library = Self.upgrade(legacy, defaults: defaults)
+            save()
         }
     }
 
@@ -128,38 +148,88 @@ final class WorkspaceGroupStore {
         return library.workspaces.first { $0.id == id }
     }
 
-    /// Every workspace holding a repository that contains `url`.
-    func workspaces(containing url: URL) -> [WorkspaceGroup] {
-        library.workspaces.filter { $0.repository(containing: url) != nil }
+    /// The workspace whose root holds `url` (roots never nest, so at most one).
+    func workspace(containing url: URL) -> WorkspaceGroup? {
+        library.workspaces.first { $0.contains(url) }
     }
 
     // MARK: Migration
 
     /// Whether `group` is the "Personal" workspace version 1 made by itself
     /// on first launch, with its name, icon and colour untouched.
-    static func isUntouchedAutoMigration(_ group: WorkspaceGroup) -> Bool {
-        group.name == "Personal" && group.symbol == "house" && group.color == "blue"
+    static func isUntouchedAutoMigration(name: String, symbol: String, color: String) -> Bool {
+        name == "Personal" && symbol == "house" && color == "blue"
     }
 
-    /// Version 1 → 2. A library holding only the auto-made "Personal"
-    /// workspace is dissolved: the library becomes empty, windows that
-    /// showed it restore Local on the folder they had active (their saved
-    /// `space` no longer resolves), and its folders join the end of the
-    /// recent files so Open Recent still reaches them. Any other library is
-    /// kept as it is. Files, agents and chats are never touched.
-    static func upgrade(_ old: WorkspaceLibrary, defaults: UserDefaults) -> WorkspaceLibrary {
-        guard old.workspaces.count == 1, let only = old.workspaces.first, isUntouchedAutoMigration(only) else {
-            var kept = old
-            kept.version = WorkspaceLibrary.currentVersion
-            if !kept.workspaces.contains(where: { $0.id == kept.current }) { kept.current = kept.workspaces.first?.id }
-            return kept
+    /// Versions 1 and 2 → 3. Nothing on disk is touched (files, agents,
+    /// chats); a dissolved workspace's folders join the end of the recent
+    /// files so Open Recent still reaches them, and windows that showed it
+    /// restore Local on the folder they had active (their saved `space` no
+    /// longer resolves).
+    ///
+    /// - Version 1: a library holding only the untouched auto-made
+    ///   "Personal" is dissolved; a kept one without a current workspace
+    ///   keeps opening its first.
+    /// - Version 2: a workspace with exactly one repository keeps it as its
+    ///   root (same id, name, icon, colour). One with none or several can't
+    ///   become one directory and is dissolved, as is one whose folder is,
+    ///   holds or sits inside an earlier workspace's root.
+    static func upgrade(_ old: LegacyWorkspaceLibrary, defaults: UserDefaults) -> WorkspaceLibrary {
+        var dissolvedPaths: [String] = []
+        var groups = old.workspaces
+        var current = old.current
+        if old.version < 2 {
+            if groups.count == 1, let only = groups.first,
+               isUntouchedAutoMigration(name: only.name, symbol: only.symbol, color: only.color) {
+                dissolvedPaths += only.repositories.map(\.path)
+                groups = []
+            } else if !groups.contains(where: { $0.id == current }) {
+                current = groups.first?.id
+            }
         }
-        var recents = defaults.stringArray(forKey: "recentFiles") ?? []
-        for repository in only.repositories where !recents.contains(repository.path) {
-            recents.append(repository.path)
+        var kept: [WorkspaceGroup] = []
+        for group in groups {
+            if group.repositories.count == 1, let repository = group.repositories.first,
+               !kept.contains(where: { overlaps($0.root, repository.path) }) {
+                var converted = WorkspaceGroup(id: group.id, name: group.name, symbol: group.symbol, color: group.color,
+                                               root: URL(fileURLWithPath: repository.path))
+                converted.rootBookmark = repository.bookmark ?? converted.rootBookmark
+                kept.append(converted)
+            } else {
+                dissolvedPaths += group.repositories.map(\.path)
+            }
         }
-        defaults.set(recents, forKey: "recentFiles")
-        return WorkspaceLibrary(workspaces: [], current: nil)
+        if !dissolvedPaths.isEmpty {
+            var recents = defaults.stringArray(forKey: "recentFiles") ?? []
+            for path in dissolvedPaths where !recents.contains(path) { recents.append(path) }
+            defaults.set(recents, forKey: "recentFiles")
+        }
+        if !kept.contains(where: { $0.id == current }) { current = nil }
+        return WorkspaceLibrary(workspaces: kept, current: current)
+    }
+
+    /// Whether two folders are the same or one holds the other.
+    static func overlaps(_ a: String, _ b: String) -> Bool {
+        WorkspaceGroup.isWithin(a, b) || WorkspaceGroup.isWithin(b, a)
+    }
+
+    // MARK: Roots
+
+    /// Why `url` can't be a workspace's root (ignoring workspace
+    /// `excluding`, when moving one), or nil when it can. Symlinks are
+    /// resolved so an alias of a root counts as that root.
+    func validateRoot(_ url: URL, excluding: UUID? = nil) -> WorkspaceRootError? {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue,
+              (try? url.resourceValues(forKeys: [.isPackageKey]).isPackage) != true else { return .notAFolder }
+        let candidate = url.standardizedFileURL.resolvingSymlinksInPath().path
+        for group in library.workspaces where group.id != excluding {
+            let root = (resolve(group) ?? group.rootURL).standardizedFileURL.resolvingSymlinksInPath().path
+            if root == candidate { return .alreadyWorkspace(group.name) }
+            if WorkspaceGroup.isWithin(candidate, root) { return .insideWorkspace(group.name) }
+            if WorkspaceGroup.isWithin(root, candidate) { return .containsWorkspace(group.name) }
+        }
+        return nil
     }
 
     // MARK: Changes
@@ -192,12 +262,15 @@ final class WorkspaceGroupStore {
         commit { $0.current = id }
     }
 
-    @discardableResult
-    func addWorkspace(name: String, symbol: String = "star", color: String = "purple") -> WorkspaceGroup {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let group = WorkspaceGroup(name: trimmed.isEmpty ? "Untitled" : trimmed, symbol: symbol, color: color)
+    /// Makes a workspace of the folder at `root` (which must exist; see
+    /// `validateRoot`). The name defaults to the folder's.
+    func addWorkspace(root: URL, name: String? = nil, symbol: String = "star", color: String = "purple") -> Result<WorkspaceGroup, WorkspaceRootError> {
+        if let error = validateRoot(root) { return .failure(error) }
+        let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let group = WorkspaceGroup(name: trimmed.isEmpty ? root.lastPathComponent : trimmed, symbol: symbol, color: color,
+                                   root: root.standardizedFileURL)
         commit { $0.workspaces.append(group) }
-        return group
+        return .success(group)
     }
 
     func renameWorkspace(_ id: UUID, to name: String) {
@@ -222,8 +295,8 @@ final class WorkspaceGroupStore {
         }
     }
 
-    /// Forgets a workspace. Its folders stay on disk. The last one can go
-    /// too: Local is always there.
+    /// Forgets a workspace. Its folder, files, agents and chats stay on
+    /// disk. The last one can go too: Local is always there.
     func removeWorkspace(_ id: UUID) {
         commit { library in
             library.workspaces.removeAll { $0.id == id }
@@ -231,70 +304,37 @@ final class WorkspaceGroupStore {
         }
     }
 
-    /// Adds `url` to the workspace (once), returning its repository.
+    /// Points a workspace at its root after the user located it (it went
+    /// missing). The same rules as a new root apply.
     @discardableResult
-    func addRepository(_ url: URL, to id: UUID) -> Repository? {
-        let url = url.standardizedFileURL
-        if let existing = workspace(id)?.repositories.first(where: { $0.url.standardizedFileURL.path == url.path }) { return existing }
-        guard workspace(id) != nil else { return nil }
-        let repository = Repository(url: url)
-        update(id) { $0.repositories.append(repository) }
-        return repository
-    }
-
-    /// Forgets a repository. Never touches its files.
-    func removeRepository(_ repositoryID: UUID, from id: UUID) {
-        update(id) { $0.repositories.removeAll { $0.id == repositoryID } }
-    }
-
-    func renameRepository(_ repositoryID: UUID, in id: UUID, to name: String?) {
-        let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+    func relocateWorkspace(_ id: UUID, to url: URL) -> WorkspaceRootError? {
+        if let error = validateRoot(url, excluding: id) { return error }
         update(id) { group in
-            guard let index = group.repositories.firstIndex(where: { $0.id == repositoryID }) else { return }
-            group.repositories[index].customName = trimmed?.isEmpty == false ? trimmed : nil
+            group.root = url.standardizedFileURL.path
+            group.rootBookmark = WorkspaceGroup.bookmark(for: url)
         }
+        return nil
     }
 
-    func moveRepository(_ repositoryID: UUID, in id: UUID, to index: Int) {
-        update(id) { group in
-            guard let from = group.repositories.firstIndex(where: { $0.id == repositoryID }) else { return }
-            let repository = group.repositories.remove(at: from)
-            group.repositories.insert(repository, at: max(0, min(index, group.repositories.count)))
-        }
-    }
+    // MARK: Resolving roots
 
-    /// Points a repository at a folder the user located after it went missing.
-    func relocateRepository(_ repositoryID: UUID, in id: UUID, to url: URL) {
-        update(id) { group in
-            guard let index = group.repositories.firstIndex(where: { $0.id == repositoryID }) else { return }
-            group.repositories[index].path = url.standardizedFileURL.path
-            group.repositories[index].bookmark = Repository.bookmark(for: url)
-        }
-    }
-
-    // MARK: Resolving folders
-
-    /// Where the repository's folder is now, or nil when it's missing. A
+    /// Where the workspace's root is now, or nil when it's missing. A
     /// folder moved or renamed is found through its bookmark, and the new
     /// path is remembered.
-    func resolve(_ repository: Repository) -> URL? {
+    func resolve(_ group: WorkspaceGroup) -> URL? {
         var isDirectory: ObjCBool = false
-        if FileManager.default.fileExists(atPath: repository.path, isDirectory: &isDirectory), isDirectory.boolValue {
-            return repository.url
+        if FileManager.default.fileExists(atPath: group.root, isDirectory: &isDirectory), isDirectory.boolValue {
+            return group.rootURL
         }
-        guard let bookmark = repository.bookmark else { return nil }
+        guard let bookmark = group.rootBookmark else { return nil }
         var stale = false
         guard let found = try? URL(resolvingBookmarkData: bookmark, options: [.withoutUI, .withoutMounting],
                                    relativeTo: nil, bookmarkDataIsStale: &stale),
               FileManager.default.fileExists(atPath: found.path, isDirectory: &isDirectory), isDirectory.boolValue else { return nil }
         let moved = found.standardizedFileURL
-        commit { library in
-            for w in library.workspaces.indices {
-                for r in library.workspaces[w].repositories.indices where library.workspaces[w].repositories[r].id == repository.id {
-                    library.workspaces[w].repositories[r].path = moved.path
-                    if stale { library.workspaces[w].repositories[r].bookmark = Repository.bookmark(for: moved) }
-                }
-            }
+        update(group.id) { group in
+            group.root = moved.path
+            if stale { group.rootBookmark = WorkspaceGroup.bookmark(for: moved) }
         }
         return moved
     }
@@ -304,14 +344,16 @@ final class WorkspaceGroupStore {
     #endif
 
     /// Test mode: replaces the library with `[{"name", "symbol"?, "color"?,
-    /// "repositories": [path]}]`, the first current.
+    /// "root": path}]` (the older `"repositories": [path]` with one path is
+    /// read as its root), the first current.
     func loadFixture(_ url: URL) {
         guard AppState.isTesting, let data = try? Data(contentsOf: url),
               let entries = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return }
-        let groups = entries.map { entry in
-            WorkspaceGroup(name: entry["name"] as? String ?? "Untitled", symbol: entry["symbol"] as? String ?? "house",
-                           color: entry["color"] as? String ?? "blue",
-                           repositories: (entry["repositories"] as? [String] ?? []).map { Repository(url: URL(fileURLWithPath: $0)) })
+        let groups = entries.compactMap { entry -> WorkspaceGroup? in
+            guard let root = entry["root"] as? String ?? (entry["repositories"] as? [String]).flatMap({ $0.count == 1 ? $0[0] : nil })
+            else { return nil }
+            return WorkspaceGroup(name: entry["name"] as? String ?? "Untitled", symbol: entry["symbol"] as? String ?? "house",
+                                  color: entry["color"] as? String ?? "blue", root: URL(fileURLWithPath: root))
         }
         guard !groups.isEmpty else { return }
         commit { $0 = WorkspaceLibrary(workspaces: groups, current: groups[0].id) }

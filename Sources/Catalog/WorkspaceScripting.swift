@@ -4,18 +4,19 @@ import AppKit
 /// docs/workspaces.md and `make test-workspaces`):
 ///
 /// - `--workspace-fixture file.json` replaces the workspaces before any
-///   window opens: `[{"name", "symbol"?, "color"?, "repositories": [path]}]`,
-///   the first current.
-/// - `--workspace-library-version N` marks the saved library as version N
-///   before it loads, so a relaunch exercises the upgrade from it.
+///   window opens: `[{"name", "symbol"?, "color"?, "root": path}]` (or the
+///   older `"repositories": [path]` with one path), the first current.
+/// - `--workspace-library-json file.json` stores that JSON as the saved
+///   library before it loads (an older version's, say), so the launch
+///   exercises the upgrade from it against the saved session.
 /// - `--switch-workspace "Name"` switches the key window to that workspace
 ///   (`Local` for none).
 /// - `--workspace-switcher` opens the sidebar's switcher popover
 ///   (snapshots save it as `path-child1.png`).
 /// - `--quick-open "query"` opens Quick Open with the query typed.
 /// - `--workspaces-dump file.json` writes the workspaces and each window's
-///   workspace, active repository, sidebar rows, Quick Open results and
-///   agent context line, `--workspaces-dump-delay` seconds in (default 2.5)
+///   workspace (or Local), folder, agent folder, sidebar rows, Quick Open
+///   results and agent context line, `--workspaces-dump-delay` seconds in (default 2.5)
 ///   and again when the app quits.
 /// - `--quit-after seconds` quits normally (saving the session), so a second
 ///   launch with the same `CATALOG_TEST_PROFILE` can check the restore.
@@ -23,7 +24,7 @@ import AppKit
 enum WorkspaceScripting {
     static let valueFlags: Set<String> = ["--workspace-fixture", "--switch-workspace", "--quick-open",
                                           "--workspaces-dump", "--workspaces-dump-delay", "--quit-after",
-                                          "--workspace-library-version"]
+                                          "--workspace-library-json"]
 
     private static func value(_ flag: String, in args: [String]) -> String? {
         guard let index = args.firstIndex(of: flag), args.indices.contains(index + 1) else { return nil }
@@ -33,13 +34,9 @@ enum WorkspaceScripting {
     /// Before any window exists. Outside test mode it only loads the store,
     /// so the first-launch migration reads the previous session untouched.
     static func prepare(_ args: [String]) {
-        if AppState.isTesting, let version = value("--workspace-library-version", in: args).flatMap(Int.init),
-           let data = AppState.defaults.data(forKey: WorkspaceGroupStore.defaultsKey),
-           var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
-            object["version"] = version
-            if let rewritten = try? JSONSerialization.data(withJSONObject: object) {
-                AppState.defaults.set(rewritten, forKey: WorkspaceGroupStore.defaultsKey)
-            }
+        if AppState.isTesting, let path = value("--workspace-library-json", in: args),
+           let data = try? Data(contentsOf: URL(fileURLWithPath: path)) {
+            AppState.defaults.set(data, forKey: WorkspaceGroupStore.defaultsKey)
         }
         if AppState.isTesting, let path = value("--workspace-fixture", in: args) {
             WorkspaceGroupStore.shared.loadFixture(URL(fileURLWithPath: path))
@@ -94,17 +91,15 @@ enum WorkspaceScripting {
         let store = WorkspaceGroupStore.shared
         let workspaces: [[String: Any]] = store.workspaces.map { group in
             ["id": group.id.uuidString, "name": group.name, "symbol": group.symbol, "color": group.color,
-             "repositories": group.repositories.map { repository -> [String: Any] in
-                 ["id": repository.id.uuidString, "name": repository.displayName, "path": repository.path,
-                  "missing": store.resolve(repository) == nil]
-             }]
+             "root": group.root, "missing": store.resolve(group) == nil]
         }
         let windows: [[String: Any]] = controllers().map { controller in
             var entry: [String: Any] = [
                 "workspace": controller.space?.name ?? LocalMode.name,
                 "localFolder": controller.localFolder?.path ?? NSNull(),
                 "switcherShown": controller.sidebar.showsSwitcher,
-                "activeRepository": controller.workspace?.root.path ?? NSNull(),
+                "folder": controller.workspace?.root.path ?? NSNull(),
+                "agentFolder": controller.agentFolder?.path ?? NSNull(),
                 "sidebar": controller.sidebar.listedRepositories.map { $0.missing ? $0.name + " (missing)" : $0.name },
                 "tabs": controller.documents.compactMap { $0.url?.path },
                 "agentWorkspace": controller.agentWorkspaceSummary() ?? NSNull(),

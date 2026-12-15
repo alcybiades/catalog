@@ -1,7 +1,8 @@
 import Foundation
 
-// Workspaces and repositories: the model, its persistence and the
-// first-launch migration (see docs/workspaces.md). Pure logic, no windows.
+// Workspaces: the model (one root directory each), its persistence and the
+// upgrades from versions 1 and 2 (see docs/workspaces.md). Pure logic, no
+// windows.
 
 precondition(AppState.isTesting, "Compile with -D CATALOG_TESTING before running workspace group tests")
 setbuf(stdout, nil)
@@ -26,193 +27,187 @@ func scratchDefaults() -> (UserDefaults, String) {
 }
 var suites: [String] = []
 defer { for suite in suites { UserDefaults.standard.removePersistentDomain(forName: suite) } }
-
-// MARK: - Local mode: no workspaces by default
+func created(_ result: Result<WorkspaceGroup, WorkspaceRootError>) -> WorkspaceGroup? {
+    if case .success(let group) = result { return group }
+    return nil
+}
+func refused(_ result: Result<WorkspaceGroup, WorkspaceRootError>) -> WorkspaceRootError? {
+    if case .failure(let error) = result { return error }
+    return nil
+}
 
 let notes = folder("Notes"), taxes = folder("Taxes"), story = folder("Story Bible")
 let lone = fixture.appendingPathComponent("Lone.md")
 try "# Lone\n".write(to: lone, atomically: true, encoding: .utf8)
+
+// MARK: - Local mode: no workspaces by default
+
 do {
     let (defaults, suite) = scratchDefaults(); suites.append(suite)
-    // A session and recent folders from before workspaces existed.
     defaults.set([["workspace": notes.path, "files": []], ["workspace": taxes.path]], forKey: "sessionWindows")
     defaults.set([lone.path, story.path, notes.path], forKey: "recentFiles")
     let store = WorkspaceGroupStore(defaults: defaults)
-    check("first launch makes no workspace: local folders aren't swept into one",
-          store.workspaces.isEmpty && store.current == nil && store.library.current == nil)
+    check("first launch makes no workspace", store.workspaces.isEmpty && store.current == nil)
     check("first launch leaves the recent files alone", defaults.stringArray(forKey: "recentFiles") == [lone.path, story.path, notes.path])
-    check("a fresh library is version 2", store.library.version == 2 && WorkspaceLibrary.currentVersion == 2)
-    let again = WorkspaceGroupStore(defaults: defaults)
-    check("a relaunch still has none", again.workspaces.isEmpty && again.current == nil)
+    check("a fresh library is version 3", store.library.version == 3 && WorkspaceLibrary.currentVersion == 3)
 }
 
-// MARK: - Upgrading a version 1 library
+// MARK: - Upgrading versions 1 and 2
 
-/// Stores `library` as a version 1 library would have been saved.
-func storeV1(_ groups: [WorkspaceGroup], current: UUID?, in defaults: UserDefaults) {
-    let old = WorkspaceLibrary(version: 1, workspaces: groups, current: current)
-    defaults.set(try! JSONEncoder().encode(old), forKey: WorkspaceGroupStore.defaultsKey)
+/// Stores a version 1 or 2 library: workspaces of repositories.
+func storeLegacy(version: Int, _ groups: [(id: UUID, name: String, symbol: String, color: String, paths: [String])],
+                 current: UUID?, in defaults: UserDefaults) {
+    let object: [String: Any] = [
+        "version": version,
+        "current": current?.uuidString as Any,
+        "workspaces": groups.map { group in
+            ["id": group.id.uuidString, "name": group.name, "symbol": group.symbol, "color": group.color,
+             "repositories": group.paths.map { ["id": UUID().uuidString, "path": $0] }] as [String: Any]
+        },
+    ].filter { !($0.value is NSNull) && ($0.key != "current" || current != nil) }
+    defaults.set(try! JSONSerialization.data(withJSONObject: object), forKey: WorkspaceGroupStore.defaultsKey)
 }
 do {
     let (defaults, suite) = scratchDefaults(); suites.append(suite)
-    let auto = WorkspaceGroup(name: "Personal", symbol: "house", color: "blue",
-                              repositories: [Repository(url: notes), Repository(url: taxes), Repository(url: story)])
-    storeV1([auto], current: auto.id, in: defaults)
+    let id = UUID()
+    storeLegacy(version: 1, [(id, "Personal", "house", "blue", [notes.path, taxes.path, story.path])], current: id, in: defaults)
     defaults.set([lone.path, story.path], forKey: "recentFiles")
     let store = WorkspaceGroupStore(defaults: defaults)
-    check("v1 upgrade: the untouched auto-made Personal workspace is dissolved",
-          store.workspaces.isEmpty && store.current == nil && store.library.version == 2)
-    check("v1 upgrade: its folders stay reachable through the recent files, after the existing ones",
+    check("v1: the untouched auto-made Personal workspace is dissolved", store.workspaces.isEmpty && store.current == nil && store.library.version == 3)
+    check("v1: its folders join the end of the recent files, once",
           defaults.stringArray(forKey: "recentFiles") == [lone.path, story.path, notes.path, taxes.path])
-    check("v1 upgrade: no folder or file is touched", [notes, taxes, story, lone].allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
     let again = WorkspaceGroupStore(defaults: defaults)
-    check("v1 upgrade: runs once (the upgraded library is saved)", again.library == store.library
-          && defaults.stringArray(forKey: "recentFiles")?.count == 4)
+    check("upgrades run once (the result is saved)", again.library == store.library && defaults.stringArray(forKey: "recentFiles")?.count == 4)
 }
-for (label, group) in [("renamed", WorkspaceGroup(name: "Home", symbol: "house", color: "blue", repositories: [Repository(url: notes)])),
-                       ("recoloured", WorkspaceGroup(name: "Personal", symbol: "house", color: "green", repositories: [Repository(url: notes)])),
-                       ("re-iconed", WorkspaceGroup(name: "Personal", symbol: "star", color: "blue", repositories: [Repository(url: notes)]))] {
+do {
     let (defaults, suite) = scratchDefaults(); suites.append(suite)
-    storeV1([group], current: group.id, in: defaults)
+    let home = UUID()
+    storeLegacy(version: 1, [(home, "Home", "house", "blue", [notes.path])], current: nil, in: defaults)
+    let store = WorkspaceGroupStore(defaults: defaults)
+    check("v1: a shaped workspace with one folder becomes a workspace rooted there, current as v1 meant",
+          store.workspaces.map(\.id) == [home] && store.workspaces.first?.root == notes.path && store.current?.id == home)
+}
+do {
+    let (defaults, suite) = scratchDefaults(); suites.append(suite)
+    let film = UUID(), personal = UUID(), empty = UUID(), clash = UUID(), inner = UUID()
+    storeLegacy(version: 2, [(film, "Starchild", "film", "orange", [story.path]),
+                             (personal, "Personal", "house", "blue", [notes.path, taxes.path]),
+                             (empty, "Empty", "star", "teal", []),
+                             (clash, "Copy", "star", "red", [story.path]),
+                             (inner, "Inner", "star", "pink", [story.appendingPathComponent("Act One").path])],
+                current: personal, in: defaults)
     defaults.set([lone.path], forKey: "recentFiles")
     let store = WorkspaceGroupStore(defaults: defaults)
-    check("v1 upgrade: a \(label) Personal workspace is kept as it is",
-          store.workspaces == [group] && store.current?.id == group.id && store.library.version == 2
-          && defaults.stringArray(forKey: "recentFiles") == [lone.path])
+    let starchild = store.workspace(film)
+    check("v2: a workspace with one repository keeps it as its root, with its id, name, icon and colour",
+          starchild.map { $0.root == story.path && $0.name == "Starchild" && $0.symbol == "film" && $0.color == "orange" } == true)
+    check("v2: none or several repositories can't be one folder: dissolved",
+          store.workspace(personal) == nil && store.workspace(empty) == nil)
+    check("v2: a root already taken, or inside one, is dissolved too", store.workspace(clash) == nil && store.workspace(inner) == nil)
+    check("v2: only the convertible workspace is left", store.workspaces.map(\.id) == [film] && store.library.version == 3)
+    check("v2: a dissolved current workspace leaves new windows Local", store.current == nil)
+    check("v2: dissolved folders are appended to the recent files without duplicates",
+          defaults.stringArray(forKey: "recentFiles") == [lone.path, notes.path, taxes.path, story.path, story.appendingPathComponent("Act One").path])
+    check("v2: no folder or file is touched", [notes, taxes, story, lone].allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
 }
 do {
     let (defaults, suite) = scratchDefaults(); suites.append(suite)
-    let auto = WorkspaceGroup(name: "Personal", symbol: "house", color: "blue", repositories: [Repository(url: notes)])
-    let film = WorkspaceGroup(name: "Starchild", symbol: "film", color: "orange", repositories: [Repository(url: story)])
-    storeV1([auto, film], current: film.id, in: defaults)
+    let made = UUID()
+    storeLegacy(version: 2, [(made, "Personal", "house", "blue", [notes.path])], current: made, in: defaults)
     let store = WorkspaceGroupStore(defaults: defaults)
-    check("v1 upgrade: a library with more than one workspace is kept, Personal too",
-          store.workspaces == [auto, film] && store.current?.id == film.id && store.library.version == 2)
+    check("v2: a Personal workspace the user made with one folder is kept", store.workspace(made)?.root == notes.path && store.current?.id == made)
 }
 do {
-    let (defaults, suite) = scratchDefaults(); suites.append(suite)
-    let film = WorkspaceGroup(name: "Starchild", symbol: "film", color: "orange")
-    storeV1([film], current: nil, in: defaults)
-    let store = WorkspaceGroupStore(defaults: defaults)
-    check("v1 upgrade: a kept library without a current one keeps opening its first (v1's meaning)", store.current?.id == film.id)
-}
-do {
-    let (defaults, suite) = scratchDefaults(); suites.append(suite)
-    let made = WorkspaceGroup(name: "Personal", symbol: "house", color: "blue", repositories: [Repository(url: notes)])
-    defaults.set(try! JSONEncoder().encode(WorkspaceLibrary(workspaces: [made], current: made.id)), forKey: WorkspaceGroupStore.defaultsKey)
-    let store = WorkspaceGroupStore(defaults: defaults)
-    check("v2: a Personal workspace the user made is never dissolved", store.workspaces == [made])
-}
-do {
-    // A later version may add fields (a remote binding, say); this one
-    // reads what it knows and keeps going.
+    // A later version may add fields (a remote binding, say).
     let (defaults, suite) = scratchDefaults(); suites.append(suite)
     let id = UUID()
     let json = """
-    {"version":2,"current":"\(id.uuidString)","workspaces":[{"id":"\(id.uuidString)","name":"Team","symbol":"star","color":"teal",
-     "remote":{"provider":"example"},"repositories":[]}]}
+    {"version":3,"current":"\(id.uuidString)","workspaces":[{"id":"\(id.uuidString)","name":"Team","symbol":"star","color":"teal",
+     "root":"\(notes.path)","remote":{"provider":"example"}}]}
     """
     defaults.set(Data(json.utf8), forKey: WorkspaceGroupStore.defaultsKey)
     let store = WorkspaceGroupStore(defaults: defaults)
     check("unknown fields (a future remote binding) don't break loading", store.workspaces.map(\.name) == ["Team"] && store.current?.id == id)
 }
 
-// MARK: - Editing and persistence
+// MARK: - Creating, editing and persistence
 
 let (defaults, suite) = scratchDefaults(); suites.append(suite)
 let store = WorkspaceGroupStore(defaults: defaults)
-let personal = store.addWorkspace(name: "Personal", symbol: "house", color: "blue")
-check("a workspace is made only on request, and doesn't become current by itself", store.workspaces.count == 1 && store.current == nil)
-settle()
 var notified = 0
 let observer = NotificationCenter.default.addObserver(forName: WorkspaceGroupStore.didChange, object: store, queue: nil) { _ in notified += 1 }
-let starchild = store.addWorkspace(name: "  Starchild ", symbol: "film", color: "orange")
+let starchild = created(store.addWorkspace(root: story, symbol: "film", color: "orange"))!
 settle()
-check("adding a workspace trims its name and notifies", starchild.name == "Starchild" && notified == 1)
-check("workspace ids are unique and stable", starchild.id != personal.id && store.workspace(starchild.id)?.id == starchild.id)
-let bible = store.addRepository(story, to: starchild.id)!
-let production = store.addRepository(folder("Production"), to: starchild.id)!
-let recruiting = store.addRepository(folder("Recruiting"), to: starchild.id)!
-store.addRepository(notes, to: personal.id)
-check("adding the same folder twice keeps one repository",
-      store.addRepository(story, to: starchild.id)?.id == bible.id && store.workspace(starchild.id)!.repositories.count == 3)
-check("a folder may belong to two workspaces, with its own id in each",
-      store.addRepository(story, to: personal.id).map { $0.id != bible.id } == true)
-store.removeRepository(store.workspace(personal.id)!.repositories.last!.id, from: personal.id)
-store.moveRepository(recruiting.id, in: starchild.id, to: 0)
-check("repositories reorder", store.workspace(starchild.id)!.repositories.map(\.id) == [recruiting.id, bible.id, production.id])
-store.renameRepository(bible.id, in: starchild.id, to: "Bible")
-check("a repository can carry its own name", store.workspace(starchild.id)!.repositories[1].displayName == "Bible")
-store.renameRepository(bible.id, in: starchild.id, to: "  ")
-check("a blank name falls back to the folder's", store.workspace(starchild.id)!.repositories[1].displayName == "Story Bible")
+check("a workspace is made from a folder, named after it by default, and notifies",
+      starchild.name == "Story Bible" && starchild.root == story.path && notified == 1)
+check("making one doesn't make it current", store.current == nil)
+let personal = created(store.addWorkspace(root: notes, name: "  Personal ", symbol: "house", color: "blue"))!
+check("a given name is trimmed", personal.name == "Personal")
+check("ids are unique and stable", starchild.id != personal.id && store.workspace(starchild.id)?.id == starchild.id)
+check("a folder backs at most one workspace", refused(store.addWorkspace(root: story)) == .alreadyWorkspace("Story Bible"))
+let act = folder("Story Bible/Act One")
+check("a root inside another workspace's root is refused", refused(store.addWorkspace(root: act)) == .insideWorkspace("Story Bible"))
+check("a root holding another workspace's root is refused", refused(store.addWorkspace(root: fixture)) == .containsWorkspace("Story Bible"))
+check("a file can't be a root", refused(store.addWorkspace(root: lone)) == .notAFolder)
+check("a missing folder can't be a root", refused(store.addWorkspace(root: fixture.appendingPathComponent("Nowhere"))) == .notAFolder)
+check("a sibling with a longer name is not inside", store.validateRoot(folder("Story Bible Archive")) == nil)
+let alias = fixture.appendingPathComponent("Alias")
+try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: story)
+check("a symlink to a root counts as that root", store.validateRoot(alias) == .alreadyWorkspace("Story Bible"))
+check("refused messages are clear", WorkspaceRootError.insideWorkspace("Story Bible").message.contains("inside the workspace “Story Bible”"))
+check("the store finds the workspace holding a file", store.workspace(containing: act.appendingPathComponent("Scene.md"))?.id == starchild.id
+      && store.workspace(containing: taxes.appendingPathComponent("a.md")) == nil
+      && store.workspace(containing: fixture.appendingPathComponent("Story Bible Archive/x.md")) == nil)
+
 store.renameWorkspace(starchild.id, to: "")
-check("a workspace keeps its name when renamed to nothing", store.workspace(starchild.id)?.name == "Starchild")
-store.renameWorkspace(starchild.id, to: "Starchild Studio")
+check("a workspace keeps its name when renamed to nothing", store.workspace(starchild.id)?.name == "Story Bible")
+store.renameWorkspace(starchild.id, to: "Starchild")
 store.setAppearance(starchild.id, symbol: "sparkles", color: "teal")
-check("rename and appearance apply", store.workspace(starchild.id).map { $0.name == "Starchild Studio" && $0.symbol == "sparkles" && $0.color == "teal" } == true)
-store.moveWorkspace(starchild.id, to: 0)
-check("workspaces reorder", store.workspaces.map(\.id) == [starchild.id, personal.id])
+check("rename and appearance apply", store.workspace(starchild.id).map { $0.name == "Starchild" && $0.symbol == "sparkles" && $0.color == "teal" } == true)
+store.moveWorkspace(personal.id, to: 0)
+check("workspaces reorder", store.workspaces.map(\.id) == [personal.id, starchild.id])
 store.setCurrent(starchild.id)
 check("the current workspace is remembered", store.current?.id == starchild.id)
 
 let reloaded = WorkspaceGroupStore(defaults: defaults)
 check("everything persists across a relaunch", reloaded.library == store.library)
 let encoded = String(data: defaults.data(forKey: WorkspaceGroupStore.defaultsKey)!, encoding: .utf8)!
-check("the saved library is versioned JSON with stable ids",
-      encoded.contains("\"version\":2") && encoded.contains(starchild.id.uuidString) && encoded.contains(bible.id.uuidString))
+check("the saved library is version 3 JSON with stable ids and a root, no repositories",
+      encoded.contains("\"version\":3") && encoded.contains(starchild.id.uuidString) && encoded.contains("\"root\"")
+      && !encoded.contains("repositories"))
 
-// MARK: - Lookup
+// MARK: - Moved, renamed and missing roots
 
-let scene = story.appendingPathComponent("Act One/Scene.md")
-let sceneOwner = store.workspace(starchild.id)!.repository(containing: scene)
-check("a file belongs to the repository containing it", sceneOwner?.id == bible.id)
-check("a sibling folder with a longer name is not inside it",
-      store.workspace(starchild.id)!.repository(containing: fixture.appendingPathComponent("Story Bible Archive/x.md")) == nil)
-let nested = store.addRepository(story.appendingPathComponent("Act One"), to: starchild.id)!
-check("nested repositories: the deepest wins", store.workspace(starchild.id)!.repository(containing: scene)?.id == nested.id)
-store.removeRepository(nested.id, from: starchild.id)
-check("workspaces containing a file", store.workspaces(containing: scene).map(\.id) == [starchild.id]
-      && store.workspaces(containing: notes.appendingPathComponent("a.md")).map(\.id) == [personal.id])
-
-// MARK: - Moved, renamed and missing folders
-
-let renamed = fixture.appendingPathComponent("Production (2027)")
-try FileManager.default.moveItem(at: fixture.appendingPathComponent("Production"), to: renamed)
-let productionNow = store.workspace(starchild.id)!.repositories.first { $0.id == production.id }!
-let found = store.resolve(productionNow)
-check("a renamed folder is found through its bookmark", found?.resolvingSymlinksInPath().path == renamed.resolvingSymlinksInPath().path)
+let renamed = fixture.appendingPathComponent("Story Bible (2027)")
+try FileManager.default.removeItem(at: alias)
+try FileManager.default.moveItem(at: story, to: renamed)
+check("a renamed root is found through its bookmark",
+      store.resolve(store.workspace(starchild.id)!)?.resolvingSymlinksInPath().path == renamed.resolvingSymlinksInPath().path)
 settle()
-check("its new path is remembered", store.workspace(starchild.id)!.repositories.first { $0.id == production.id }?.url
-      .resolvingSymlinksInPath().path == renamed.resolvingSymlinksInPath().path)
-let moved = folder("Archive").appendingPathComponent("Production (2027)")
+check("its new path is remembered", store.workspace(starchild.id)?.rootURL.resolvingSymlinksInPath().path == renamed.resolvingSymlinksInPath().path)
+let moved = folder("Archive").appendingPathComponent("Story Bible (2027)")
 try FileManager.default.moveItem(at: renamed, to: moved)
-check("a moved folder is found too", store.resolve(store.workspace(starchild.id)!.repositories.first { $0.id == production.id }!)?
-      .resolvingSymlinksInPath().path == moved.resolvingSymlinksInPath().path)
-try FileManager.default.removeItem(at: fixture.appendingPathComponent("Recruiting"))
-let missing = store.workspace(starchild.id)!.repositories.first { $0.id == recruiting.id }!
-check("a deleted folder is missing, not an error", store.resolve(missing) == nil)
-check("a missing repository stays listed until removed", store.workspace(starchild.id)!.repositories.contains { $0.id == recruiting.id })
-let replacement = folder("Recruiting 2")
-store.relocateRepository(recruiting.id, in: starchild.id, to: replacement)
-check("a missing repository can be located again, keeping its id",
-      store.resolve(store.workspace(starchild.id)!.repositories.first { $0.id == recruiting.id }!)?.path == replacement.path)
-check("no bookmark and no folder: missing", store.resolve(Repository(url: fixture.appendingPathComponent("Never"))) == nil)
+check("a moved root is found too", store.resolve(store.workspace(starchild.id)!)?.resolvingSymlinksInPath().path == moved.resolvingSymlinksInPath().path)
+try FileManager.default.removeItem(at: moved)
+check("a deleted root is missing, not an error", store.resolve(store.workspace(starchild.id)!) == nil && store.workspace(starchild.id) != nil)
+check("locating it inside another workspace is refused", store.relocateWorkspace(starchild.id, to: folder("Notes/Inner")) == .insideWorkspace("Personal"))
+let replacement = folder("Starchild 2")
+check("a missing root can be located again, keeping its id", store.relocateWorkspace(starchild.id, to: replacement) == nil
+      && store.resolve(store.workspace(starchild.id)!)?.path == replacement.path)
 
 // MARK: - Removing
 
 store.removeWorkspace(starchild.id)
 check("removing the current workspace forgets it; new windows open Local",
       store.workspaces.map(\.id) == [personal.id] && store.current == nil)
-check("removing never touches the folders", FileManager.default.fileExists(atPath: story.path)
-      && FileManager.default.fileExists(atPath: moved.path))
+check("removing never touches the folder", FileManager.default.fileExists(atPath: replacement.path))
+check("its folder can now be a root again", store.validateRoot(replacement) == nil)
 store.setCurrent(personal.id)
 store.setCurrent(UUID())
 check("an unknown current id is ignored", store.current?.id == personal.id)
-store.setCurrent(nil)
-check("Local can be made current", store.current == nil && store.library.current == nil)
 store.removeWorkspace(personal.id)
-check("the last workspace can be removed too: only Local is left", store.workspaces.isEmpty && store.current == nil)
-check("an empty library persists as empty (no Personal comes back)", WorkspaceGroupStore(defaults: defaults).workspaces.isEmpty)
+check("the last workspace can be removed: only Local is left", store.workspaces.isEmpty && store.current == nil)
+check("an empty library persists as empty", WorkspaceGroupStore(defaults: defaults).workspaces.isEmpty)
 NotificationCenter.default.removeObserver(observer)
 
 print(failures == 0 ? "All workspace group tests passed" : "\(failures) workspace group test(s) failed")
