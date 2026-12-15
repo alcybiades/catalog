@@ -1,0 +1,312 @@
+import AppKit
+import SwiftUI
+
+// The workspace switcher at the top of the sidebar, its popover, the
+// workspace editor sheet, and the Go ▸ Workspace menu (docs/workspaces.md).
+
+extension WorkspaceGroup {
+    var nsColor: NSColor {
+        let hex = Self.colors.first { $0.key == color }?.hex ?? Self.colors[0].hex
+        return NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
+                       blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+    }
+    static func nsColor(_ key: String) -> NSColor {
+        WorkspaceGroup(name: "", color: key).nsColor
+    }
+}
+
+/// The sidebar's workspace button: the workspace's badge and name, and the
+/// up-down chevron that says it switches. Lightweight, like Notion's.
+final class WorkspaceSwitcherButton: NSControl {
+    private(set) var workspace: WorkspaceGroup?
+    private var hovering = false { didSet { needsDisplay = true } }
+    private var tracking: NSTrackingArea?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        setAccessibilityRole(.popUpButton)
+        setAccessibilityLabel("Workspace")
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(_ workspace: WorkspaceGroup) {
+        guard workspace != self.workspace else { return }
+        self.workspace = workspace
+        toolTip = "Switch workspace (\(workspace.name))"
+        setAccessibilityValue(workspace.name)
+        needsDisplay = true
+    }
+
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        tracking = area
+    }
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+    override func mouseDown(with event: NSEvent) { sendAction(action, to: target) }
+    override func accessibilityPerformPress() -> Bool { sendAction(action, to: target) }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let workspace else { return }
+        if hovering {
+            Theme.wash.withAlphaComponent(Theme.palette.isDark ? 0.10 : 0.07).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
+        }
+        // The badge: the workspace's colour with its symbol in white.
+        let badge = NSRect(x: 6, y: bounds.midY - 10, width: 20, height: 20)
+        workspace.nsColor.setFill()
+        NSBezierPath(roundedRect: badge, xRadius: 5.5, yRadius: 5.5).fill()
+        let symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold)
+            .applying(.init(paletteColors: [.white]))
+        if let symbol = NSImage(systemSymbolName: workspace.symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(symbolConfiguration) {
+            let size = symbol.size
+            symbol.draw(in: NSRect(x: badge.midX - size.width / 2, y: badge.midY - size.height / 2, width: size.width, height: size.height))
+        }
+        let chevronConfiguration = NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
+            .applying(.init(paletteColors: [Theme.secondary]))
+        var nameRight = bounds.maxX - 8
+        if let chevron = NSImage(systemSymbolName: "chevron.up.chevron.down", accessibilityDescription: nil)?
+            .withSymbolConfiguration(chevronConfiguration) {
+            let size = chevron.size
+            let rect = NSRect(x: bounds.maxX - 10 - size.width, y: bounds.midY - size.height / 2, width: size.width, height: size.height)
+            chevron.draw(in: rect)
+            nameRight = rect.minX - 6
+        }
+        let base = Theme.interfaceFont(size: 13.5)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingTail
+        let name = NSAttributedString(string: workspace.name, attributes: [
+            .font: NSFontManager.shared.convert(base, toHaveTrait: .boldFontMask),
+            .foregroundColor: Theme.foreground.withAlphaComponent(0.9),
+            .paragraphStyle: paragraph,
+        ])
+        let height = ceil(name.size().height)
+        name.draw(in: NSRect(x: badge.maxX + 8, y: bounds.midY - height / 2, width: max(0, nameRight - badge.maxX - 8), height: height))
+    }
+}
+
+// MARK: - The switcher popover
+
+/// What the switcher's rows and buttons ask the window to do.
+struct WorkspaceSwitcherActions {
+    var choose: (UUID) -> Void
+    var create: () -> Void
+    var edit: (UUID) -> Void
+    var addRepository: () -> Void
+    var move: (UUID, Int) -> Void
+    var delete: (UUID) -> Void
+}
+
+struct WorkspaceBadge: View {
+    let symbol: String
+    let color: String
+    var size: CGFloat = 22
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
+            .fill(Color(nsColor: WorkspaceGroup.nsColor(color)))
+            .frame(width: size, height: size)
+            .overlay(Image(systemName: symbol).font(.system(size: size * 0.5, weight: .semibold)).foregroundStyle(.white))
+    }
+}
+
+/// The popover's list: every workspace (current one checked, with its
+/// shortcut), then New Workspace…, Edit and Add Repository….
+struct WorkspaceSwitcherMenu: View {
+    let workspaces: [WorkspaceGroup]
+    let current: UUID
+    let actions: WorkspaceSwitcherActions
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Workspaces")
+                .font(WikiTheme.interface(size: 11, weight: .semibold))
+                .foregroundStyle(WikiTheme.secondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+            ForEach(Array(workspaces.enumerated()), id: \.element.id) { index, workspace in
+                SwitcherRow(action: { actions.choose(workspace.id) }) {
+                    WorkspaceBadge(symbol: workspace.symbol, color: workspace.color)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(workspace.name)
+                            .font(WikiTheme.interface(size: 13, weight: .medium))
+                            .foregroundStyle(WikiTheme.foreground)
+                            .lineLimit(1)
+                        Text(workspace.repositories.count == 1 ? "1 repository" : "\(workspace.repositories.count) repositories")
+                            .font(WikiTheme.interface(size: 11))
+                            .foregroundStyle(WikiTheme.secondary)
+                    }
+                    Spacer(minLength: 6)
+                    if index < 9 {
+                        Text("⌃⌘\(index + 1)")
+                            .font(WikiTheme.interface(size: 11))
+                            .foregroundStyle(WikiTheme.secondary.opacity(0.8))
+                    }
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(WikiTheme.foreground)
+                        .opacity(workspace.id == current ? 1 : 0)
+                }
+                .accessibilityAddTraits(workspace.id == current ? .isSelected : [])
+                .contextMenu {
+                    Button("Edit Workspace…") { actions.edit(workspace.id) }
+                    Button("Move Up") { actions.move(workspace.id, index - 1) }.disabled(index == 0)
+                    Button("Move Down") { actions.move(workspace.id, index + 1) }.disabled(index == workspaces.count - 1)
+                    Divider()
+                    Button("Delete Workspace…") { actions.delete(workspace.id) }.disabled(workspaces.count < 2)
+                }
+            }
+            Rectangle().fill(WikiTheme.hairline).frame(height: 1)
+                .padding(.vertical, 5)
+                .padding(.horizontal, 6)
+            footer("plus", "New Workspace…", actions.create)
+            footer("folder.badge.plus", "Add Repository…", actions.addRepository)
+            footer("slider.horizontal.3", "Edit Workspace…") { actions.edit(current) }
+        }
+        .padding(6)
+        .frame(width: 280)
+        .background(WikiTheme.background.ignoresSafeArea())
+        .tint(WikiTheme.foreground)
+    }
+
+    private func footer(_ symbol: String, _ title: String, _ action: @escaping () -> Void) -> some View {
+        SwitcherRow(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(WikiTheme.secondary)
+                .frame(width: 22, height: 22)
+            Text(title)
+                .font(WikiTheme.interface(size: 13))
+                .foregroundStyle(WikiTheme.foreground)
+            Spacer(minLength: 0)
+        }
+    }
+}
+
+private struct SwitcherRow<Label: View>: View {
+    let action: () -> Void
+    @ViewBuilder let label: () -> Label
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) { label() }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(hovering ? WikiTheme.wash.opacity(0.1) : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+    }
+}
+
+// MARK: - Editing a workspace
+
+/// Name, icon and colour of a new or existing workspace, plus Delete.
+struct WorkspaceEditorSheet: View {
+    let title: String
+    let canDelete: Bool
+    @State var name: String
+    @State var symbol: String
+    @State var color: String
+    let save: (String, String, String) -> Void
+    let delete: (() -> Void)?
+    let cancel: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                WorkspaceBadge(symbol: symbol, color: color, size: 32)
+                Text(title)
+                    .font(WikiTheme.interface(size: 15, weight: .semibold))
+                    .foregroundStyle(WikiTheme.foreground)
+            }
+            TextField("Name", text: $name)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit(commit)
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(30), spacing: 6), count: 8), alignment: .leading, spacing: 6) {
+                ForEach(WorkspaceGroup.symbols, id: \.self) { candidate in
+                    Button { symbol = candidate } label: {
+                        Image(systemName: candidate)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(candidate == symbol ? Color.white : WikiTheme.foreground)
+                            .frame(width: 30, height: 26)
+                            .background(candidate == symbol ? Color(nsColor: WorkspaceGroup.nsColor(color)) : WikiTheme.wash.opacity(0.07),
+                                        in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(candidate)
+                }
+            }
+            HStack(spacing: 8) {
+                ForEach(WorkspaceGroup.colors.map(\.key), id: \.self) { key in
+                    Button { color = key } label: {
+                        Circle()
+                            .fill(Color(nsColor: WorkspaceGroup.nsColor(key)))
+                            .frame(width: 18, height: 18)
+                            .overlay(Circle().strokeBorder(WikiTheme.foreground, lineWidth: key == color ? 2 : 0).padding(-3))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(key)
+                }
+            }
+            HStack {
+                if let delete {
+                    Button("Delete Workspace…", role: .destructive, action: delete).disabled(!canDelete)
+                }
+                Spacer()
+                Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
+                Button("Save", action: commit).keyboardShortcut(.defaultAction)
+                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        .padding(18)
+        .frame(width: 340)
+        .background(WikiTheme.background.ignoresSafeArea())
+    }
+
+    private func commit() {
+        guard !name.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        save(name, symbol, color)
+    }
+}
+
+// MARK: - Go ▸ Workspace
+
+/// Go ▸ Workspace: one item per workspace (⌃⌘1…9), kept current as
+/// workspaces change so the shortcuts always match the list.
+@MainActor
+final class WorkspaceMenu: NSObject {
+    static let shared = WorkspaceMenu()
+    let menu = NSMenu(title: "Workspace")
+
+    func makeItem() -> NSMenuItem {
+        let item = NSMenuItem(title: "Workspace", action: nil, keyEquivalent: "")
+        item.submenu = menu
+        rebuild()
+        NotificationCenter.default.addObserver(self, selector: #selector(rebuild), name: WorkspaceGroupStore.didChange, object: nil)
+        return item
+    }
+
+    @objc private func rebuild() {
+        menu.removeAllItems()
+        for (index, workspace) in WorkspaceGroupStore.shared.workspaces.enumerated() {
+            let item = menu.addItem(withTitle: workspace.name, action: #selector(EditorWindowController.switchWorkspace(_:)),
+                                    keyEquivalent: index < 9 ? "\(index + 1)" : "")
+            item.keyEquivalentModifierMask = [.control, .command]
+            item.representedObject = workspace.id
+            item.image = NSImage(systemSymbolName: workspace.symbol, accessibilityDescription: nil)
+        }
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "New Workspace…", action: #selector(EditorWindowController.newWorkspace(_:)), keyEquivalent: "")
+        menu.addItem(withTitle: "Edit Workspace…", action: #selector(EditorWindowController.editWorkspace(_:)), keyEquivalent: "")
+        menu.addItem(withTitle: "Add Repository…", action: #selector(EditorWindowController.addRepository(_:)), keyEquivalent: "")
+    }
+}
