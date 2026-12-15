@@ -16,6 +16,7 @@ enum Fixtures {
         write(kyoto, to: root.appendingPathComponent("Projects/Kyoto Trip.md"))
         write("Item,Qty,Price\nTea,2,4.50\nNotebook,1,12.00\n", to: root.appendingPathComponent("Budget.csv"))
         try? image(size: CGSize(width: 1200, height: 800), hue: 0.58).pngData()?.write(to: root.appendingPathComponent("Harbor.png"))
+        ViewerFixtures.write(into: root)
 
         let agent = root.appendingPathComponent("agent-memories/Lorekeeper", isDirectory: true)
         try? manager.createDirectory(at: agent, withIntermediateDirectories: true)
