@@ -2,55 +2,130 @@ import Foundation
 import CatalogCore
 
 /// A stand-in agent backend for tests and screenshots: streams a scripted
-/// reply, running real file tools (inside the request's scope) where the
-/// script says, so the chat shows the same activity a live turn would.
-/// No network, no key.
+/// reply, running real file tools (inside the request's scope, through the
+/// same approval gate as a live turn) where the script says, so the chat
+/// shows the same activity a live turn would. No network, no key.
 struct ScriptedTransport: AgentTransport {
     enum Step: Sendable {
         case text(String)
-        /// A file tool call: name and JSON input.
-        case tool(String, String)
+        /// A file tool call: name and JSON input. If it fails (or the user
+        /// declines it) and `ifFailed` is set, that text is said instead
+        /// and the script stops.
+        case tool(String, String, ifFailed: String? = nil)
+        /// Fails the turn with this error.
+        case fail(AgentError)
     }
 
     var steps: [Step]
     /// Pause between streamed words, so streaming is visible.
     var wordDelay: Duration = .milliseconds(25)
+    /// Picks the steps per request instead (group chats: who is speaking, and why).
+    var script: (@Sendable (AgentTurnRequest) -> [Step])?
+    /// Every request it was given, for tests.
+    let log = RequestLog()
 
-    static let demo = ScriptedTransport(steps: [
+    init(steps: [Step], wordDelay: Duration = .milliseconds(25)) {
+        self.steps = steps
+        self.wordDelay = wordDelay
+    }
+
+    init(wordDelay: Duration = .milliseconds(25), script: @escaping @Sendable (AgentTurnRequest) -> [Step]) {
+        steps = []
+        self.wordDelay = wordDelay
+        self.script = script
+    }
+
+    final class RequestLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: [AgentTurnRequest] = []
+        var requests: [AgentTurnRequest] { lock.withLock { stored } }
+        func add(_ request: AgentTurnRequest) { lock.withLock { stored.append(request) } }
+    }
+
+    static let demo = ScriptedTransport(steps: demoSteps)
+
+    static let demoSteps: [Step] = [
         .tool("list_directory", #"{"path": "."}"#),
         .text("I looked through the folder. **Welcome.md** has your open tasks, and *Reading List.md* tracks four books. Want me to add a status column to the reading list?"),
-    ])
+    ]
+
+    /// The `-stub-agent` backend: the fixture agents act their parts, so a
+    /// group chat shows a real handoff (Lorekeeper asks @Storyboard for a
+    /// clip outline, Storyboard writes it and hands back) and a risky tool
+    /// shows its approval card ("tidy" makes Lorekeeper delete Budget.csv).
+    static let demoRouter = ScriptedTransport { request in
+        let prompt = request.prompt.lowercased()
+        switch request.agentName {
+        case "Storyboard":
+            return [
+                .tool("write_file", ##"{"path": "Projects/Kyoto Clip.md", "content": "# Kyoto clip (10 s)\n\n1. Torii gates at sunrise\n2. Philosopher's path, slow pan\n3. Nishiki market close-ups\n4. Lanterns at dusk\n"}"##),
+                .text("Outlined a four-shot, 10-second clip in `Projects/Kyoto Clip.md`. @Lorekeeper, it's ready for your trip notes."),
+            ]
+        case "Lorekeeper":
+            if prompt.contains("@storyboard mentioned you") {
+                return [.text("Storyboard's outline is in **Projects/Kyoto Clip.md**: torii gates, the philosopher's path, then the market. I linked it from the trip note.")]
+            }
+            if prompt.contains("clip") || prompt.contains("video") {
+                return [.text("I'll gather the Kyoto notes. @Storyboard, please turn *Projects/Kyoto Trip.md* into a short clip outline.")]
+            }
+            if prompt.contains("tidy") || prompt.contains("delete") {
+                return [
+                    .tool("delete_file", #"{"path": "Budget.csv"}"#, ifFailed: "Okay, I left **Budget.csv** where it is."),
+                    .text("Done: **Budget.csv** is in Recently Deleted if you want it back."),
+                ]
+            }
+            return demoSteps
+        default:
+            return demoSteps
+        }
+    }
 
     func run(_ request: AgentTurnRequest) -> AsyncThrowingStream<AgentEvent, Error> {
-        AsyncThrowingStream { continuation in
+        log.add(request)
+        let steps = script?(request) ?? steps
+        let wordDelay = wordDelay
+        return AsyncThrowingStream { continuation in
             let task = Task {
-                var history = request.history.compactMap { $0.any as? [String: Any] }
-                history.append(["role": "user", "content": [["type": "text", "text": request.prompt]]])
+                var history = request.historyWithPrompt()
                 continuation.yield(.history(history.map(JSONValue.init)))
-                let tools = AgentFileTools(scope: request.scope)
+                let tools = request.tools
                 var reply = ""
-                for (index, step) in steps.enumerated() {
+                func say(_ text: String, key: String) async {
+                    for word in text.split(separator: " ", omittingEmptySubsequences: false) {
+                        if Task.isCancelled { break }
+                        let piece = (reply.isEmpty ? "" : " ") + word
+                        reply += piece
+                        continuation.yield(.text(key: key, delta: piece))
+                        if wordDelay > .zero { try? await Task.sleep(for: wordDelay) }
+                    }
+                }
+                run: for (index, step) in steps.enumerated() {
                     if Task.isCancelled { break }
                     switch step {
                     case .text(let text):
-                        let key = "s\(index)"
-                        for word in text.split(separator: " ", omittingEmptySubsequences: false) {
-                            if Task.isCancelled { break }
-                            let piece = (reply.isEmpty ? "" : " ") + word
-                            reply += piece
-                            continuation.yield(.text(key: key, delta: piece))
-                            try? await Task.sleep(for: wordDelay)
-                        }
-                    case .tool(let name, let json):
+                        await say(text, key: "s\(index)")
+                    case .tool(let name, let json, let ifFailed):
                         let key = "t\(index)"
                         let input = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] ?? [:]
                         continuation.yield(.toolStarted(key: key, label: AgentFileTools.describe(name, input)))
                         let outcome = await tools.run(name, input: input)
                         continuation.yield(.toolUpdated(key: key, label: outcome.summary, path: outcome.path))
+                        if let change = outcome.change { continuation.yield(.toolChange(key: key, change: change)) }
                         continuation.yield(.toolFinished(key: key, failed: outcome.isError))
+                        if outcome.isError, let ifFailed {
+                            await say(ifFailed, key: "f\(index)")
+                            break run
+                        }
+                    case .fail(let error):
+                        continuation.finish(throwing: error)
+                        return
                     }
                 }
-                history.append(["role": "assistant", "content": [["type": "text", "text": reply]]])
+                if Task.isCancelled {
+                    continuation.finish(throwing: CancellationError())
+                    return
+                }
+                history.append(["role": "assistant", "content": [["type": "text", "text": reply.isEmpty ? "(done)" : reply]]])
                 continuation.yield(.history(history.map(JSONValue.init)))
                 continuation.finish()
             }

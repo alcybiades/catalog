@@ -18,6 +18,8 @@ public struct ToolOutcome: @unchecked Sendable {
     public var summary: String
     /// A file worth opening from the transcript, relative to the scope.
     public var path: String?
+    /// What a write, edit or move changed, for the transcript's diff and undo.
+    public var change: FileChange?
 
     static func text(_ text: String, summary: String, path: String? = nil) -> ToolOutcome {
         ToolOutcome(content: [["type": "text", "text": text]], summary: summary, path: path)
@@ -28,13 +30,28 @@ public struct ToolOutcome: @unchecked Sendable {
     }
 }
 
-/// The agent's tools over the picked folder. Nothing is ever deleted.
+/// The agent's tools over the picked folder. Risky calls (deleting, moving,
+/// writing another agent's folder or hidden files; `AgentPermissionPolicy`)
+/// run only after the user approves them through `approve`, unless a
+/// remembered rule (`rules`) covers them; without an approver they fail.
 public struct AgentFileTools: Sendable {
     public let scope: FileScope
+    /// The asking agent's own folder, relative (`agent-memories/Name`).
+    public var agentFolder: String?
+    public var approve: AgentApprover?
+    /// Remembered "Always allow" rules for this agent in this folder.
+    public var rules: @Sendable () -> [PermissionRule]
 
-    public init(scope: FileScope) { self.scope = scope }
+    public init(scope: FileScope, agentFolder: String? = nil, approve: AgentApprover? = nil,
+                rules: @escaping @Sendable () -> [PermissionRule] = { [] }) {
+        self.scope = scope
+        self.agentFolder = agentFolder
+        self.approve = approve
+        self.rules = rules
+    }
 
-    public static let fileToolNames = ["list_directory", "read_file", "search_files", "write_file", "edit_file", "create_folder", "move_file"]
+    public static let fileToolNames = ["list_directory", "read_file", "search_files", "write_file", "edit_file", "create_folder",
+                                       "move_file", "delete_file"]
     public static let tableToolNames = ["tables_list", "tables_read", "tables_edit"]
 
     public static var definitions: [[String: Any]] {
@@ -74,6 +91,10 @@ public struct AgentFileTools: Sendable {
                  ["from": ("string", "Current path, relative to the working directory."),
                   "to": ("string", "New path, relative to the working directory.")],
                  required: ["from", "to"]),
+            tool("delete_file",
+                 "Move a file or folder to Recently Deleted. The user is asked to approve every deletion first; if they decline, the result says so.",
+                 ["path": ("string", "Path, relative to the working directory.")],
+                 required: ["path"]),
         ] + AgentTableTools.definitions.map { definition in
             ["name": definition.name, "description": definition.description, "eager_input_streaming": true,
              "input_schema": definition.schema]
@@ -107,6 +128,7 @@ public struct AgentFileTools: Sendable {
         case "edit_file": return "Editing \(path)"
         case "create_folder": return "Creating \(path)/"
         case "move_file": return "Moving \(input["from"] as? String ?? "") → \(input["to"] as? String ?? "")"
+        case "delete_file": return "Deleting \(path)"
         default: return AgentTableTools.label(tool: name, input: input) ?? name
         }
     }
@@ -118,6 +140,46 @@ public struct AgentFileTools: Sendable {
     // MARK: Running
 
     public func run(_ name: String, input: [String: Any]) async -> ToolOutcome {
+        if let ask = AgentPermissionPolicy.ask(tool: name, input: input, scope: scope, agentFolder: agentFolder),
+           !AgentPermissionPolicy.covers(rules(), ask) {
+            guard let approve else {
+                return .failure("\(ask.title) (\(ask.subject)) needs the user's approval, and it can't be asked for here. Tell the user what you wanted to do.",
+                                summary: "Not allowed: \(ask.subject)")
+            }
+            let answer = await approve(ask)
+            if case .deny(let note) = answer {
+                let note = note?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                return .failure("The user declined: \(ask.title) (\(ask.subject))." + (note.isEmpty ? "" : " Their note: \(note)")
+                                + " Don't try it another way; ask them if it's needed.",
+                                summary: "Declined: \(ask.subject)")
+            }
+        }
+        let before = changeBaseline(name, input)
+        var outcome = await perform(name, input: input)
+        if !outcome.isError, let before { outcome.change = before.finished(scope: scope) }
+        return outcome
+    }
+
+    /// What a write, edit or move is about to change.
+    private func changeBaseline(_ name: String, _ input: [String: Any]) -> FileChange.Baseline? {
+        switch name {
+        case "write_file", "edit_file":
+            guard let raw = input["path"] as? String, let url = try? scope.resolve(raw, allowRoot: false) else { return nil }
+            let path = scope.relativePath(of: url)
+            guard CoordinatedFiles.exists(url) else { return FileChange.Baseline(kind: .created, path: path, before: nil) }
+            guard let data = try? CoordinatedFiles.read(url), data.count <= FileChange.maxStored,
+                  let text = String(data: data, encoding: .utf8) else { return nil }
+            return FileChange.Baseline(kind: .edited, path: path, before: text)
+        case "move_file":
+            guard let from = (input["from"] as? String).flatMap({ try? scope.resolve($0, allowRoot: false) }),
+                  let to = (input["to"] as? String).flatMap({ try? scope.resolve($0, allowRoot: false) }) else { return nil }
+            return FileChange.Baseline(kind: .moved, path: scope.relativePath(of: to), before: nil, from: scope.relativePath(of: from))
+        default:
+            return nil
+        }
+    }
+
+    private func perform(_ name: String, input: [String: Any]) async -> ToolOutcome {
         do {
             switch name {
             case "list_directory": return try list(input)
@@ -127,6 +189,7 @@ public struct AgentFileTools: Sendable {
             case "edit_file": return try edit(input)
             case "create_folder": return try createFolder(input)
             case "move_file": return try move(input)
+            case "delete_file": return try delete(input)
             case _ where Self.tableToolNames.contains(name):
                 return AgentTableTools.call(name, input, scope: scope)
             default: return .failure("Unknown tool \(name).", summary: "Unknown tool \(name)")
@@ -168,7 +231,8 @@ public struct AgentFileTools: Sendable {
             }
         }
         let body = lines.isEmpty ? "(empty)" : lines.joined(separator: "\n") + (lines.count >= 400 ? "\n… (truncated)" : "")
-        return .text(body, summary: "Listed \(display(folder))")
+        let shown = display(folder)
+        return .text(body, summary: "Listed " + (shown == "." ? "the folder" : shown))
     }
 
     private func read(_ input: [String: Any]) throws -> ToolOutcome {
@@ -270,6 +334,14 @@ public struct AgentFileTools: Sendable {
         try FileManager.default.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
         try CoordinatedFiles.move(from, to: to)
         return .text("Moved \(display(from)) to \(display(to)).", summary: "Moved \(display(from)) → \(display(to))", path: display(to))
+    }
+
+    private func delete(_ input: [String: Any]) throws -> ToolOutcome {
+        let url = try scope.resolve(try string(input, "path"), allowRoot: false)
+        guard CoordinatedFiles.exists(url) else { throw ToolError(message: "\(display(url)) doesn’t exist.") }
+        let shown = display(url)
+        try CoordinatedFiles.delete(url)
+        return .text("Moved \(shown) to Recently Deleted.", summary: "Deleted \(shown)")
     }
 }
 

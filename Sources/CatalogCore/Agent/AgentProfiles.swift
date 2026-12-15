@@ -1,11 +1,16 @@
 import Foundation
 import CryptoKit
 
-// Adapted from Sources/Catalog/Agent/AgentRoster.swift: the reading half of
-// the workspace roster format (docs/multi-agent.md), without AppKit, the
-// folder watcher, avatar import or editing. The Mac writes these folders
-// inside the workspace, so a folder synced through iCloud Drive brings its
-// agents (and their memories) to the phone.
+// Adapted from Sources/Catalog/Agent/AgentRoster.swift: the workspace roster
+// format (docs/multi-agent.md), reading and editing, without AppKit, the
+// folder watcher or avatar import. Files are written exactly as the Mac
+// writes them (agent.json pretty-printed with sorted keys, instructions.md
+// trimmed with one trailing newline, the starter MEMORY.md, a square PNG
+// avatar of at most 512 pixels), through file coordination, so an agent
+// made or edited on either device appears on the other through the synced
+// folder. iOS adds one optional agent.json key, `model` (a Claude model id
+// the agent's turns run on); the Mac keeps unknown keys when it rewrites
+// agent.json and ignores this one.
 
 /// A named persona stored in the workspace, at
 /// `<workspace>/agent-memories/<name>/`:
@@ -23,19 +28,22 @@ public struct AgentProfile: Identifiable, Equatable, Hashable, Sendable {
     public var instructions: String
     /// A local image file inside `directory`, if any.
     public var avatarURL: URL?
+    /// agent.json's `model` (iOS): the Claude model its turns use, else the chat's.
+    public var model: String?
     /// `<workspace>/agent-memories/<name>`.
     public let directory: URL
     /// `directory/MEMORY.md`.
     public var memoryIndexURL: URL { directory.appendingPathComponent("MEMORY.md") }
     public var folderName: String { directory.lastPathComponent }
 
-    public init(id: UUID, name: String, tagline: String, instructions: String, avatarURL: URL?, directory: URL) {
+    public init(id: UUID, name: String, tagline: String, instructions: String, avatarURL: URL?, directory: URL, model: String? = nil) {
         self.id = id
         self.name = name
         self.tagline = tagline
         self.instructions = instructions
         self.avatarURL = avatarURL
         self.directory = directory
+        self.model = model
     }
 }
 
@@ -79,7 +87,9 @@ public enum AgentProfiles {
             if candidate.path.hasPrefix(directory.path + "/"), FileManager.default.fileExists(atPath: candidate.path) { avatar = candidate }
         }
         if avatar == nil { avatar = existingAvatar(in: directory) }
-        return AgentProfile(id: id, name: name, tagline: tagline, instructions: instructions, avatarURL: avatar, directory: directory)
+        let model = nonEmpty((json["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines))
+        return AgentProfile(id: id, name: name, tagline: tagline, instructions: instructions, avatarURL: avatar, directory: directory,
+                            model: model)
     }
 
     private static func nonEmpty(_ string: String?) -> String? {

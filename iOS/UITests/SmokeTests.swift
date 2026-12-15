@@ -75,4 +75,53 @@ final class SmokeTests: XCTestCase {
         let reply = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Reading List.md'")).firstMatch
         XCTAssertTrue(reply.waitForExistence(timeout: 15))
     }
+
+    /// A group chat where one agent hands work to another and the result
+    /// comes back, an approval card, and an agent made on the phone.
+    func testGroupChatHandoffApprovalAndAgentEditor() {
+        XCTAssertTrue(app.navigationBars["Agents"].waitForExistence(timeout: 10))
+
+        // A group with both fixture agents.
+        app.buttons["chats.new"].tap()
+        XCTAssertTrue(app.buttons["newChat.group"].waitForExistence(timeout: 5))
+        app.buttons["newChat.group"].tap()
+        app.buttons["newChat.start"].tap()
+        let field = app.textFields["composer.field"].exists ? app.textFields["composer.field"] : app.textViews["composer.field"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("@Lorekeeper make a short video of the Kyoto plan")
+        app.buttons["composer.send"].tap()
+        // Lorekeeper asks @Storyboard, Storyboard writes the outline and hands back.
+        XCTAssertTrue(app.descendants(matching: .any)["chat.author.Storyboard"].waitForExistence(timeout: 15))
+        let back = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS \"Storyboard's outline\"")).firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["chat.change"].exists)
+
+        // Deleting asks first.
+        field.tap()
+        field.typeText("@Lorekeeper please tidy up")
+        app.buttons["composer.send"].tap()
+        let allow = app.buttons["permission.allow"]
+        XCTAssertTrue(allow.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["permission.deny"].exists)
+        allow.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["permission.outcome"].waitForExistence(timeout: 5))
+        let done = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'if you want it back'")).firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 10))
+
+        // A new agent from the phone joins the folder's agents.
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.navigationBars["Agents"].waitForExistence(timeout: 5))
+        app.buttons["chats.more"].tap()
+        app.buttons["chats.agents"].tap()
+        XCTAssertTrue(app.buttons["agents.new"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["agent.row.Storyboard"].exists)
+        app.buttons["agents.new"].tap()
+        let name = app.textFields["agent.name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.tap()
+        name.typeText("Scout")
+        app.buttons["agent.save"].tap()
+        XCTAssertTrue(app.buttons["agent.row.Scout"].waitForExistence(timeout: 5))
+    }
 }
