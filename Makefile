@@ -9,6 +9,7 @@ SOURCES := $(shell find Sources/Catalog -name '*.swift')
 BUNDLE := dist/$(APP).app
 BIN    := .build/release/$(APP)
 
+.PHONY: build app run install clean test test-editor-mcp test-table-mcp test-inbound-mcp test-agent-sandbox benchmark-gallery benchmark-video benchmark-editor
 .PHONY: build app run install clean test test-editor-mcp test-table-mcp test-permission-mcp test-agent-sandbox benchmark-gallery benchmark-video benchmark-editor
 .PHONY: build app run install clean test ios-build ios-test core-drift test-editor-mcp test-table-mcp test-agent-sandbox benchmark-gallery benchmark-video benchmark-editor
 .PHONY: build app run install clean test test-editor-mcp test-table-mcp test-workspaces test-agent-sandbox benchmark-gallery benchmark-video benchmark-editor
@@ -40,6 +41,8 @@ test:
 	@xcrun swiftc -o .build/tests/tables Sources/Catalog/MarkdownTables.swift Sources/Catalog/MarkdownTableEdits.swift \
 		Sources/Catalog/TextDiff.swift Support/TableTests/main.swift
 	@.build/tests/tables
+	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/inbound-mcp $(filter-out Sources/Catalog/main.swift,$(SOURCES)) Support/InboundMCPTests/main.swift
+	@.build/tests/inbound-mcp
 	@xcrun swiftc -o .build/tests/permissions Sources/Catalog/Agent/AgentPermissionRules.swift Support/PermissionTests/main.swift
 	@.build/tests/permissions
 	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/workspace-groups Sources/Catalog/AppState.swift Sources/Catalog/WorkspaceGroups.swift \
@@ -82,6 +85,13 @@ test-table-mcp: app
 	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/table-mcp-test $(filter-out Sources/Catalog/main.swift,$(SOURCES)) Support/TableMCPTest/main.swift
 	@.build/tests/table-mcp-test $(TABLE_MCP_ARGS)
 
+# The inbound MCP server (connected agents) end to end: builds the app,
+# launches it in test mode with fixture connections and drives it with curl.
+# INBOUND_MCP_ARGS="--claude" adds a real `claude -p` run (haiku, a few cents).
+test-inbound-mcp: app
+	@mkdir -p .build/tests
+	@xcrun swiftc -o .build/tests/inbound-mcp-test Support/InboundMCPTest/main.swift
+	@.build/tests/inbound-mcp-test $(INBOUND_MCP_ARGS)
 # Agent permission cards end to end: builds the app, launches it in test
 # mode and plays Claude Code's permission handler calls with curl while a
 # scripted approver answers the cards. See docs/agent-permissions.md.
