@@ -12,7 +12,8 @@ import CryptoKit
 @MainActor @Observable
 final class AgentConversation: Identifiable {
     struct Item: Identifiable, Equatable {
-        enum Kind: String, Equatable { case user, assistant, tool, error }
+        /// `permission`: a card asking the user (see `AgentPermissionRun`).
+        enum Kind: String, Equatable { case user, assistant, tool, error, permission }
         enum Status: String, Equatable { case running, done, failed }
         var id = UUID()
         var kind: Kind
@@ -29,6 +30,10 @@ final class AgentConversation: Identifiable {
         /// Its message's number in the chat's log (see `messages(from:for:)`),
         /// set once the message is complete.
         var seq: Int?
+        /// A permission card's request. Its status is `running` while it
+        /// waits, `done` once allowed and `failed` once denied or stopped;
+        /// `detail` says which.
+        var permission: PermissionAsk?
 
         /// An agent's reply that is, so far, `[[pass]]` or the start of it:
         /// hidden while it streams, dropped when the turn ends.
@@ -186,6 +191,7 @@ final class AgentConversation: Identifiable {
         for thread in [generic] + threads.values {
             thread.pendingHuman = nil
             thread.inbox.removeAll()
+            thread.followUp = nil
             if thread.isRunning {
                 thread.wasInterrupted = true
                 thread.task?.cancel()
@@ -216,12 +222,15 @@ final class AgentConversation: Identifiable {
             return
         }
         var reason = AgentTurnPrompt.Reason(human: thread.pendingHuman, interrupted: thread.wasInterrupted)
-        if reason.human == nil {
+        // Access granted for the next turn, or a blocked step the user allowed: continue.
+        reason.note = thread.followUp
+        if reason.human == nil && reason.note == nil {
             guard !thread.inbox.isEmpty, hops < Self.hopBudget else { return }
             hops += 1
         }
         var seen = Set<UUID>()
         reason.mentionedBy = thread.inbox.filter { seen.insert($0).inserted }.map(name(of:))
+        thread.followUp = nil
         thread.pendingHuman = nil
         thread.inbox.removeAll()
         startTurn(thread, reason: reason)
@@ -263,10 +272,15 @@ final class AgentConversation: Identifiable {
         let profile = thread.agentID.flatMap(profile)
         var context = latestContext ?? AgentContext(kind: .home, title: "Catalog", workingDirectory: workspace ?? AgentSession.defaultDirectory)
         // Agents work in their workspace, whatever the window has open.
-        if profile != nil, let workspace { context.workingDirectory = workspace }
+        if profile != nil, let workspace {
+            context.workingDirectory = workspace
+            // Nothing from a workspace the agent's repository isn't in.
+            context.scope(toRepository: workspace)
+        }
         let unseen = messages(from: thread.cursor, for: thread)
         // The generic assistant's plain turn reads as it always has: just the question.
-        let question = profile == nil && unseen.count == 1 && unseen[0].name == "User" && !reason.interrupted ? unseen[0].text : nil
+        let question = profile == nil && unseen.count == 1 && unseen[0].name == "User" && !reason.interrupted && reason.note == nil
+            ? unseen[0].text : nil
         let body = question ?? AgentTurnPrompt.body(unseen, reason: reason)
         thread.cursor = nextSeq
         thread.began()
@@ -295,9 +309,14 @@ final class AgentConversation: Identifiable {
     /// participants delivered as pings. Then whatever waits for the thread runs.
     private func finishTurn(_ thread: AgentThread, cancelled: Bool, directory: URL) {
         let ids = Set(thread.turnItems)
+        // Cards the run was waiting on: the run is over, so they're answered (denied) now.
+        for item in items where ids.contains(item.id) && item.kind == .permission && item.status == .running && item.permission?.kind != .blocked {
+            AgentPermissionBroker.shared.resume(item.id, .deny(note: nil), cancelling: true)
+        }
         var updated = items
         for index in updated.indices where ids.contains(updated[index].id) {
-            if updated[index].status == .running {
+            // A blocked step's card stays answerable after the turn.
+            if updated[index].status == .running && updated[index].permission?.kind != .blocked {
                 updated[index].status = .failed
                 updated[index].detail = "Stopped"
             }
@@ -378,6 +397,8 @@ final class AgentConversation: Identifiable {
         if let tools = context.windowTools { systemPrompt += "\n\n" + tools.instructions(backend) }
         let scriptingNote = AgentScripting.instructions(scripting, backend: backend)
         if !scriptingNote.isEmpty { systemPrompt += "\n\n" + scriptingNote }
+        // What the agent can reach, and request_access for more.
+        systemPrompt += "\n\n" + AgentPrompt.accessInstructions(backend)
         let isCLI = backend != .claudeAPI
         if isCLI { try FileManager.default.createDirectory(at: context.workingDirectory, withIntermediateDirectories: true) }
         let resuming = thread.cliSessionID != nil
@@ -412,6 +433,10 @@ final class AgentConversation: Identifiable {
         }
         if AgentWindowTools.supports(backend) { request.windowTools = context.windowTools }
         request.scripting = scripting
+        // Approval cards and request_access, for this run only.
+        let permissions = permissionRun(for: thread, folder: context.workingDirectory, backend: backend, sandboxed: scripting != nil)
+        request.permissions = permissions
+        defer { permissions.close() }
         var textItems: [String: UUID] = [:]
         var toolItems: [String: UUID] = [:]
         var failure: String?
@@ -471,6 +496,8 @@ final class AgentConversation: Identifiable {
                 NotificationCenter.default.post(name: .agentWillModifyFile, object: nil, userInfo: ["url": url])
             case .failure(let message):
                 failure = message
+            case .blocked(let ask):
+                showBlocked(ask, thread: thread, folder: context.workingDirectory)
             }
         }
         if backend != .claudeAPI { NotificationCenter.default.post(name: .agentDidModifyFiles, object: nil, userInfo: [:]) }
@@ -484,6 +511,95 @@ final class AgentConversation: Identifiable {
             return past + label.dropFirst(present.count)
         }
         return label
+    }
+
+    // MARK: Permissions
+
+    /// Folders and agents blocked cards were raised for, so their "Always" lands in the right place.
+    @ObservationIgnored private var blockedScopes: [UUID: URL] = [:]
+
+    /// A card waits for the user (a CLI's permission prompt or request_access).
+    var awaitingApproval: Bool {
+        items.contains { $0.kind == .permission && $0.status == .running && $0.permission?.kind != .blocked }
+    }
+
+    /// One run's permission endpoint, showing its questions in this chat as `thread`'s.
+    func permissionRun(for thread: AgentThread, folder: URL, backend: AgentBackend, sandboxed: Bool) -> AgentPermissionRun {
+        AgentPermissionRun(folder: folder, agentID: thread.agentID, backend: backend, sandboxed: sandboxed,
+                           ask: { [weak self, weak thread] ask in
+                               guard let self, let thread else { return .deny(note: nil) }
+                               return await self.askPermission(ask, thread: thread)
+                           },
+                           chatGrants: { [weak thread] in thread?.grants ?? [] },
+                           grant: { [weak thread] rule, nextTurn in
+                               guard let thread else { return }
+                               if !thread.grants.contains(rule) { thread.grants.append(rule) }
+                               if nextTurn {
+                                   thread.followUp = Self.joined(thread.followUp, "The user granted access (\(rule.label)); it is in place for this turn. Continue where you left off.")
+                               }
+                           })
+    }
+
+    /// Shows `ask` as `thread`'s card and waits for the answer.
+    func askPermission(_ ask: PermissionAsk, thread: AgentThread) async -> PermissionAnswer {
+        let item = Item(kind: .permission, text: ask.title, status: .running, author: thread.agentID, permission: ask)
+        append(item, to: thread)
+        if let answer = AgentPermissionBroker.automatic(for: ask) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                MainActor.assumeIsolated { self?.resolvePermission(item.id, answer) }
+            }
+        }
+        return await AgentPermissionBroker.shared.wait(for: item.id)
+    }
+
+    /// A step the sandbox or the CLI refused: a card offering to allow it and retry the turn.
+    func showBlocked(_ ask: PermissionAsk, thread: AgentThread, folder: URL) {
+        guard thread.blockedSubjects.insert(ask.tool + "|" + ask.subject).inserted else { return }
+        let item = Item(kind: .permission, text: ask.title, status: .running, author: thread.agentID, permission: ask)
+        blockedScopes[item.id] = folder
+        append(item, to: thread)
+    }
+
+    /// The user answered card `id` (or a script did).
+    func resolvePermission(_ id: UUID, _ answer: PermissionAnswer) {
+        guard let index = items.firstIndex(where: { $0.id == id }), items[index].status == .running,
+              let ask = items[index].permission else { return }
+        let author = items[index].author
+        switch answer {
+        case .allowOnce:
+            items[index].status = .done
+            items[index].detail = ask.kind == .access ? "Allowed for this chat" : ask.kind == .blocked ? "Allowed for this chat · retrying" : "Allowed once"
+        case .always(let rule):
+            items[index].status = .done
+            items[index].detail = "Always allowed: \(rule.label)" + (ask.kind == .blocked ? " · retrying" : "")
+        case .deny(let note):
+            items[index].status = .failed
+            let note = note?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            items[index].detail = ask.kind == .blocked ? "Dismissed" : (note.isEmpty ? "Denied" : "Denied · “\(note)”")
+        }
+        guard ask.kind == .blocked else {
+            AgentPermissionBroker.shared.resume(id, answer)
+            return
+        }
+        // Blocked: grant, then run the thread again to retry.
+        guard answer.allows else { return }
+        let thread = author.map(thread(for:)) ?? generic
+        let rule: PermissionRule?
+        if case .always(let remembered) = answer {
+            rule = remembered
+            AgentPermissionStore.shared.add(remembered, folder: blockedScopes[id] ?? workspace ?? AgentSession.defaultDirectory, agent: author)
+        } else {
+            rule = ask.suggestion
+        }
+        if let rule, !thread.grants.contains(rule) { thread.grants.append(rule) }
+        let what = rule?.label ?? ask.subject
+        thread.followUp = Self.joined(thread.followUp, "Earlier this was blocked: \(ask.title) (\(ask.subject)). The user allowed it (\(what)); retry what failed.")
+        schedule(thread)
+    }
+
+    private static func joined(_ first: String?, _ second: String) -> String {
+        guard let first, !first.isEmpty else { return second }
+        return first + " " + second
     }
 
     // MARK: Context
@@ -544,6 +660,7 @@ final class AgentConversation: Identifiable {
     private func contextText(_ context: AgentContext, thread: AgentThread, attachedPDF: Bool = false) -> String {
         let tools = AgentTools(root: context.workingDirectory, openFile: nil) { _ in }
         var lines = ["<context>", "Working directory: \(context.workingDirectory.path)"]
+        if let workspace = context.workspaceSummary { lines.append(workspace) }
         switch context.kind {
         case .article:
             lines.append("Open tab: the Wikipedia article “\(context.title)” (\(context.articleURL?.absoluteString ?? ""))")
@@ -595,6 +712,7 @@ final class AgentConversation: Identifiable {
     /// gets its instructions here, in a new session and whenever they change.
     private func cliContextText(_ context: AgentContext, thread: AgentThread, systemPrompt: String) -> String {
         var lines = ["<context>", "Working directory: \(context.workingDirectory.path)"]
+        if let workspace = context.workspaceSummary { lines.append(workspace) }
         switch context.kind {
         case .article:
             lines.append("Open tab: the Wikipedia article “\(context.title)” (\(context.articleURL?.absoluteString ?? ""))")
@@ -692,7 +810,7 @@ final class AgentConversation: Identifiable {
                               return ChatRecord.Item(id: item.id, kind: item.kind.rawValue, text: item.text, detail: detail,
                                                      status: status.rawValue, url: item.url,
                                                      media: item.media.isEmpty ? nil : item.media.map { ChatRecord.Media(url: $0.url, kind: $0.kind.rawValue) },
-                                                     author: item.author, seq: item.seq)
+                                                     author: item.author, seq: item.seq, permission: item.permission)
                           },
                           threads: threads, participants: participants.isEmpty ? nil : participants, workspace: workspace)
     }
@@ -712,7 +830,7 @@ final class AgentConversation: Identifiable {
                             media: (saved.media ?? []).compactMap { media in
                                 AgentMedia.Kind(rawValue: media.kind).map { AgentMedia(url: media.url, kind: $0) }
                             },
-                            author: saved.author, seq: saved.seq)
+                            author: saved.author, seq: saved.seq, permission: saved.permission)
             if item.status == .running {
                 item.status = .failed
                 item.detail = "Stopped"
@@ -767,7 +885,7 @@ final class AgentConversation: Identifiable {
         if let workspace, let names = options["participants"] as? [String] {
             for profile in names.compactMap({ roster?.agent(named: $0) }) { addParticipant(profile.id, workspace: workspace) }
         }
-        let kinds: [String: Item.Kind] = ["user": .user, "assistant": .assistant, "tool": .tool, "error": .error]
+        let kinds: [String: Item.Kind] = ["user": .user, "assistant": .assistant, "tool": .tool, "error": .error, "permission": .permission]
         let folder = url.deletingLastPathComponent()
         func resolve(_ path: String) -> URL {
             path.hasPrefix("http://") || path.hasPrefix("https://") ? URL(string: path)!
@@ -783,6 +901,13 @@ final class AgentConversation: Identifiable {
             }
             if kind == .assistant, item.media.isEmpty {
                 item.media = AgentMediaParser.references(inText: text, directory: folder)
+            }
+            // A permission card: `"permission": {kind, tool, title, subject, reason, full, suggestion?}`
+            // and `"status": "running"|"done"|"failed"` (running shows its buttons).
+            if kind == .permission, let request = entry["permission"],
+               let data = try? JSONSerialization.data(withJSONObject: request) {
+                item.permission = try? JSONDecoder.permissions.decode(PermissionAsk.self, from: data)
+                item.status = (entry["status"] as? String).flatMap(Item.Status.init(rawValue:)) ?? .running
             }
             return item
         }

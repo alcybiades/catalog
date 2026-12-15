@@ -19,6 +19,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppState.migrateFromWrite()
+        // Workspaces load (and migrate from the saved session) before any window.
+        WorkspaceScripting.prepare(Array(CommandLine.arguments.dropFirst()))
         // Capture before any window exists: refreshChrome() overwrites the
         // stored session as windows come up.
         let savedWindows = AppState.defaults.array(forKey: "sessionWindows") as? [[String: Any]] ?? []
@@ -215,6 +217,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         // `--notes-mcp-info <file>` (test mode): the table tools' endpoint, for scripts.
         NoteToolScripting.run(args: args) { [weak self] in self?.keyController }
+        // `--permission-mcp-info <file>` (test mode): a permission endpoint, for scripts.
+        AgentPermissionScripting.start(args: args) { [weak self] in self?.keyController }
+        WorkspaceScripting.run(args, key: { [weak self] in self?.keyController }, all: { [weak self] in self?.controllers ?? [] })
         if let outPath = value(after: "--snapshot") {
             let delay = Double(value(after: "--snapshot-delay") ?? "") ?? 0.8
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [self] in
@@ -438,6 +443,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Flags whose next argument is a value, not a file to open.
     static let valueFlags: Set<String> = EditorScripting.valueFlags.union(NoteToolScripting.valueFlags).union(["--snapshot", "--snapshot-delay", "--wiki", "--ask", "--scroll", "--caret", "--assistant-model", "--theme", "--browse", "--view-zoom", "--view-caption", "--wiki-search", "--snapshot-frames", "--snapshot-interval", "--frame", "--transcript", "--swipe", "--resize-sweep", "--mcp-servers", "--lightbox", "--agent-sheet", "--agents-dump", "--send", "--draft", "--video-time", "--document-apps"])
         .union(TimelineHarness.valueFlags)
+        .union(AgentPermissionScripting.valueFlags)
+        .union(WorkspaceScripting.valueFlags)
 
     /// AppKit also delivers path-like launch arguments here, including flag
     /// values such as the --snapshot output path (which doesn't exist yet).
@@ -535,6 +542,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return target
         }
         let controller = makeWindow(documents: [doc], frame: NSStringFromRect(sourceFrame.offsetBy(dx: 24, dy: -24)))
+        controller.switchWorkspace(to: source.spaceID)
         // A note from the open folder keeps its sidebar, so links and
         // references resolve as they did.
         if let workspace = source.workspace, let path = doc.url?.standardizedFileURL.pathComponents,
@@ -692,6 +700,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 "current": controller.currentDocument.url?.path ?? "",
                 "frame": NSStringFromRect(window.frame),
                 "workspace": controller.workspace?.root.path ?? "",
+                "space": controller.spaceID.uuidString,
                 "sidebarCollapsed": controller.sidebarCollapsed,
                 "sidebarWidth": Double(controller.sidebarWidth),
             ]
@@ -710,6 +719,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             guard !tabs.isEmpty || !(entry["workspace"] as? String ?? "").isEmpty else { continue }
             let controller = makeWindow(frame: entry["frame"] as? String)
+            if let space = (entry["space"] as? String).flatMap(UUID.init(uuidString:)) { controller.switchWorkspace(to: space) }
             for tab in tabs {
                 if let path = tab["file"] { controller.restoreTab(url: URL(fileURLWithPath: path)) }
                 else if let title = tab["wiki"] { controller.restoreWikiTab(title: title) }

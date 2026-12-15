@@ -529,6 +529,15 @@ struct AgentInfoSheet: View {
                 NotesEditor(text: $instructions, placeholder: NewAgentSheet.descriptionPlaceholder, height: 150)
             }
             memoriesSection(profile)
+            VStack(alignment: .leading, spacing: 5) {
+                FieldLabel("Always allowed")
+                ScrollView {
+                    PermissionRulesList(folder: AgentPermissionStore.key(roster.workspace), agent: profile.id.uuidString)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(height: 74)
+                .background(WikiTheme.wash.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
             if let error {
                 Text(error)
                     .font(WikiTheme.interface(size: 11))

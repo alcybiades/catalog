@@ -31,6 +31,8 @@ struct AgentTurnRequest {
     var windowTools: AgentWindowTools? = nil
     /// Sandboxed scripting for the CLIs (nil: off, as before).
     var scripting: AgentScripting.Plan? = nil
+    /// Permission prompts and `request_access` for this run (cards in the chat).
+    var permissions: AgentPermissionRun? = nil
     /// Opens a file in a tab (the API's file tools).
     var openInTab: @MainActor (URL) -> Void
 }
@@ -56,15 +58,26 @@ struct DefaultAgentTurnRunner: AgentTurnRunner {
                 onEvent(.failure("The window's tools couldn't start: \(error.localizedDescription)"))
             }
         }
+        // Catalog's permission handler and request_access, one endpoint per run.
+        var permissions: AgentPermissionLaunch?
+        if let run = request.permissions, request.backend.isCLI {
+            do {
+                permissions = AgentPermissionLaunch(server: try await run.server(), writeFolders: run.writeFolders, domains: run.domains)
+            } catch {
+                onEvent(.failure("Catalog’s permission prompts couldn’t start: \(error.localizedDescription)"))
+            }
+        }
         switch request.backend {
         case .claudeCode(let model):
             try await ClaudeCodeRunner.run(prompt: request.prompt, model: model, sessionID: request.sessionID,
                                            directory: request.directory, extraDirectory: request.extraDirectory,
-                                           systemPrompt: request.systemPrompt, mcp: mcp, scripting: request.scripting, onEvent: onEvent)
+                                           systemPrompt: request.systemPrompt, mcp: mcp, scripting: request.scripting,
+                                           permissions: permissions, answered: { request.permissions?.answered ?? [] }, onEvent: onEvent)
         case .codex(let model):
             try await CodexRunner.run(prompt: request.prompt, model: model, sessionID: request.sessionID,
                                       directory: request.directory, extraDirectory: request.extraDirectory,
-                                      images: request.images, mcp: mcp, scripting: request.scripting, onEvent: onEvent)
+                                      images: request.images, mcp: mcp, scripting: request.scripting,
+                                      permissions: permissions, onEvent: onEvent)
         case .claudeAPI:
             guard let key = APIKeyStore.key else { throw AssistantError.needsSetup }
             try await ClaudeAPITurn.run(request, apiKey: key, mcp: mcp, onEvent: onEvent)
@@ -91,7 +104,15 @@ enum ClaudeAPITurn {
         history.append(["role": "user", "content": content])
         onEvent(.history(history))
 
-        let tools = AgentTools(root: request.directory, openFile: request.openFile, openInTab: request.openInTab)
+        var tools = AgentTools(root: request.directory, openFile: request.openFile, openInTab: request.openInTab)
+        // Paths outside the working directory ask the user, as the CLIs do; request_access too.
+        let permissions = request.permissions
+        tools.access = permissions.map(AgentToolAccess.init)
+        let accessDefinitions: [[String: Any]] = permissions == nil ? [] : [[
+            "name": "request_access",
+            "description": AgentPermissionRun.accessDefinition["description"] as? String ?? "",
+            "input_schema": AgentPermissionRun.accessDefinition["inputSchema"] as? [String: Any] ?? [:],
+        ]]
         let windowTools = request.windowTools
         let windowToolNames = Set((windowTools?.definitions ?? []).compactMap { $0["name"] as? String })
         // The MCP connector: Anthropic calls remote servers' tools itself.
@@ -100,7 +121,7 @@ enum ClaudeAPITurn {
         for round in 0..<40 {
             var toolKeys: [Int: String] = [:]
             let turn = try await ClaudeAgent.turn(apiKey: apiKey, system: request.systemPrompt, messages: history,
-                                                  tools: AgentTools.definitions + (windowTools?.definitions ?? []) + connector.toolsets,
+                                                  tools: AgentTools.definitions + accessDefinitions + (windowTools?.definitions ?? []) + connector.toolsets,
                                                   mcpServers: connector.servers) { event in
                 switch event {
                 case .blockStarted(let index, "tool_use", let name):
@@ -161,6 +182,8 @@ enum ClaudeAPITurn {
                                        summary: "Invalid tool input")
                 } else if let windowTools, windowToolNames.contains(name) {
                     outcome = await windowTools.call(name, input)
+                } else if name == "request_access", let permissions {
+                    outcome = await permissions.requestAccess(input)
                 } else {
                     outcome = await tools.run(name, input: input)
                 }
@@ -230,6 +253,13 @@ final class AgentThread {
     /// Names its scripting scratch folder, stable for the thread so the
     /// system prompt naming it doesn't change every turn.
     @ObservationIgnored let scratchName = UUID().uuidString
+    /// Access the user granted in this chat (not remembered): later turns start with it.
+    @ObservationIgnored var grants: [PermissionRule] = []
+    /// Why a turn should follow this one without the user writing: access
+    /// granted that only a new turn can use, or a blocked step to retry.
+    @ObservationIgnored var followUp: String?
+    /// What this turn already showed as blocked, so a card shows once.
+    @ObservationIgnored var blockedSubjects: Set<String> = []
 
     init(agentID: UUID?) {
         self.agentID = agentID
@@ -240,6 +270,7 @@ final class AgentThread {
         wasInterrupted = false
         turnItems = []
         activeItem = nil
+        blockedSubjects = []
     }
 
     func ended() {
@@ -349,6 +380,8 @@ enum AgentTurnPrompt {
         /// Who @mentioned it, in order.
         var mentionedBy: [String] = []
         var interrupted = false
+        /// Catalog's own note: access the user granted, a blocked step to retry.
+        var note: String? = nil
     }
 
     struct Message: Equatable {
@@ -397,6 +430,7 @@ enum AgentTurnPrompt {
             let list = names.count == 1 ? names[0] : names.dropLast().joined(separator: ", ") + " and " + names.last!
             parts.append("\(list) mentioned you.")
         }
+        if let note = reason.note { parts.append(note) }
         return parts.joined(separator: " ")
     }
 }
