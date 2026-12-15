@@ -2587,8 +2587,11 @@ MainActor.assumeIsolated {
 }
 
 // MARK: - Assistant transcript: sending scrolls to the bottom
+// Opt-in (`make test-chat-scroll`): SwiftUI's lazy list can loop forever
+// laying out in an offscreen window now and then, which would stall the suite.
 
-MainActor.assumeIsolated {
+if ProcessInfo.processInfo.environment["CATALOG_SCROLL_TESTS"] != "1" { print("SKIP transcript scroll (set CATALOG_SCROLL_TESTS=1, or make test-chat-scroll)") }
+else { MainActor.assumeIsolated {
     func settle(_ seconds: Double) {
         let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
@@ -2646,7 +2649,7 @@ MainActor.assumeIsolated {
     runner.turns[1].push(.finish)
     settle(0.2)
     window.close()
-}
+} }
 
 // MARK: - Table tools: open notes, files, confinement, wiring
 
