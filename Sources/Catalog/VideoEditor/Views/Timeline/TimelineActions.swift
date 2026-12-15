@@ -248,6 +248,8 @@ extension TimelineView: NSMenuItemValidation, NSUserInterfaceValidations {
             menu.addItem(.separator())
             item("Disable Clip", #selector(toggleClipEnabled(_:)))
             item("Link Clips", #selector(toggleLink(_:)))
+            // Answered by the editor window (nil target), absent from bare harness windows.
+            menu.addItem(withTitle: "Reveal in Finder", action: #selector(VideoEditorWindowController.revealClipsInFinder(_:)), keyEquivalent: "")
             if let track = project.track(ofClip: id) {
                 let cuts = TimelineGestures.cuts(on: track).filter { ($0.left == id || $0.right == id) && track.transition(left: $0.left, right: $0.right) == nil }
                 if !cuts.isEmpty {

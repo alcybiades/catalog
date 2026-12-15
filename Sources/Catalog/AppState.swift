@@ -13,7 +13,13 @@ enum AppState {
         #endif
     }()
 
-    private static let testID = UUID().uuidString
+    /// `CATALOG_TEST_PROFILE` (test mode) names the run's profile instead,
+    /// so a second launch can check what the first saved (`make test-workspaces`).
+    private static let testID: String = {
+        let profile = (ProcessInfo.processInfo.environment["CATALOG_TEST_PROFILE"] ?? "")
+            .filter { $0.isLetter || $0.isNumber || $0 == "-" }
+        return profile.isEmpty ? UUID().uuidString : profile
+    }()
     static let defaults: UserDefaults = {
         guard isTesting else { return .standard }
         guard let defaults = UserDefaults(suiteName: "com.grant.catalog.tests.\(testID)") else {
