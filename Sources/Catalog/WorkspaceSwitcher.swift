@@ -5,13 +5,11 @@ import SwiftUI
 // workspace editor sheet, and the Go ▸ Workspace menu (docs/workspaces.md).
 
 extension WorkspaceGroup {
-    var nsColor: NSColor {
-        let hex = Self.colors.first { $0.key == color }?.hex ?? Self.colors[0].hex
+    var nsColor: NSColor { Self.nsColor(color) }
+    static func nsColor(_ key: String) -> NSColor {
+        let hex = colors.first { $0.key == key }?.hex ?? colors[0].hex
         return NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
                        blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
-    }
-    static func nsColor(_ key: String) -> NSColor {
-        WorkspaceGroup(name: "", color: key).nsColor
     }
 }
 
@@ -114,7 +112,6 @@ struct WorkspaceSwitcherActions {
     var chooseLocal: () -> Void
     var create: () -> Void
     var edit: (UUID) -> Void
-    var addRepository: () -> Void
     var move: (UUID, Int) -> Void
     var delete: (UUID) -> Void
 }
@@ -134,7 +131,7 @@ struct WorkspaceBadge: View {
 
 /// The popover's list: Local first (always there, not editable), then every
 /// workspace (the window's one checked, each with its shortcut), then New
-/// Workspace…, and for a workspace Add Repository… and Edit Workspace….
+/// Workspace…, and for a workspace Edit Workspace….
 struct WorkspaceSwitcherMenu: View {
     let workspaces: [WorkspaceGroup]
     /// The window's workspace, or nil when it is Local.
@@ -147,7 +144,7 @@ struct WorkspaceSwitcherMenu: View {
         VStack(alignment: .leading, spacing: 0) {
             SwitcherRow(action: actions.chooseLocal) {
                 WorkspaceBadge(symbol: LocalMode.symbol, color: LocalMode.color)
-                entryTitle(LocalMode.name, detail: localFolder ?? "Folders on this Mac, in no workspace")
+                entryTitle(LocalMode.name, detail: localFolder ?? "Any folder, no workspace")
                 Spacer(minLength: 6)
                 shortcut("⌃⌘0")
                 checkmark(current == nil)
@@ -164,7 +161,7 @@ struct WorkspaceSwitcherMenu: View {
             ForEach(Array(workspaces.enumerated()), id: \.element.id) { index, workspace in
                 SwitcherRow(action: { actions.choose(workspace.id) }) {
                     WorkspaceBadge(symbol: workspace.symbol, color: workspace.color)
-                    entryTitle(workspace.name, detail: workspace.repositories.count == 1 ? "1 repository" : "\(workspace.repositories.count) repositories")
+                    entryTitle(workspace.name, detail: (workspace.root as NSString).abbreviatingWithTildeInPath)
                     Spacer(minLength: 6)
                     if index < 9 { shortcut("⌃⌘\(index + 1)") }
                     checkmark(workspace.id == current)
@@ -183,7 +180,6 @@ struct WorkspaceSwitcherMenu: View {
                 .padding(.horizontal, 6)
             footer("plus", "New Workspace…", actions.create)
             if let current {
-                footer("folder.badge.plus", "Add Repository…", actions.addRepository)
                 footer("slider.horizontal.3", "Edit Workspace…") { actions.edit(current) }
             }
         }
@@ -203,6 +199,7 @@ struct WorkspaceSwitcherMenu: View {
                 .font(WikiTheme.interface(size: 11))
                 .foregroundStyle(WikiTheme.secondary)
                 .lineLimit(1)
+                .truncationMode(.middle)
         }
     }
 
@@ -253,10 +250,12 @@ private struct SwitcherRow<Label: View>: View {
 
 // MARK: - Editing a workspace
 
-/// Name, icon and colour of a new or existing workspace, plus Delete.
+/// Name, icon and colour of a new or existing workspace (its folder shown),
+/// plus Delete.
 struct WorkspaceEditorSheet: View {
     let title: String
-    let canDelete: Bool
+    /// The workspace's root folder.
+    let folder: String
     @State var name: String
     @State var symbol: String
     @State var color: String
@@ -268,9 +267,17 @@ struct WorkspaceEditorSheet: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
                 WorkspaceBadge(symbol: symbol, color: color, size: 32)
-                Text(title)
-                    .font(WikiTheme.interface(size: 15, weight: .semibold))
-                    .foregroundStyle(WikiTheme.foreground)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(WikiTheme.interface(size: 15, weight: .semibold))
+                        .foregroundStyle(WikiTheme.foreground)
+                    Label((folder as NSString).abbreviatingWithTildeInPath, systemImage: "folder")
+                        .font(WikiTheme.interface(size: 11))
+                        .foregroundStyle(WikiTheme.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                        .help(folder)
+                }
             }
             TextField("Name", text: $name)
                 .textFieldStyle(.roundedBorder)
@@ -303,7 +310,7 @@ struct WorkspaceEditorSheet: View {
             }
             HStack {
                 if let delete {
-                    Button("Delete Workspace…", role: .destructive, action: delete).disabled(!canDelete)
+                    Button("Delete Workspace…", role: .destructive, action: delete)
                 }
                 Spacer()
                 Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
@@ -353,7 +360,5 @@ final class WorkspaceMenu: NSObject {
         }
         menu.addItem(.separator())
         menu.addItem(withTitle: "New Workspace…", action: #selector(EditorWindowController.newWorkspace(_:)), keyEquivalent: "")
-        menu.addItem(withTitle: "Edit Workspace…", action: #selector(EditorWindowController.editWorkspace(_:)), keyEquivalent: "")
-        menu.addItem(withTitle: "Add Repository…", action: #selector(EditorWindowController.addRepository(_:)), keyEquivalent: "")
-    }
+        menu.addItem(withTitle: "Edit Workspace…", action: #selector(EditorWindowController.editWorkspace(_:)), keyEquivalent: "")    }
 }

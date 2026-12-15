@@ -29,23 +29,21 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
     /// Close, minimize and zoom, on the tab row ahead of the sidebar toggle.
     private var trafficLights: TrafficLights!
     private var sidebarAnimationID: UUID?
-    /// The repository the window works in: its file index, which agents,
-    /// links and the @ picker key on (see `EditorWindowController+Workspaces`).
-    /// Without one (single-file mode) the assistant is the generic one.
+    /// The folder the window works in (its workspace's root, or its Local
+    /// folder): its file index, which links and the @ picker key on (see
+    /// `EditorWindowController+Workspaces`). Without one (single-file mode)
+    /// the assistant is the generic one.
     var workspace: Workspace?
-    /// The window's workspace (a `WorkspaceGroup` of repositories), or nil
-    /// for Local: a plain folder (`localFolder`) or none, as before workspaces.
+    /// The window's workspace (a `WorkspaceGroup`: one root directory), or
+    /// nil for Local: a plain folder (`localFolder`) or none, as before workspaces.
     var spaceID: UUID? = WorkspaceGroupStore.shared.current?.id
     /// The folder a Local window has open, if any.
     var localFolder: URL?
-    /// Per workspace, the repository this window last worked in.
-    var activeRepositoryBySpace: [UUID: URL] = [:]
-    /// File indexes of the workspace's repositories, by path; `workspace`
-    /// is one of them.
+    /// File indexes by folder path; `workspace` is one of them.
     var repositoryIndexes: [String: Workspace] = [:]
-    /// The workspace's repositories found on disk, in order.
-    var resolvedRepositories: [(repository: Repository, url: URL)] = []
-    /// The document the window last followed into its repository.
+    /// The window's workspace root found on disk (nil when Local or missing).
+    var spaceRoot: URL?
+    /// The document the window last followed into its folder.
     var followedDocument: ObjectIdentifier?
     var loadedQuickOpenPanel: QuickOpenPanel?
     weak var workspacePopover: NSPopover?
@@ -1147,13 +1145,11 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         for doc in documents where doc.kind == .markdown { syncFromDisk(doc) }
     }
 
-    /// Stops working in a repository (it stays in the workspace); a Local
-    /// window goes back to listing ~/Documents, as before workspaces.
+    /// Closes the window's folder: it goes back to listing ~/Documents, as
+    /// before workspaces (a workspace window goes Local to do so).
     @objc func closeFolder(_ sender: Any?) {
-        if spaceID == nil, localFolder != nil {
-            localFolder = nil
-            reloadRepositories()
-        }
+        localFolder = nil
+        if spaceID != nil { switchWorkspace(to: nil) } else { reloadRepositories() }
         activateRepository(nil)
         updateSidebar()
         refreshChrome()
@@ -1289,6 +1285,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         if forceNewTab {
             if focus(url: url) { return true }
         } else if let app, app.focusExisting(url: url) { return true }
+        // A file inside a workspace's root brings the window into it.
+        switchToWorkspace(holding: url)
         if kind != .markdown {
             app?.addRecentFile(url)
             place(Document(url: url), replacingPlaceholder: !forceNewTab)
@@ -1869,10 +1867,10 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
             guard let self else { return AgentContext(kind: .other, title: "", workingDirectory: AgentSession.defaultDirectory) }
             var context = self.agentContext(includingText: true)
             // The table tools, for any note in reach of this window's runs.
-            context.workspaceRoot = self.workspace?.root
-            // The repositories of this window's workspace, and no other's.
+            context.workspaceRoot = self.agentFolder
+            // This window's workspace and its root, and no other's.
             context.workspaceSummary = self.agentWorkspaceSummary()
-            context.workspaceRepositories = self.resolvedRepositories.map(\.url)
+            context.workspaceRepositories = self.spaceRoot.map { [$0] } ?? []
             // A CSV or TSV tab is a table the tools edit too.
             let kind = self.currentDocument.kind
             let note = (kind == .markdown || kind == .spreadsheet) && !self.isFromAnotherWorkspace(self.currentDocument.url) ? self.currentDocument : nil
@@ -2030,7 +2028,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
     /// the open folder, else ~/Documents.
     private func agentContext(includingText: Bool) -> AgentContext {
         let doc = currentDocument
-        let directory = workspace?.root ?? AgentSession.defaultDirectory
+        let directory = agentFolder ?? AgentSession.defaultDirectory
         // A tab left open from another workspace stays private to it.
         if isFromAnotherWorkspace(doc.url) {
             return AgentContext(kind: .other, title: "a tab from another workspace", workingDirectory: directory)
@@ -2075,7 +2073,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         if agent.contextLabel != context.label { agent.contextLabel = context.label }
         if agent.contextKind != context.kind { agent.contextKind = context.kind }
         if agent.workingDirectory != context.workingDirectory { agent.workingDirectory = context.workingDirectory }
-        if agent.workspaceRoot != workspace?.root { agent.workspaceRoot = workspace?.root }
+        let folder = agentFolder
+        if agent.workspaceRoot != folder { agent.workspaceRoot = folder }
     }
 
     // MARK: - Live reload
@@ -2503,7 +2502,7 @@ extension EditorWindowController: NSMenuItemValidation {
             return true
         case #selector(closeFolder(_:)):
             return workspace != nil
-        case #selector(editWorkspace(_:)), #selector(addRepository(_:)), #selector(switchWorkspace(_:)), #selector(switchToLocal(_:)):
+        case #selector(editWorkspace(_:)), #selector(switchWorkspace(_:)), #selector(switchToLocal(_:)):
             return validateWorkspaceItem(item)
         case #selector(saveDocument(_:)), #selector(saveDocumentAs(_:)):
             return currentDocument.kind == .markdown

@@ -1,209 +1,188 @@
-# Local mode, workspaces and repositories
+# Local mode and workspaces
 
 Catalog has two ways a window can work:
 
-- **Local** (the default): no workspace. Open any folder, or a single
-  file, and the window works in it exactly as Catalog did before
-  workspaces existed. Nothing is created, migrated or remembered beyond
-  the session and the recent files.
-- **A workspace**: a named, ordered list of **repositories** (folders) with
-  an icon and a colour, for shared, collaborative file systems. Today a
-  workspace is local and per device; later one may be bound to a
-  cloud-managed store. Workspaces are opt-in: nobody gets one without
-  making it.
+- **Local** (the default): no workspace. Open any folder or a single file,
+  and the window works in it exactly as Catalog did before workspaces
+  existed. Nothing is created or remembered beyond the session and the
+  recent files.
+- **A workspace**: **one root directory**, made on purpose, with a name, an
+  icon and a colour, like a git repository. Later, making a workspace will
+  replicate that directory to a cloud store for other devices and
+  collaborators (not built yet, and not git-based). Everything inside the
+  root belongs to the workspace; nothing outside it does.
 
-A repository is just a folder; it may or may not be a git repository.
-Agents and their memory belong to the folder (`<folder>/agent-memories`),
-whether the window shows it Local or as a workspace's repository.
+Workspaces are opt-in: nobody gets one without making it.
 
 ## Local mode
 
-- A window with `spaceID == nil` is Local. The switcher and Go ▸ Workspace
+- A window with `spaceID == nil` is Local; the switcher and Go ▸ Workspace
   call it "Local".
 - The sidebar shows the opened folder's tree (`localFolder`), or lists
-  `~/Documents` when no folder is open, as before workspaces.
-- The opened folder is the **active repository**: agents, chats, the agent
-  picker, the @ picker, wiki links and the icon browser work in it.
-- Quick Open (⌘P) searches that folder.
-- Agents' `<context>` block lists no workspace.
+  `~/Documents` when no folder is open.
+- The opened folder is where agents, chats, the agent picker, the @ picker,
+  wiki links, the icon browser and Quick Open (⌘P) work. Agents'
+  `<context>` lists no workspace.
 - Close Folder returns the sidebar to `~/Documents`.
-- Single-file mode is unchanged: a file outside the window's folder opens
-  with no change to the sidebar or the active repository; with no folder
-  open it has no active repository and the generic assistant.
+- Single-file mode is unchanged.
 - The session saves a Local window with `"space": ""` and its folder in
-  `"workspace"`; relaunching restores it Local on that folder.
+  `"workspace"`; relaunching restores it.
 
-## Opening a folder
+## Workspaces
 
-Open Folder…, a dropped folder, a folder on the command line, Open Recent
-and a restored session all go through `showFolder`. **Opening a folder
-never adds it to a workspace.**
+- **New Workspace…** (switcher, Go ▸ Workspace) asks for the root: choose
+  an existing directory or create one with New Folder in the panel. The
+  sheet then takes a name (the folder's name by default), an icon and a
+  colour, and the window switches to the new workspace.
+- **A directory backs at most one workspace, and roots never nest.** A
+  folder that is already a root, sits inside one, or contains one is
+  refused with a message naming the workspace (`WorkspaceRootError`).
+  Symlinks are resolved, so an alias of a root counts as that root.
+- A window in a workspace shows the **root's tree** in the sidebar (one
+  root row, as a Local folder has; no repository rows). Quick Open, the @
+  picker and wiki links work in the root.
+- Agents' `<context>` names the workspace and its root folder (and says
+  when the folder is missing). Nothing about other workspaces.
+- **Agent folder.** Agents, their memory, chats and permissions still live
+  in a folder's `agent-memories/`. In a workspace the window's agents are
+  those of the nearest folder above the current tab's file (up to the
+  root) that has `agent-memories/`; otherwise the root's
+  (`EditorWindowController.agentFolder`). So a sub-project with its own
+  agents keeps them, and the rest of the workspace shares the root's.
+- **Missing root.** The root is resolved by path, then by its Finder
+  bookmark (which follows a move or rename on the same volume; the new
+  path is remembered). If neither finds it, the sidebar shows the
+  workspace dimmed with **Locate…** and **Delete Workspace…**; Locate
+  applies the same rules as a new root.
+- Edit Workspace… changes the name, icon and colour (and shows the root).
+  Deleting a workspace only forgets it: its folder, files, agents and
+  chats stay. Any workspace can be deleted, the last one too; windows
+  showing it go Local on the folder they were working in.
+- Close Folder in a workspace window leaves the workspace (the window goes
+  Local, listing `~/Documents`).
 
-| The window shows | The folder | Result |
-|---|---|---|
-| Local | any | opens Local in this window (replacing its folder) |
-| a workspace | is one of its repositories | that repository becomes active |
-| a workspace | anything else (even another workspace's repository) | the window switches to Local, in place, on the folder; tabs stay |
+## Opening folders and files
 
-Switching in place (rather than opening a new window) is what Open Folder
-did before workspaces: it replaced the window's folder. The window doesn't
-jump to another workspace that holds the folder; switch there explicitly.
-The switch makes Local where new windows open, like any switch.
+Open Folder…, a dropped folder or file, the command line, Open Recent and a
+restored session never make or change a workspace.
 
-A folder joins a workspace only through **Add Repository…** (Go ▸
-Workspace, or the switcher), which needs a workspace window.
+| What is opened | Result |
+|---|---|
+| a folder or file inside a workspace's root (the root itself included) | the window switches to that workspace; a folder inside the root is revealed in the sidebar |
+| any other folder | the window opens it Local, in place (switching to Local if it showed a workspace); tabs stay |
+| any other file | opens as before (single-file mode, or inside the Local folder) |
+
+A file already open in another window is focused there instead, as before.
+
+A tab whose file is inside a workspace's root other than the window's own
+(e.g. left open across a switch) stays visible but is withheld from agents
+("a tab from another workspace"). With no workspaces this never applies.
 
 ## Naming (debt)
 
 The older class `Workspace` (`Workspace.swift`) means *one open folder's
-file index and watcher*. Renaming it touches most of the app, so the
-newer concepts use distinct names in code:
+file index and watcher*. Renaming it touches most of the app, so:
 
 | UI          | Code                                   |
 |-------------|----------------------------------------|
 | Local       | `spaceID == nil`, `localFolder`, `LocalMode` |
-| Workspace   | `WorkspaceGroup` (`WorkspaceGroups.swift`) |
-| Repository  | `Repository`                           |
+| Workspace   | `WorkspaceGroup` (`WorkspaceGroups.swift`), its `root` |
 | (none)      | `Workspace`: a folder's file index     |
 
-`EditorWindowController.workspace` is the *active repository's* index (in a
-Local window, the open folder's); `spaceID` is the window's workspace, nil
-for Local; `searchRoots` is what the window searches (the workspace's
-repositories found on disk, or the Local folder). Agent code still says
-"workspace" for the repository folder (`AgentSession.workspaceRoot`,
-`AgentConversation.workspace`). A later rename could be `Workspace` →
-`FolderIndex` and `WorkspaceGroup` → `Workspace`.
+`EditorWindowController.workspace` is the index of the folder the window
+works in (its workspace's root, or its Local folder); `spaceRoot` is the
+workspace's root found on disk; `searchRoots` what Quick Open searches.
+Some internals still say "repository" (`SidebarRepository`,
+`repositoryIndex`, `AgentContext.workspaceRepositories`, which now holds
+the root); agent code says "workspace" for its folder
+(`AgentSession.workspaceRoot`).
 
 ## Model and storage
 
 ```
-WorkspaceLibrary { version: 2, workspaces: [WorkspaceGroup], current: UUID? }   // current nil: Local
-WorkspaceGroup   { id: UUID, name, symbol (SF Symbol), color (key), repositories: [Repository] }
-Repository       { id: UUID, path, bookmark: Data?, customName: String? }
+WorkspaceLibrary { version: 3, workspaces: [WorkspaceGroup], current: UUID? }   // current nil: Local
+WorkspaceGroup   { id: UUID, name, symbol (SF Symbol), color (key), root: path, rootBookmark: Data? }
 ```
 
 - Stored as JSON in the app's preferences (`workspaceGroups`), so per
-  device. Test mode uses the run's isolated preferences. With no
-  workspaces made, nothing is stored.
-- `id`s are stable across renames, moves and reorders, ready for sync and
-  per-workspace invites later. Decoding ignores fields it doesn't know, so
-  a later version can add, say, a remote binding to `WorkspaceGroup`
-  without breaking this one. A cloud-backed workspace would likely make
-  `Repository.path` a local mirror or cache rather than the source; nothing
-  else in the model assumes a workspace lives on this disk.
-- A repository keeps its last path and a Finder bookmark. `resolve` tries
-  the path, then the bookmark (which follows moves and renames on the same
-  volume) and remembers the new path. A folder that can't be found is
-  listed dimmed with Locate… and Remove; nothing fails.
-- Removing a repository or a workspace only edits the list. Files, agents
-  (`agent-memories/`) and chats stay. Any workspace can be deleted, the
-  last one too; windows showing it go Local on the folder they were
-  working in.
-- A folder may be in more than one workspace (a separate repository id in
-  each), and may be opened Local at the same time. Its agents are shared,
-  since they live in the folder.
+  device. Test mode uses the run's isolated preferences. With no workspace
+  made, nothing is stored.
+- `id`s are stable across renames and moves. Decoding ignores fields it
+  doesn't know, so a remote binding can be added to `WorkspaceGroup`
+  later without breaking this version.
 
-**Migration (version 1 → 2).** Version 1 (the first workspaces release)
-made a "Personal" workspace on first launch from the session's and recent
-files' folders, and Open Folder added folders to it. Version 2 makes no
-workspace on first launch. When it reads a version 1 library:
+**Migration.** Versions 1 and 2 stored workspaces as lists of
+repositories (`LegacyWorkspaceLibrary`); they are read once, upgraded and
+saved as version 3. Files, agents and chats are never touched.
 
-- If it holds exactly one workspace and that looks like the untouched
-  auto-migration (named "Personal", symbol `house`, colour `blue`), it is
-  dissolved: the library becomes empty, windows that showed it restore
-  Local on the folder they had active (their saved `space` no longer
-  resolves), and its repositories' folders are appended to the recent
-  files (after the existing ones, without duplicates), so Open Recent still
-  reaches them.
-- Any other library (renamed, recoloured or re-iconed Personal, or more
-  than one workspace) is kept unchanged, and its windows keep their
-  workspace. A kept library without a current workspace keeps opening its
-  first, as version 1 did.
-- Files, agents and chats are never touched.
-
-## Windows
-
-- Each window shows Local or one workspace (`spaceID`), saved in the
-  session (`"space"` per window, empty for Local) and restored on
-  relaunch. A saved workspace that no longer exists restores Local. New
-  windows open in whatever was used last (`current`, nil for Local).
-  Moving a tab to a new window keeps its workspace (or Local folder).
-- In a workspace, the **active repository** is the one the window works
-  in: the current tab's file's repository; else the last opened, expanded
-  or chosen. It is what agents, chats, the agent picker, wiki-link
-  resolution, the @ picker and the icon browser key on, exactly as the
-  open folder was (and is, Local).
-- Close Folder stops working in a repository (it stays listed); Local, it
-  closes the folder.
-- A workspace without repositories lists `~/Documents` in the sidebar.
-- Switching keeps the window's tabs. Each workspace remembers the
-  repository the window last used there; Local remembers its folder.
-- A tab whose file is in a workspace's repository, and in none of the
-  window's own (its workspace's repositories, or its Local folder), stays
-  visible but is withheld from agents (it reads as "a tab from another
-  workspace"). With no workspaces at all this never applies.
+- Version 1: a library holding only the untouched auto-made "Personal"
+  (name "Personal", `house`, `blue`) is dissolved. A kept version 1
+  library without a current workspace keeps opening its first.
+- Version 2 (and what is left of version 1): a workspace with exactly one
+  repository keeps it as its root, with its id, name, icon and colour. One
+  with no repositories or several can't be one directory and is
+  dissolved, and so is one whose folder is, holds or sits inside the root
+  of an earlier workspace in the list.
+- Dissolving: the workspace is dropped; its folders are appended to the
+  recent files (after the existing ones, without duplicates) so Open
+  Recent still reaches them; windows that showed it restore Local on the
+  folder they had active (their saved `space` no longer resolves); if it
+  was current, new windows open Local.
 
 ## UI
 
 - The sidebar's switcher (badge, name, chevron) sits under the window
-  controls. **With no workspaces it is hidden** and the sidebar is exactly
-  as before workspaces; New Workspace… stays in Go ▸ Workspace. Once a
-  workspace exists the switcher shows, reading "Local" (grey laptop badge)
-  in a Local window.
+  controls. With no workspaces it is hidden and the sidebar is exactly as
+  before workspaces; New Workspace… stays in Go ▸ Workspace.
 - The popover lists Local first (always there, its folder's name beneath,
-  ⌃⌘0, no context menu), then "Workspaces" (⌃⌘1…9 hints, a row's context
-  menu edits, moves or deletes it), then New Workspace…, and in a
-  workspace window Add Repository… and Edit Workspace….
-- Beneath it, the workspace's repositories, each expandable to its file
-  tree; the active one is bold when there are several. A repository row's
-  menu: Rename Repository…, Move Up/Down, Reveal in Finder, Remove from
-  Workspace… (and Locate… when missing). A Local folder's row has none.
+  ⌃⌘0, no context menu), then "Workspaces" (each with its root beneath and
+  ⌃⌘1…9; a row's context menu edits, moves or deletes it), then New
+  Workspace…, and in a workspace window Edit Workspace….
 - Go ▸ Workspace: Local (⌃⌘0), the workspaces (⌃⌘1…9), the window's one
-  checked; New Workspace…; Edit Workspace… and Add Repository… (disabled
-  in a Local window). Go ▸ Quick Open… (⌘P).
+  checked; New Workspace…; Edit Workspace… (disabled in a Local window).
+  Go ▸ Quick Open… (⌘P).
 
 ## Scoping
 
 | Feature | Local window | Workspace window |
 |---|---|---|
-| Quick Open (⌘P) | the open folder | every repository of the workspace |
-| @ picker | the open folder | active repository first, then the workspace's others (`Repo/path`) |
-| Icon browser, wiki links | the open folder | active repository |
-| Agents, memory, chats, permissions, scripting sandbox | the folder | the repository folder |
-| Agent context | lists no workspace | lists the window's workspace and its repositories (paths, current marked), never another's |
+| Sidebar | the open folder (or `~/Documents`) | the root's tree |
+| Quick Open (⌘P), @ picker, wiki links, icon browser | the open folder | the root |
+| Agents, memory, chats, permissions, scripting sandbox | the open folder | the nearest folder with `agent-memories/` above the tab's file, else the root |
+| Agent context | lists no workspace | names the workspace and its root, never another |
 
-An agent whose repository is not in the window's workspace (a chat started
-elsewhere) gets neither the workspace list nor a tab that belongs only to
-other workspaces (`AgentContext.scope(toRepository:)`).
+An agent living in a folder outside the window's workspace (a chat started
+elsewhere) gets neither the workspace line nor a tab inside a workspace
+its folder isn't in (`AgentContext.scope(toRepository:)`).
 
 ## Testing
 
-- `make test` runs `Support/WorkspaceGroupTests` (model, persistence, no
-  workspace on first launch, the version 1 → 2 upgrade in each case,
-  moved/renamed/missing folders, deleting the last workspace) and the
-  workspace suite's "local", "open folder", "menu" and "workspaces"
-  checks (a Local window's sidebar, Quick Open, @ picker and agent
-  context; Open Folder never changing a workspace; switching; scoping;
-  single-file mode; deleting the window's workspace).
+- `make test` runs `Support/WorkspaceGroupTests` (no workspace on first
+  launch; creating, naming, refusing a taken, nested or containing root or
+  a file; moved, renamed, missing and located roots; the version 1 and 2
+  upgrades in each case; deleting the last workspace) and the workspace
+  suite's "local", "workspace", "open", "agents", "missing" and "delete"
+  checks (a Local window; a workspace window's sidebar, Quick Open, @
+  picker, agent context and agent folder; opening into workspaces; a
+  missing root's row; single-file mode).
 - `make test-workspaces` builds the app and drives test-mode instances with
   a temporary HOME and preferences home (`CATALOG_TEST_PROFILE` shares one
   profile across launches): two workspaces from a fixture, switching,
-  Quick Open scoping and relaunch restore; a command-line folder opening
-  Local with no workspace gaining it, and its restore; the version 1
-  upgrade, dissolving an untouched Personal (window restored Local, other
-  folder in the recent files) and keeping a renamed one, each in its own
-  profile. `WORKSPACES_ARGS="--snapshots dir"` also captures the switcher
-  (Local and two workspaces) in light and dark, and a Local window with no
-  workspaces.
+  scoping and relaunch restore; a folder in no workspace opening Local and
+  its restore; a file inside a root bringing the window into its
+  workspace; a version 2 library upgraded against a saved session (own
+  profile). `WORKSPACES_ARGS="--snapshots dir"` also captures the switcher
+  and a workspace window in light and dark.
 - Flags (test mode, `WorkspaceScripting`): `--workspace-fixture file.json`
-  (`[{"name", "symbol"?, "color"?, "repositories": [path]}]`, the first
-  current), `--workspace-library-version N` (marks the saved library as
-  version N before it loads, to exercise the upgrade), `--switch-workspace
+  (`[{"name", "symbol"?, "color"?, "root": path}]`, the first current; the
+  older `"repositories": [path]` with one path is read as the root),
+  `--workspace-library-json file.json` (stores that JSON as the saved
+  library before it loads, to exercise an upgrade), `--switch-workspace
   "Name"` (`Local` for none), `--workspace-switcher` (opens the popover;
   snapshots save it as `path-child1.png`), `--quick-open "query"`,
-  `--workspaces-dump file.json` (`--workspaces-dump-delay s`; workspaces,
-  library version, recent files, and per window its workspace or Local,
-  Local folder, switcher shown, active repository, sidebar rows, Quick
-  Open results and agent context line) and `--quit-after s`.
-  `CATALOG_TEST_PROFILE=name` gives a test-mode run a named, reusable
-  profile instead of a fresh one.
+  `--workspaces-dump file.json` (`--workspaces-dump-delay s`; workspaces
+  with root and missing flag, library version, recent files, and per
+  window its workspace or Local, Local folder, folder, agent folder,
+  switcher shown, sidebar rows, tabs, Quick Open results and agent context
+  line) and `--quit-after s`. `CATALOG_TEST_PROFILE=name` gives a
+  test-mode run a named, reusable profile instead of a fresh one.
