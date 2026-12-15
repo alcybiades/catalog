@@ -162,6 +162,7 @@
   budgets in `docs/video-editor.md`; `.build/tests/editor-benchmark
   --fixtures <folder>` only writes the fixture project (`Benchmark.cve`,
   fixed clip ids such as `clip-v2-overlay`) for UI checks.
+- `make test-chat-scroll` runs the workspace suite with `CATALOG_SCROLL_TESTS=1`, adding the agent chat's scroll checks (send jumps to the bottom, streaming doesn't yank a reader); they're off in `make test` because SwiftUI's lazy list occasionally loops forever laying out in an offscreen window (about 1 run in 8–25), so the target kills the run after 10 minutes.
 - The assistant's table tools and scripting sandbox (`docs/agent-tables.md`):
   `--notes-mcp-info <file>` (test mode) writes, once the note window is up,
   the table tools' MCP endpoint for its runs (`url`, `port`, `token`,

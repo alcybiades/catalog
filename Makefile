@@ -78,6 +78,15 @@ test-editor-mcp: app
 	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/editor-mcp-test $(filter-out Sources/Catalog/main.swift,$(SOURCES)) Support/VideoTests/FixtureMedia.swift Support/EditorMCPTest/main.swift
 	@.build/tests/editor-mcp-test $(EDITOR_MCP_ARGS)
 
+# The agent chat's scroll checks (off in `make test`): the workspace suite
+# with CATALOG_SCROLL_TESTS=1, killed after 10 minutes so a SwiftUI layout hang fails.
+.PHONY: test-chat-scroll
+test-chat-scroll:
+	@mkdir -p .build/tests
+	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/workspace $(filter-out Sources/Catalog/main.swift,$(SOURCES)) \
+		Support/TestFixtures/MediaFixtures.swift Support/TestFixtures/DocumentFixtures.swift Support/ModelFixtures.swift Support/WorkspaceTests/main.swift Support/WorkspaceTests/AudioTests.swift
+	@CATALOG_SCROLL_TESTS=1 perl -e 'alarm 600; exec @ARGV' .build/tests/workspace
+
 # The assistant's table tools end to end: builds the app, launches it in
 # test mode on a generated 22-table note and drives its MCP server with curl.
 test-table-mcp: app
