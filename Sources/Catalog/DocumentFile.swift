@@ -3,7 +3,9 @@ import Compression
 import PDFKit
 import QuickLookThumbnailing
 
-/// Word and Pages documents, shown read-only: what Catalog recognises, how
+/// Word, Pages, Numbers and Excel documents, shown read-only (Excel
+/// workbooks Catalog can read go to its own grid instead, `SpreadsheetPane`,
+/// and come here only when it can't): what Catalog recognises, how
 /// a file is checked before Quick Look renders it, the fallbacks when it
 /// can't (a Pages file's embedded preview, a Word file's text through
 /// `NSAttributedString`), its text for search and the assistant, its
@@ -17,11 +19,19 @@ enum DocumentFormat: String, CaseIterable {
     case wordLegacy
     /// Pages: a zip (`Index/*.iwa`) since Pages 5, or a package folder.
     case pages
+    /// Numbers: stored as Pages is.
+    case numbers
+    /// Excel: Office Open XML (`.xlsx`, `.xlsm`) or Excel 97–2004 (`.xls`, OLE).
+    case excel
 
     static let extensions: [String: DocumentFormat] = [
         "docx": .word, "docm": .word, "dotx": .word,
         "doc": .wordLegacy, "pages": .pages,
+        "numbers": .numbers, "xlsx": .excel, "xlsm": .excel, "xls": .excel,
     ]
+
+    /// Pages and Numbers, which share iWork's file layout.
+    var isIWork: Bool { self == .pages || self == .numbers }
 
     init?(url: URL) {
         guard let format = Self.extensions[url.pathExtension.lowercased()] else { return nil }
@@ -33,6 +43,8 @@ enum DocumentFormat: String, CaseIterable {
         case .word: "Word document"
         case .wordLegacy: "Word 97–2004 document"
         case .pages: "Pages document"
+        case .numbers: "Numbers spreadsheet"
+        case .excel: "Excel workbook"
         }
     }
 
@@ -41,6 +53,8 @@ enum DocumentFormat: String, CaseIterable {
         switch self {
         case .word, .wordLegacy: "Word"
         case .pages: "Pages"
+        case .numbers: "Numbers"
+        case .excel: "Excel"
         }
     }
 }
@@ -48,10 +62,10 @@ enum DocumentFormat: String, CaseIterable {
 enum DocumentFile {
     static func isDocument(_ url: URL) -> Bool { DocumentFormat(url: url) != nil }
 
-    /// A Pages package folder (an older or "package" save), which lists as
-    /// a file rather than a folder.
+    /// A Pages or Numbers package folder (an older or "package" save),
+    /// which lists as a file rather than a folder.
     static func isPackage(_ url: URL) -> Bool {
-        DocumentFormat(url: url) == .pages
+        DocumentFormat(url: url)?.isIWork == true
             && (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
     }
 
@@ -80,6 +94,8 @@ enum DocumentFile {
             case .missing: "The file is no longer there."
             case .unreadable: "Catalog doesn’t have permission to read it."
             case .damaged(.pages): "It may be damaged, or saved in a Pages format macOS can’t preview."
+            case .damaged(.numbers): "It may be damaged, or saved in a Numbers format macOS can’t preview."
+            case .damaged(.excel): "It may be damaged, or not really an Excel workbook."
             case .damaged: "It may be damaged, or not really a Word document."
             }
         }
@@ -100,10 +116,13 @@ enum DocumentFile {
         case .wordLegacy:
             if quickLook, isCompoundFile(url) { return .success(.quickLook) }
             return attributedText(url) != nil ? .success(.text) : .failure(.damaged(format))
-        case .pages:
+        case .pages, .numbers:
             let entries = pagesEntries(url, isDirectory: isDirectory.boolValue)
             if quickLook, let entries, entries.contains(where: Self.isPagesBody) { return .success(.quickLook) }
             if let preview = embeddedPreview(url) { return .success(preview) }
+            return .failure(.damaged(format))
+        case .excel:
+            if quickLook, isCompoundFile(url) || ZipArchive(url: url)?.contains("xl/workbook.xml") == true { return .success(.quickLook) }
             return .failure(.damaged(format))
         }
     }
@@ -137,10 +156,11 @@ enum DocumentFile {
         return ZipArchive(url: url)?.data(name)
     }
 
-    /// The preview Pages embeds: `QuickLook/Preview.pdf` (iWork '09, every
-    /// page), else `preview.jpg` or `QuickLook/Thumbnail.jpg` (the first page).
+    /// The preview Pages (and Numbers) embeds: `QuickLook/Preview.pdf`
+    /// (iWork '09, every page), else `preview.jpg` or
+    /// `QuickLook/Thumbnail.jpg` (the first page).
     static func embeddedPreview(_ url: URL) -> Rendering? {
-        guard DocumentFormat(url: url) == .pages else { return nil }
+        guard DocumentFormat(url: url)?.isIWork == true else { return nil }
         if let pdf = pagesEntry(url, named: "QuickLook/Preview.pdf"), pdf.prefix(1024).range(of: Data("%PDF".utf8)) != nil,
            PDFDocument(data: pdf)?.pageCount ?? 0 > 0 {
             return .embeddedPDF(pdf)
@@ -170,7 +190,7 @@ enum DocumentFile {
     /// and RTF or HTML saved as `.doc`). Off the main thread; nil when it
     /// can't be read.
     static func attributedText(_ url: URL) -> NSAttributedString? {
-        guard let format = DocumentFormat(url: url), format != .pages,
+        guard let format = DocumentFormat(url: url), format == .word || format == .wordLegacy,
               let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber,
               size.intValue <= textByteLimit, let data = try? Data(contentsOf: url) else { return nil }
         var types: [NSAttributedString.DocumentType] = []
@@ -195,10 +215,10 @@ enum DocumentFile {
         switch DocumentFormat(url: url) {
         case .word?, .wordLegacy?:
             return attributedText(url)?.string
-        case .pages?:
+        case .pages?, .numbers?:
             if case .embeddedPDF(let data)? = embeddedPreview(url) { return PDFDocument(data: data)?.string }
             return nil
-        case nil:
+        case .excel?, nil:
             return nil
         }
     }
@@ -319,6 +339,8 @@ struct DocumentApp: Equatable {
 enum DocumentApps {
     static let pagesID = "com.apple.iWork.Pages"
     static let wordID = "com.microsoft.Word"
+    static let numbersID = "com.apple.iWork.Numbers"
+    static let excelID = "com.microsoft.Excel"
 
     /// Finds an installed app by bundle identifier (tests and test-mode
     /// launches substitute their own).
@@ -334,6 +356,10 @@ enum DocumentApps {
         let wanted: [(String, String)] = switch format {
         case .pages?: [(pagesID, "Pages")]
         case .word?, .wordLegacy?: [(wordID, "Word"), (pagesID, "Pages")]
+        case .numbers?: [(numbersID, "Numbers")]
+        case .excel?: [(excelID, "Excel"), (numbersID, "Numbers")]
+        // CSV and TSV: Numbers first, it's always there.
+        case nil where ["csv", "tsv"].contains(url.pathExtension.lowercased()): [(numbersID, "Numbers"), (excelID, "Excel")]
         case nil: []
         }
         for (id, name) in wanted {

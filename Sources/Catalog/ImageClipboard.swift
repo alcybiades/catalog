@@ -78,6 +78,7 @@ enum ImageClipboard {
         case .video: add("Copy Video", #selector(MediaActions.copyImage(_:)))
         case .audio: add("Copy Audio", #selector(MediaActions.copyImage(_:)))
         case .document: add("Copy Document", #selector(MediaActions.copyImage(_:)))
+        case .spreadsheet: add("Copy Spreadsheet", #selector(MediaActions.copyImage(_:)))
         default: break
         }
         add("Copy as Embedded Quote", #selector(MediaActions.copyQuote(_:)))

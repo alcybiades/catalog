@@ -120,7 +120,8 @@ sidebar are told.
 
 **Paths**: only inside the run's working directory and the open note's
 folder (the same boundary as the agent's file tools), after resolving
-symlinks; `..` can't escape; only Markdown/text notes.
+symlinks; `..` can't escape; only Markdown/text notes — and CSV/TSV files
+(edited) and Excel workbooks (read only), see `docs/spreadsheets.md`.
 
 ### Wiring
 

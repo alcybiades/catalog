@@ -451,6 +451,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         .union(ProHandoff.valueFlags)
         .union(AgentPermissionScripting.valueFlags)
         .union(WorkspaceScripting.valueFlags)
+        .union(SpreadsheetPane.valueFlags)
 
     /// AppKit also delivers path-like launch arguments here, including flag
     /// values such as the --snapshot output path (which doesn't exist yet).

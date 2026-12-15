@@ -28,6 +28,7 @@ test:
 		Sources/Catalog/Model3D.swift \
 		Sources/Catalog/GLTF.swift \
 		Sources/Catalog/DocumentFile.swift \
+		Sources/Catalog/Spreadsheet.swift \
 		Sources/Catalog/EmbeddedQuote.swift \
 		Sources/Catalog/ImageClipboard.swift \
 		Sources/Catalog/EditorTextView.swift \
@@ -41,6 +42,11 @@ test:
 	@xcrun swiftc -o .build/tests/tables Sources/Catalog/MarkdownTables.swift Sources/Catalog/MarkdownTableEdits.swift \
 		Sources/Catalog/TextDiff.swift Support/TableTests/main.swift
 	@.build/tests/tables
+	@xcrun swiftc -O -o .build/tests/spreadsheets Sources/Catalog/Spreadsheet.swift Sources/Catalog/XLSXReader.swift Sources/Catalog/DelimitedTables.swift \
+		Sources/Catalog/MarkdownTables.swift Sources/Catalog/MarkdownTableEdits.swift Sources/Catalog/TextDiff.swift \
+		Sources/Catalog/DocumentFile.swift Sources/Catalog/ImageLoader.swift Sources/Catalog/Model3D.swift Sources/Catalog/GLTF.swift \
+		Support/TestFixtures/SpreadsheetFixtures.swift Support/SpreadsheetTests/main.swift
+	@.build/tests/spreadsheets
 	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/inbound-mcp $(filter-out Sources/Catalog/main.swift,$(SOURCES)) Support/InboundMCPTests/main.swift
 	@.build/tests/inbound-mcp
 	@xcrun swiftc -o .build/tests/permissions Sources/Catalog/Agent/AgentPermissionRules.swift Support/PermissionTests/main.swift
@@ -49,7 +55,7 @@ test:
 		Support/WorkspaceGroupTests/main.swift
 	@.build/tests/workspace-groups
 	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/workspace $(filter-out Sources/Catalog/main.swift,$(SOURCES)) \
-		Support/TestFixtures/MediaFixtures.swift Support/TestFixtures/DocumentFixtures.swift Support/ModelFixtures.swift Support/WorkspaceTests/main.swift Support/WorkspaceTests/AudioTests.swift
+		Support/TestFixtures/MediaFixtures.swift Support/TestFixtures/DocumentFixtures.swift Support/TestFixtures/SpreadsheetFixtures.swift Support/ModelFixtures.swift Support/WorkspaceTests/main.swift Support/WorkspaceTests/AudioTests.swift
 	@.build/tests/workspace
 	@xcrun swiftc -o .build/tests/images Sources/Catalog/ImageLoader.swift Sources/Catalog/Model3D.swift Sources/Catalog/GLTF.swift \
 		Sources/Catalog/DocumentFile.swift \
