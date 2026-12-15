@@ -1,0 +1,84 @@
+import Foundation
+import Testing
+import UIKit
+import CatalogCore
+@testable import CatalogiOS
+
+@MainActor @Suite struct AppTests {
+    @Test func viewerRegistryPicksByKind() {
+        let scope = FileScope(root: URL(fileURLWithPath: "/tmp/Notes"))
+        func viewer(_ name: String) -> String {
+            FileViewerRegistry.viewer(for: OpenedFile(url: scope.root.appendingPathComponent(name), scope: scope)).identifier
+        }
+        #expect(viewer("a.md") == "markdown")
+        #expect(viewer("a.json") == "markdown")
+        #expect(viewer("a.png") == "image")
+        #expect(viewer("a.pdf") == "quicklook")
+        #expect(viewer("a.mov") == "quicklook")
+        #expect(viewer("a.docx") == "quicklook")
+    }
+
+    @Test func macFontsAreOnIOS() {
+        #expect(AppTheme.isAvailable(ThemeFonts.body))
+        #expect(AppTheme.isAvailable(ThemeFonts.interface))
+    }
+
+    @Test func themeChoiceStorage() {
+        #expect(ThemeChoice(storageValue: "darkGlass") == .fixed(.darkGlass))
+        #expect(ThemeChoice(storageValue: "dark-glass") == .fixed(.darkGlass))
+        #expect(ThemeChoice(storageValue: nil) == .automatic)
+        #expect(ThemeChoice.automatic.resolved(for: .dark) == .darkGlass)
+    }
+
+    @Test func chatRunsAToolAndSaves() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("chat-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let archive = ChatArchive(directory: root.appendingPathComponent(".chats"))
+        let store = ChatStore(archive: archive)
+        let session = store.newChat(agent: nil, model: ClaudeModel.sonnet.id)
+        let transport = ScriptedTransport(steps: [.tool("write_file", #"{"path": "hello.md", "content": "hi"}"#), .text("Wrote it.")],
+                                          wordDelay: .zero)
+        session.send("Write hello", context: ChatTurnContext(transport: transport, scope: FileScope(root: root), agent: nil, roster: []))
+        #expect(session.isResponding)
+        while session.isResponding { try await Task.sleep(for: .milliseconds(20)) }
+
+        #expect(session.items.map(\.kind) == [.user, .tool, .assistant])
+        #expect(session.items[1].text == "Created hello.md")
+        #expect(session.items[1].path == "hello.md")
+        #expect(session.items[2].text == "Wrote it.")
+        #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("hello.md").path))
+
+        archive.waitForWrites()
+        let saved = archive.loadAll()
+        #expect(saved.count == 1)
+        #expect(saved[0].model == ClaudeModel.sonnet.id)
+        #expect(saved[0].threads[ChatRecord.genericThread]?.history?.count == 2)
+        let restored = ChatSession(record: saved[0])
+        #expect(restored.items.map(\.text) == session.items.map(\.text))
+        #expect(restored.items[1].path == "hello.md")
+    }
+
+    /// The real keychain path (the simulator's keychain for this test host).
+    @Test func keychainStoresTheKey() {
+        let store = APIKeyStore(inMemory: false)
+        let previous = APIKeyStore.read()
+        store.save("  placeholder-key-for-tests  ")
+        #expect(store.lastError == nil)
+        #expect(store.isConfigured)
+        #expect(APIKeyStore.read() == "placeholder-key-for-tests")
+        #expect(store.provider() == "placeholder-key-for-tests")
+        store.delete()
+        #expect(APIKeyStore.read() == nil)
+        #expect(!store.isConfigured)
+        if let previous { store.save(previous) }
+    }
+
+    @Test func composerInputInserts() {
+        let input = ComposerInput()
+        input.insert("Hello")
+        input.insert("world")
+        #expect(input.draft == "Hello world")
+        input.replaceDraft(with: "x")
+        #expect(input.draft == "x")
+    }
+}

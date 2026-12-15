@@ -10,7 +10,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
     var currentDocument: Document { documents[current] }
     private var tabActivationOrder: [ObjectIdentifier] = []
 
-    private weak var app: AppDelegate?
+    private(set) weak var app: AppDelegate?
 
     private(set) var textView: EditorTextView!
     private var scrollView: NSScrollView!
@@ -18,10 +18,10 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
     private var statusLabel: NSTextField!
     private var statusPill: StatusPill!
     private let sidebarBackdrop = SidebarBackdrop()
-    private let sidebar = FolderSidebar()
+    let sidebar = FolderSidebar()
     private let divider = SidebarDivider()
     private let preview = FilePreview()
-    private let browser = FileBrowser()
+    let browser = FileBrowser()
     /// The icon browser covers the window; the pages beneath fade out.
     private(set) var browsing = false
     private var browseGeneration = 0
@@ -29,9 +29,23 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
     /// Close, minimize and zoom, on the tab row ahead of the sidebar toggle.
     private var trafficLights: TrafficLights!
     private var sidebarAnimationID: UUID?
-    /// The folder the user opened. Without one, the sidebar browses
-    /// ~/Documents, starting collapsed.
-    private(set) var workspace: Workspace?
+    /// The repository the window works in: its file index, which agents,
+    /// links and the @ picker key on (see `EditorWindowController+Workspaces`).
+    /// Without one (single-file mode) the assistant is the generic one.
+    var workspace: Workspace?
+    /// The window's workspace: a `WorkspaceGroup` of repositories.
+    var spaceID = WorkspaceGroupStore.shared.current.id
+    /// Per workspace, the repository this window last worked in.
+    var activeRepositoryBySpace: [UUID: URL] = [:]
+    /// File indexes of the workspace's repositories, by path; `workspace`
+    /// is one of them.
+    var repositoryIndexes: [String: Workspace] = [:]
+    /// The workspace's repositories found on disk, in order.
+    var resolvedRepositories: [(repository: Repository, url: URL)] = []
+    /// The document the window last followed into its repository.
+    var followedDocument: ObjectIdentifier?
+    var loadedQuickOpenPanel: QuickOpenPanel?
+    weak var workspacePopover: NSPopover?
     private(set) var sidebarCollapsed = true
     private(set) var sidebarWidth: CGFloat = 220
     /// Room for the window buttons, the collapse toggle and Show as Icons.
@@ -238,6 +252,11 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
             guard let self, self.currentDocument.kind.isPlayable else { return }
             self.updateStatus()
         }
+        // An audio file's tags and format arrive once its asset loads.
+        preview.audio.onChange = { [weak self] in
+            guard let self, self.currentDocument.kind == .audio else { return }
+            self.updateStatus()
+        }
         // A model's counts and size arrive once it loads.
         preview.model.onChange = { [weak self] in
             guard let self, self.currentDocument.kind == .model else { return }
@@ -286,10 +305,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
             self.openInCurrentTab(url)
             self.previewOrigin = nil
         }
-        textView.referenceCandidates = { [weak self] query in
-            guard let workspace = self?.workspace else { return [] }
-            return workspace.matches(query).map { ($0, FileReference.relativePath(to: $0, from: workspace.root)) }
-        }
+        textView.referenceCandidates = { [weak self] query in self?.referenceCandidates(query) ?? [] }
         textView.onInsertReference = { [weak self] url, range, style in
             guard let self else { return }
             if self.currentDocument.url == nil { self.promptForSaveURL() }
@@ -477,10 +493,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         NotificationCenter.default.addObserver(
             self, selector: #selector(agentDidModifyFiles(_:)), name: .agentDidModifyFiles, object: nil)
 
-        sidebar.setRoot(AgentSession.defaultDirectory)
-        sidebar.isWatched = false
-        browser.setRoot(AgentSession.defaultDirectory)
         browser.isWatched = false
+        configureWorkspaces()
         applyTheme()
         updateSidebar()
         updateAgentPanel()
@@ -646,7 +660,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         case .markdown: window?.makeFirstResponder(textView)
         case .wiki: window?.makeFirstResponder(currentDocument.wiki?.hostView)
         case .pdf: window?.makeFirstResponder(preview.pdf.pdfView)
-        case .video, .audio: window?.makeFirstResponder(preview.video)
+        case .video: window?.makeFirstResponder(preview.video)
+        case .audio: window?.makeFirstResponder(preview.audio)
         case .model: window?.makeFirstResponder(preview.model.sceneView)
         case .document: window?.makeFirstResponder(preview.document.focusView)
         case .spreadsheet: window?.makeFirstResponder(preview.spreadsheet.focusView)
@@ -687,7 +702,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
 
     /// Shows `url` in the icon browser, with Back leading up to the sidebar's folder.
     func browse(_ url: URL) {
-        browser.show(url, within: sidebar.rootURL)
+        browser.show(url, within: repositoryRoot(containing: url) ?? sidebar.rootURL)
         setBrowsing(true)
     }
 
@@ -836,8 +851,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
 
     /// Match whole path components, so a sibling like Studio-Archive isn't
     /// treated as part of Studio. Re-evaluate URLs after renames or Save As.
-    private var mostRecentSidebarTab: Int? {
-        guard let root = workspace?.root.standardizedFileURL.pathComponents else { return nil }
+    private func mostRecentSidebarTab(for url: URL) -> Int? {
+        guard let root = (repositoryRoot(containing: url) ?? workspace?.root)?.standardizedFileURL.pathComponents else { return nil }
         let candidates = documents.indices.filter { index in
             documents[index].url?.standardizedFileURL.pathComponents.starts(with: root) == true
         }
@@ -856,8 +871,9 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         switchTab(to: (current - 1 + documents.count) % documents.count)
     }
 
-    private func refreshChrome() {
+    func refreshChrome() {
         let doc = currentDocument
+        followCurrentDocument()
         let editable = doc.kind == .markdown
         let isWiki = doc.kind == .wiki
         scrollView.isHidden = !editable
@@ -975,7 +991,13 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
             if statusLabel.stringValue != status { statusLabel.stringValue = status }
             return
         }
-        // Video and audio: duration, picture size, frame rate, codec and size.
+        // Audio: duration, format, sample rate, channels, bitrate and size.
+        if doc.kind == .audio {
+            let status = preview.audio.status(name: doc.name) ?? doc.name
+            if statusLabel.stringValue != status { statusLabel.stringValue = status }
+            return
+        }
+        // Video: duration, picture size, frame rate, codec and size.
         if doc.kind.isPlayable {
             let status = preview.video.status(name: doc.name) ?? doc.name
             if statusLabel.stringValue != status { statusLabel.stringValue = status }
@@ -1072,7 +1094,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
 
     // MARK: - File operations
 
-    private func updateSidebar(animated: Bool = false) {
+    func updateSidebar(animated: Bool = false) {
         guard animated || sidebarAnimationID == nil, let content = window?.contentView else { return }
         let visible = true
         let expanded = !sidebarCollapsed
@@ -1104,17 +1126,10 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         }
     }
 
-    /// Restores the sidebar: browsing `root`, or ~/Documents without one.
+    /// Restores the sidebar: working in the repository at `root` (added to
+    /// the window's workspace if it isn't in one), or in none.
     func restoreWorkspace(root: URL?, collapsed: Bool, width: CGFloat) {
-        textView.dismissReferences()
-        textView.referencesEnabled = root != nil
-        workspace = root.map(Workspace.init(root:))
-        // Wiki links resolve against the index, which fills in asynchronously.
-        workspace?.onIndexChanged = { [weak self] in self?.textView.rehighlight() }
-        sidebar.isWatched = root != nil
-        sidebar.setRoot(root ?? AgentSession.defaultDirectory)
-        browser.isWatched = root != nil
-        browser.setRoot(root ?? AgentSession.defaultDirectory)
+        if let root { showRepository(root, expand: true) } else { reloadRepositories(); activateRepository(nil) }
         sidebarCollapsed = collapsed; sidebarWidth = max(Self.minSidebarWidth, min(width, 600))
         updateSidebar()
         refreshChrome()
@@ -1128,13 +1143,9 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         for doc in documents where doc.kind == .markdown { syncFromDisk(doc) }
     }
 
+    /// Stops working in a repository (it stays in the workspace).
     @objc func closeFolder(_ sender: Any?) {
-        textView.dismissReferences()
-        textView.referencesEnabled = false
-        workspace = nil
-        sidebar.setRoot(AgentSession.defaultDirectory)
-        browser.isWatched = false
-        browser.setRoot(AgentSession.defaultDirectory)
+        activateRepository(nil)
         updateSidebar()
         refreshChrome()
     }
@@ -1328,7 +1339,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         // but an idle home page gives way to the first thing opened.
         if currentDocument.wiki?.style == .home, currentDocument.isPlaceholder {
             place(doc, replacingPlaceholder: true)
-        } else if let index = mostRecentSidebarTab {
+        } else if let index = mostRecentSidebarTab(for: url) {
             if index != current { switchTab(to: index) }
             flushAutosave()
             documents[index] = doc
@@ -1850,8 +1861,12 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
             var context = self.agentContext(includingText: true)
             // The table tools, for any note in reach of this window's runs.
             context.workspaceRoot = self.workspace?.root
+            // The repositories of this window's workspace, and no other's.
+            context.workspaceSummary = self.agentWorkspaceSummary()
+            context.workspaceRepositories = self.resolvedRepositories.map(\.url)
             // A CSV or TSV tab is a table the tools edit too.
-            let note = self.currentDocument.kind == .markdown || self.currentDocument.kind == .spreadsheet ? self.currentDocument : nil
+            let kind = self.currentDocument.kind
+            let note = (kind == .markdown || kind == .spreadsheet) && !self.isFromAnotherWorkspace(self.currentDocument.url) ? self.currentDocument : nil
             let roots = [context.workingDirectory] + (note?.url.map { [$0.deletingLastPathComponent()] } ?? [])
             context.windowTools = NoteTableHub.shared.windowTools(for: self, roots: roots, openNote: note)
             return context
@@ -2007,6 +2022,10 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
     private func agentContext(includingText: Bool) -> AgentContext {
         let doc = currentDocument
         let directory = workspace?.root ?? AgentSession.defaultDirectory
+        // A tab left open from another workspace stays private to it.
+        if isFromAnotherWorkspace(doc.url) {
+            return AgentContext(kind: .other, title: "a tab from another workspace", workingDirectory: directory)
+        }
         switch doc.kind {
         case .wiki:
             if let page = doc.wiki, let article = page.article {
@@ -2024,7 +2043,9 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         case .video:
             return AgentContext(kind: .video, title: doc.name, fileURL: doc.url, workingDirectory: directory)
         case .audio:
-            return AgentContext(kind: .audio, title: doc.name, fileURL: doc.url, workingDirectory: directory)
+            // Its tags, format and where the player is.
+            return AgentContext(kind: .audio, title: doc.name, fileURL: doc.url, workingDirectory: directory,
+                                details: preview.audio.agentSummary)
         case .model:
             return AgentContext(kind: .model, title: doc.name, fileURL: doc.url, workingDirectory: directory)
         case .document:
@@ -2040,7 +2061,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         }
     }
 
-    private func updateAgentContext() {
+    func updateAgentContext() {
         let context = agentContext(includingText: false)
         if agent.contextLabel != context.label { agent.contextLabel = context.label }
         if agent.contextKind != context.kind { agent.contextKind = context.kind }

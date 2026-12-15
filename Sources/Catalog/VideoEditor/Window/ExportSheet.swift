@@ -110,13 +110,16 @@ final class ExportModel {
 final class ExportSheetController: NSWindowController {
     let model: ExportModel
     var onClose: (() -> Void)?
+    /// "Open in Resolve / Final Cut Pro" from the sheet: the window swaps it for the handoff sheet.
+    var onHandoff: ((ProApp) -> Void)?
 
     init(session: EditorSession, name: String, folder: URL?) {
         model = ExportModel(session: session, name: name, folder: folder)
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 460, height: 300), styleMask: [.titled, .docModalWindow], backing: .buffered, defer: false)
         super.init(window: panel)
         let view = ExportView(model: model, chooseDestination: { [weak self] in self?.chooseDestination() },
-                              close: { [weak self] in self?.dismiss() })
+                              close: { [weak self] in self?.dismiss() },
+                              handoff: { [weak self] app in self?.onHandoff?(app) })
         let host = NSHostingController(rootView: view)
         host.sizingOptions = [.preferredContentSize]
         panel.contentViewController = host
@@ -151,6 +154,7 @@ private struct ExportView: View {
     @Bindable var model: ExportModel
     let chooseDestination: () -> Void
     let close: () -> Void
+    let handoff: (ProApp) -> Void
 
     private var busy: Bool { if case .exporting = model.phase { true } else { false } }
 
@@ -189,6 +193,16 @@ private struct ExportView: View {
             Text(model.estimateText).font(.system(size: 11.5)).foregroundStyle(.secondary)
             status
             HStack {
+                if case .setup = model.phase {
+                    // Finishing that needs a pro tool: hand the edit itself over, not a movie.
+                    Menu("Open in…") {
+                        Button("DaVinci Resolve…") { handoff(.resolve) }
+                        Button("Final Cut Pro…") { handoff(.finalCutPro) }
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("Send the timeline itself (FCPXML) to DaVinci Resolve or Final Cut Pro instead of a movie")
+                }
                 Spacer()
                 switch model.phase {
                 case .exporting:

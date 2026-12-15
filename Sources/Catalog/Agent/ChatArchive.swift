@@ -25,7 +25,7 @@ struct ChatRecord: Codable, Equatable {
 
     struct Item: Codable, Equatable {
         var id: UUID
-        /// "user", "assistant", "tool" or "error".
+        /// "user", "assistant", "tool", "error" or "permission".
         var kind: String
         var text: String
         var detail: String?
@@ -37,6 +37,8 @@ struct ChatRecord: Codable, Equatable {
         var author: UUID?
         /// Its message's number in the chat's log, which cursors count.
         var seq: Int?
+        /// A permission card's request (kind "permission").
+        var permission: PermissionAsk? = nil
     }
 
     struct Media: Codable, Equatable {

@@ -48,6 +48,11 @@ extension AppDelegate {
             .keyEquivalentModifierMask = [.command, .shift]
         fileMenu.addItem(withTitle: "Export Video…", action: #selector(VideoEditorWindowController.exportVideo(_:)), keyEquivalent: "E")
             .keyEquivalentModifierMask = [.command, .shift]
+        // Handing the edit to a finishing app (video editor windows; see docs/pro-handoff.md).
+        fileMenu.addItem(withTitle: "Open in DaVinci Resolve…", action: #selector(VideoEditorWindowController.openInResolve(_:)), keyEquivalent: "")
+        fileMenu.addItem(withTitle: "Open in Final Cut Pro…", action: #selector(VideoEditorWindowController.openInFinalCutPro(_:)), keyEquivalent: "")
+        fileMenu.addItem(withTitle: "Export Timeline (FCPXML)…", action: #selector(VideoEditorWindowController.exportTimeline(_:)), keyEquivalent: "")
+        fileMenu.addItem(withTitle: "Reveal Clips in Finder", action: #selector(VideoEditorWindowController.revealClipsInFinder(_:)), keyEquivalent: "")
         fileMenu.addItem(.separator())
         fileMenu.addItem(withTitle: "Close Tab", action: #selector(closeTab(_:)), keyEquivalent: "w")
         let closeWindow = fileMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "W")
@@ -108,6 +113,10 @@ extension AppDelegate {
         random.keyEquivalentModifierMask = [.command, .option]
         goMenu.addItem(.separator())
         goMenu.addItem(withTitle: "Show Assistant", action: #selector(toggleAgent(_:)), keyEquivalent: "j")
+        // Workspaces: Quick Open in the window's workspace, and switching (⌃⌘1…9).
+        goMenu.addItem(.separator())
+        goMenu.addItem(withTitle: "Quick Open…", action: #selector(EditorWindowController.quickOpen(_:)), keyEquivalent: "p")
+        goMenu.addItem(WorkspaceMenu.shared.makeItem())
 
         // Timeline: the video editor's clip commands, sent down the responder
         // chain to the timeline (`TimelineView`'s actions; the editor window
