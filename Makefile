@@ -9,7 +9,7 @@ SOURCES := $(shell find Sources/Catalog -name '*.swift')
 BUNDLE := dist/$(APP).app
 BIN    := .build/release/$(APP)
 
-.PHONY: build app run install clean test test-editor-mcp test-table-mcp test-agent-sandbox benchmark-gallery benchmark-video benchmark-editor
+.PHONY: build app run install clean test test-editor-mcp test-table-mcp test-permission-mcp test-agent-sandbox benchmark-gallery benchmark-video benchmark-editor
 
 test:
 	@mkdir -p .build/tests
@@ -38,6 +38,8 @@ test:
 	@xcrun swiftc -o .build/tests/tables Sources/Catalog/MarkdownTables.swift Sources/Catalog/MarkdownTableEdits.swift \
 		Sources/Catalog/TextDiff.swift Support/TableTests/main.swift
 	@.build/tests/tables
+	@xcrun swiftc -o .build/tests/permissions Sources/Catalog/Agent/AgentPermissionRules.swift Support/PermissionTests/main.swift
+	@.build/tests/permissions
 	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/workspace $(filter-out Sources/Catalog/main.swift,$(SOURCES)) \
 		Support/TestFixtures/MediaFixtures.swift Support/TestFixtures/DocumentFixtures.swift Support/ModelFixtures.swift Support/WorkspaceTests/main.swift
 	@.build/tests/workspace
@@ -74,6 +76,14 @@ test-table-mcp: app
 	@mkdir -p .build/tests
 	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/table-mcp-test $(filter-out Sources/Catalog/main.swift,$(SOURCES)) Support/TableMCPTest/main.swift
 	@.build/tests/table-mcp-test $(TABLE_MCP_ARGS)
+
+# Agent permission cards end to end: builds the app, launches it in test
+# mode and plays Claude Code's permission handler calls with curl while a
+# scripted approver answers the cards. See docs/agent-permissions.md.
+test-permission-mcp: app
+	@mkdir -p .build/tests
+	@xcrun swiftc -o .build/tests/permission-mcp-test Support/PermissionMCPTest/main.swift
+	@.build/tests/permission-mcp-test $(PERMISSION_MCP_ARGS)
 
 # Proves the scripting sandbox's confinement with real Claude Code runs
 # (costs a few cents; needs a signed-in `claude`). See docs/agent-tables.md.

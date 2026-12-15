@@ -180,6 +180,7 @@
   which has the "Let the agent run scripts inside the workspace" toggle
   (`.build/tests/table-mcp-test --settings-shot path.png --theme dark`).
   `--snapshot` captures come out blank while the screen is locked.
+- Agent permission cards, `request_access` and their test flags (`--permission-auto`, `--permission-mcp-info`, `make test-permission-mcp`): see `docs/agent-permissions.md`.
 - A freshly built `dist/Catalog.app` lists `~/Documents` in its sidebar before
   any folder passed at launch opens, which can raise a privacy prompt; for
   automated checks, run its executable directly with `CATALOG_TEST_MODE=1` and

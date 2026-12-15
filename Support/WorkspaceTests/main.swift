@@ -2725,7 +2725,7 @@ MainActor.assumeIsolated {
     offChat.send("Hi", context: AgentContext(kind: .home, title: "Home", workingDirectory: fixture))
     let offDeadline = Date().addingTimeInterval(2)
     while runner.turns.last?.request.prompt.hasSuffix("Hi") != true, Date() < offDeadline { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
-    check("scripting off: no plan, prompt as before", runner.turns.last?.request.scripting == nil && runner.turns.last?.request.systemPrompt == AgentCLIPrompt.instructions)
+    check("scripting off: no plan, prompt as before", runner.turns.last?.request.scripting == nil && runner.turns.last?.request.systemPrompt == AgentCLIPrompt.instructions + "\n\n" + AgentPrompt.accessInstructions(.claudeCode(model: "haiku")))
     runner.turns.last?.reply("ok")
     offChat.stop()
     AgentScripting.isEnabled = true
@@ -2781,6 +2781,115 @@ MainActor.assumeIsolated {
     check("codex args: off is as before", codexOff == ["exec", "--sandbox", "workspace-write", "--cd", tablesRoot.path, "--json", "--skip-git-repo-check", "-m", "gpt-5", "-"])
     check("scripting: scratch folders live in a temporary folder in tests", AgentScripting.scratchParent.path.hasPrefix(manager.temporaryDirectory.path))
     window.window?.close()
+}
+
+// MARK: - Permission cards (docs/agent-permissions.md)
+
+MainActor.assumeIsolated {
+    func settle(_ seconds: Double = 2, until condition: () -> Bool) {
+        let deadline = Date().addingTimeInterval(seconds)
+        repeat { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) } while !condition() && Date() < deadline
+    }
+    let folder = fixture.appendingPathComponent("Permission Workspace")
+    let elsewhere = fixture.appendingPathComponent("Elsewhere")
+    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    try? FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+    let context = AgentContext(kind: .home, title: "Home", workingDirectory: folder)
+    let runner = ScriptedRunner()
+    let chat = AgentConversation(backend: .claudeCode(model: "haiku"))
+    chat.runner = runner
+    let cards = { chat.items.filter { $0.kind == .permission } }
+
+    // Every run carries a permission endpoint, and the prompt says how to ask.
+    chat.send("Tidy the notes", context: context)
+    settle { runner.turns.count == 1 }
+    guard let turn = runner.turns.first, let run = turn.request.permissions else { check("permissions: the run has an endpoint", false); return }
+    check("permissions: the run has an endpoint for its folder", run.folder == folder.standardizedFileURL && run.agentID == nil)
+    check("permissions: the system prompt mentions request_access", turn.request.systemPrompt.contains("request_access"))
+
+    // A prompt from the CLI: a card the run waits on; the answer resumes it.
+    var answer: PermissionAnswer?
+    Task { answer = await run.ask(PermissionRules.ask(tool: "Bash", input: ["command": "make lint"], root: folder)) }
+    settle { !cards().isEmpty }
+    check("permissions: the request shows as a waiting card", cards().first?.status == .running && cards().first?.permission?.subject == "make lint"
+          && chat.awaitingApproval)
+    chat.resolvePermission(cards()[0].id, .deny(note: "not now"))
+    settle { answer != nil }
+    check("permissions: Deny answers the run with the note", answer == .deny(note: "not now") && cards()[0].detail == "Denied · “not now”"
+          && !chat.awaitingApproval)
+
+    // Always allow remembers the rule for this folder, outside the workspace.
+    var second: PermissionAnswer?
+    Task { second = await run.ask(PermissionRules.ask(tool: "Bash", input: ["command": "make lint"], root: folder)) }
+    settle { cards().count == 2 }
+    let rule = PermissionRule(kind: .command, value: "make")
+    chat.resolvePermission(cards()[1].id, .always(rule))
+    settle { second != nil }
+    check("permissions: Always answers allow", second?.allows == true)
+
+    // A card still waiting when the run ends is answered (denied) and marked stopped.
+    var third: PermissionAnswer?
+    Task { third = await run.ask(PermissionRules.ask(tool: "WebFetch", input: ["url": "https://example.com"], root: folder)) }
+    settle { cards().count == 3 }
+
+    // A blocked step: a card that outlives the turn; allowing it retries with a note.
+    let blocked = PermissionRules.blocked(inOutput: "deny network-outbound example.com:443", command: "curl https://example.com")[0]
+    turn.push(.event(.blocked(blocked)))
+    turn.push(.event(.blocked(blocked)))
+    turn.push(.finish)
+    settle { !chat.isResponding && third != nil }
+    check("permissions: a waiting card is denied when the run ends", third == .deny(note: nil) && cards()[2].status == .failed && cards()[2].detail == "Stopped")
+    let blockedCards = cards().filter { $0.permission?.kind == .blocked }
+    check("permissions: a blocked step shows once, still answerable after the turn", blockedCards.count == 1 && blockedCards[0].status == .running)
+    chat.resolvePermission(blockedCards[0].id, .allowOnce)
+    settle { runner.turns.count == 2 }
+    let retry = runner.turns.count == 2 ? runner.turns[1] : nil
+    check("permissions: allowing a blocked step retries the turn, saying what was allowed",
+          retry?.request.prompt.contains("Network access to example.com") == true && retry?.request.prompt.contains("retry what failed") == true)
+    check("permissions: the grant reaches the retry's run", retry?.request.permissions?.domains == ["example.com"])
+    retry?.push(.finish)
+    settle { !chat.isResponding }
+
+    // The Claude API's file tools ask before leaving the working directory.
+    let outsideFile = elsewhere.appendingPathComponent("rates.csv")
+    try? "a,b\n".write(to: outsideFile, atomically: true, encoding: .utf8)
+    var tools = AgentTools(root: folder, openFile: nil) { _ in }
+    tools.access = AgentToolAccess(run: run)
+    var read: ToolOutcome?
+    Task { read = await tools.run("read_file", input: ["path": outsideFile.path]) }
+    settle { cards().last?.status == .running && cards().last?.permission?.subject == outsideFile.path }
+    if let card = cards().last, card.permission?.subject == outsideFile.path { chat.resolvePermission(card.id, .allowOnce) }
+    settle { read != nil }
+    check("permissions: an API file tool reads outside the folder once allowed", read?.isError == false && read?.summary.hasPrefix("Read") == true)
+    var denied: ToolOutcome?
+    Task { denied = await tools.run("write_file", input: ["path": elsewhere.appendingPathComponent("x.md").path, "content": "x"]) }
+    settle { cards().last?.status == .running && cards().last?.permission?.title == "Change a file outside the workspace" }
+    if let card = cards().last, card.status == .running { chat.resolvePermission(card.id, .deny(note: nil)) }
+    settle { denied != nil }
+    check("permissions: a denied API write doesn't happen", denied?.isError == true
+          && !FileManager.default.fileExists(atPath: elsewhere.appendingPathComponent("x.md").path))
+    check("permissions: without access the API tools refuse outside paths, as before",
+          (try? AgentTools(root: folder, openFile: nil) { _ in }.resolve(outsideFile.path)) == nil)
+
+    // Saved chats keep the cards.
+    let restored = AgentConversation(record: chat.record)
+    check("permissions: cards survive saving", restored?.items.filter { $0.kind == .permission }.map(\.permission) == cards().map(\.permission))
+
+    // Arguments: grants reach the CLIs.
+    let server = MCPResolvedServer(server: MCPServer(name: "Catalog permissions", transport: .http, url: "http://127.0.0.1:1/mcp/permissions-x"),
+                                   key: AgentPermissionRun.serverKey, headers: [(name: "Authorization", value: "Bearer t")], environment: [])
+    let launch = AgentPermissionLaunch(server: server, writeFolders: [elsewhere.path], domains: ["example.com"])
+    let plan = AgentScripting.Plan(scratch: fixture.appendingPathComponent("perm-scratch"), denyWorkingDirectory: false)
+    let claude = ClaudeCodeRunner.arguments(model: "haiku", sessionID: nil, extraDirectory: nil, mcp: .empty, scripting: plan,
+                                            directory: folder, permissions: launch).arguments
+    check("permissions: claude gets the handler, the folder and the host",
+          claude.contains("--permission-prompt-tool") && claude.contains(elsewhere.path)
+          && claude.firstIndex(of: "--settings").map { claude[$0 + 1].contains("\"allowedDomains\":[\"example.com\"]") } == true)
+    let codexResume = CodexRunner.arguments(model: "gpt-5", sessionID: "t1", directory: folder, extraDirectory: nil, mcp: .empty,
+                                            scripting: plan, permissions: launch).arguments
+    check("permissions: codex gets the folder as a writable root and the network",
+          codexResume.contains { $0.hasPrefix("sandbox_workspace_write.writable_roots=") && $0.contains(elsewhere.path) }
+          && codexResume.contains("sandbox_workspace_write.network_access=true"))
 }
 
 print(failures == 0 ? "ALL WORKSPACE TESTS PASS" : "\(failures) FAILURES")

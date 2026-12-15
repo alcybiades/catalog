@@ -81,6 +81,22 @@ extension AgentPrompt {
         return sections.joined(separator: "\n\n")
     }
 
+    /// What every run is told about its reach and `request_access`
+    /// (docs/agent-permissions.md), so agents ask instead of flailing.
+    static func accessInstructions(_ backend: AgentBackend) -> String {
+        let tool = backend.isCLI ? "the request_access tool (catalog-permissions)" : "the request_access tool"
+        var text = """
+        Access: you can work in the working directory and your scratch folder. If you need a folder outside them (read, or \
+        read-write) or a network domain, call \(tool) with the path or domain and a one-sentence reason; the user approves \
+        or denies it in the chat, and the result says when it applies. Don't try to work around a denial or a sandbox error: \
+        ask with request_access, or tell the user what you need.
+        """
+        if case .claudeCode = backend {
+            text += " Other actions that need approval (a shell command that can't run sandboxed, a fetch, a file outside your folders) pause while the user sees them in the chat; a denial comes back with the user's note."
+        }
+        return text
+    }
+
     /// `path` relative to `workspace` when inside it, else the full path.
     static func relativePath(of url: URL, in workspace: URL) -> String {
         let path = url.standardizedFileURL.path
