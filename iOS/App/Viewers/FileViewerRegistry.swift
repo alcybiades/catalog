@@ -11,8 +11,7 @@ struct OpenedFile: Hashable {
     var relativePath: String { scope.relativePath(of: url) }
 }
 
-/// A viewer for some kinds of file. To add one (PDF, video, audio, 3D,
-/// spreadsheets, Word documents…):
+/// A viewer for some kinds of file (see docs/ios-viewers.md). To add one:
 ///
 /// 1. Write a type conforming to `FileViewer` in `iOS/App/Viewers/`.
 /// 2. Add it to `FileViewerRegistry.viewers` (one line).
@@ -21,7 +20,9 @@ struct OpenedFile: Hashable {
 /// device (downloaded from iCloud) before `makeView` is called, and keeps
 /// the navigation bar and title; the viewer owns everything below it.
 /// Viewers that write should go through `CoordinatedFiles` and watch the
-/// file with `FilePresenter`, as `MarkdownViewer` does.
+/// file with `FilePresenter`, as `MarkdownViewer` does; read-only viewers
+/// reload through `FileVersionWatcher`, which ignores presenter callbacks
+/// that don't change the file. The host adds the share / "Open in…" menu.
 @MainActor protocol FileViewer {
     /// A stable name, for logs and tests ("markdown", "image", "quicklook").
     static var identifier: String { get }
@@ -42,6 +43,12 @@ extension FileViewer {
     static var viewers: [any FileViewer.Type] = [
         MarkdownViewer.self,
         ImageViewer.self,
+        PDFViewer.self,
+        VideoViewer.self,
+        AudioViewer.self,
+        ModelViewer.self,
+        SpreadsheetViewer.self,
+        DocumentViewer.self,
     ]
 
     static let fallback: any FileViewer.Type = QuickLookViewer.self
@@ -80,6 +87,12 @@ struct FileViewerHost: View {
         }
         .navigationTitle(file.name)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            // Share and "Open in…" for every viewer.
+            if state == .ready {
+                ToolbarItem(placement: .topBarTrailing) { FileActionsMenu(url: file.url) }
+            }
+        }
         .task(id: file.url) { await prepare() }
     }
 

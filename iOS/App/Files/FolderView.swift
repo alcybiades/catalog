@@ -269,10 +269,7 @@ struct FileRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: entry.kind.symbolName)
-                .font(.title3)
-                .foregroundStyle(entry.isDirectory ? theme.accent : theme.secondary)
-                .frame(width: 30)
+            FileIcon(entry: entry)
             VStack(alignment: .leading, spacing: 2) {
                 Text(entry.name)
                     .font(theme.interface(.body))

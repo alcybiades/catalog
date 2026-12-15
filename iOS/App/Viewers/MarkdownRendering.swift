@@ -62,9 +62,9 @@ struct MarkdownBlocksView: View {
                 InlineText(markdown: text, font: bodyFont.italic(), color: theme.quote)
             }
             .fixedSize(horizontal: false, vertical: true)
-        case .code(_, let text):
+        case .code(let language, let text):
             ScrollView(.horizontal, showsIndicators: false) {
-                Text(text).font(theme.mono(compact ? .footnote : .callout)).foregroundStyle(theme.code)
+                Text(CodeColors.attributed(text, language: language, theme: theme)).font(theme.mono(compact ? .footnote : .callout))
                     .textSelection(.enabled)
                     .padding(12)
             }

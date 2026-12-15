@@ -34,6 +34,7 @@ xcrun simctl io <udid> screenshot shot.png
 | Flag | Effect |
 | --- | --- |
 | `-test-mode` | Isolated settings (a fresh defaults suite), chats in a temp folder, API key in memory only (never the keychain). Required for every other flag. |
+| `-fixtures` | Generates a sample folder (notes with tasks and tables, an image, a CSV, a subfolder, one agent in `agent-memories/`, and `Samples/` with one file per viewer) and two staged chats, and opens it. |
 | `-fixtures` | Generates a sample folder (notes with tasks and tables, an image, a CSV, a subfolder, two agents in `agent-memories/`: Lorekeeper and Storyboard) and three staged chats (one a pinned group chat with a handoff), and opens it. |
 | `-stub-agent` | Chats answer through `ScriptedTransport` (no network, no key): a real `list_directory` tool call, then a streamed reply. |
 | `-theme <name>` | `plasma`, `dark`, `dark-glass`, `light`, `light-glass`, `paper`, `automatic`. |
@@ -59,7 +60,8 @@ Package.swift                 + iOS 26 platform, CatalogCore library product (Ma
 Sources/CatalogCore/          UI-free code for iOS (and later the Mac)
   Mirrored/                   verbatim copies of Mac files (make core-drift)
   Files/                      FileScope, FileKind, CoordinatedFiles (+ FileNames)
-  Markdown/                   MarkdownBlocks (reader model), TaskList (syntax)
+  Markdown/                   MarkdownBlocks (reader model), TaskList (syntax), CodeHighlighter
+  Tables/                     DelimitedText (CSV/TSV), ZipArchive, XLSXReader / XLSXWriter
   Agent/                      ClaudeMessages (SSE client, models), AgentTransport (+ ClaudeAPITransport loop),
                               AgentFileTools, AgentTableTools, AgentProfiles (+ AgentProfileEditing), AgentPrompts,
                               AgentRouting (mentions, turn prompts, log), AgentPermissions, FileChange, TurnLifecycle
@@ -74,6 +76,10 @@ iOS/App/                      the app (SwiftUI, Swift 5 mode like the Mac target
   Settings/                   SettingsSheet, AppSettings, APIKeyStore (Keychain)
   Files/                      FilesSection, FolderView (+ FileRow, MoveSheet), FolderStore (bookmark), FilePresenter
   Viewers/                    FileViewerRegistry (+ FileViewerHost), MarkdownViewer, MarkdownRendering, ImageViewer,
+                              PDF, Video, Audio, Model (+ Model/ ported from the Mac), Spreadsheet, Document,
+                              QuickLookViewer, ViewerSupport (version watcher, share menu); see docs/ios-viewers.md
+  Agents/                     AgentsSection (list, NewChatSheet, AgentAvatar), ChatView, Composer (+ mic seam),
+                              ChatSession, ChatStore, ScriptedTransport
                               QuickLookViewer
   Agents/                     AgentsSection (list, NewChatSheet, AgentAvatar), ChatView (cards, chips, sheets),
                               AgentEditor (+ AgentListView), Composer (+ mic seam), ChatSession (routing),
@@ -166,7 +172,9 @@ Anything unclaimed opens in `QuickLookViewer`. Shipped viewers:
 styling in the theme's colors, lists, task checkboxes that toggle the `[ ]`
 in the file, quotes, code, tables that scroll sideways, images by relative
 path inside the folder or https; plus a plain editor saving through
-coordination) and **images** (`UIScrollView` zoom: pinch, double tap, pan).
+coordination) and **images** (`UIScrollView` zoom: pinch, double tap, pan),
+then **PDF, video, audio, 3D models, spreadsheets (CSV/TSV/xlsx) and
+documents** (embedded Quick Look): see `docs/ios-viewers.md`.
 
 ## Agents
 
@@ -265,7 +273,7 @@ picker UI, and physical devices.
 `FileViewerRegistry.viewers`), `CatalogCore.FileKind` (has `spreadsheet`,
 `document`, `model`, …), `CoordinatedFiles`, `FilePresenter`,
 `ImageLoading`. `MarkdownViewer` is the pattern for viewers that write.
-Quick Look is the fallback until each kind has a native viewer.
+Built: see `docs/ios-viewers.md` (and its "Not done" list).
 
 **Agents** (multi-agent handoffs, attachments, background, notifications):
 `CatalogCore.AgentTransport` / `AgentTurnRequest` / `AgentEvent`,
