@@ -10,7 +10,13 @@ final class AppModel {
     let folder: FolderStore
     let chats: ChatStore
     let apiKey: APIKeyStore
+    let background: BackgroundTurns
     var showSettings = false
+    /// A file to show in the Files section (cross-section navigation from a chat).
+    var filesRequest: String?
+    /// A chat to show (a tapped notification).
+    var chatRequest: UUID?
+    @ObservationIgnored private var notificationRouter: NotificationRouter?
 
     init(options: LaunchOptions = .current) {
         self.options = options
@@ -28,8 +34,14 @@ final class AppModel {
         folder = FolderStore(defaults: defaults)
         chats = ChatStore(archive: ChatArchive(directory: chatDirectory))
         apiKey = APIKeyStore(inMemory: options.testMode)
+        background = BackgroundTurns(notificationsEnabled: !options.testMode)
         if let theme = options.theme { settings.theme = ThemeChoice(storageValue: theme) }
         showSettings = options.settings
+        chats.contextProvider = { [unowned self] in self.turnContext() }
+        background.attach(chats)
+        if background.notificationsEnabled {
+            notificationRouter = NotificationRouter { [weak self] chat in self?.chatRequest = chat }
+        }
     }
 
     /// Restores the folder and chats (or stages fixtures in test mode).
@@ -59,12 +71,19 @@ final class AppModel {
     /// The agent backend: the Messages API with the user's key, or the
     /// scripted stand-in in test mode.
     var transport: AgentTransport {
-        if options.stubAgent { return ScriptedTransport.demo }
+        if options.stubAgent { return ScriptedTransport.demoRouter }
         return ClaudeAPITransport(apiKey: apiKey.provider)
     }
 
-    func turnContext(for session: ChatSession) -> ChatTurnContext {
-        ChatTurnContext(transport: transport, scope: agentScope, agent: chats.agent(session.agentID), roster: chats.agents)
+    func turnContext() -> ChatTurnContext {
+        ChatTurnContext(transport: transport, scope: agentScope, roster: chats.agents, permissions: chats.permissions)
+    }
+
+    func turnContext(for session: ChatSession) -> ChatTurnContext { turnContext() }
+
+    /// Shows `path` (relative to the folder) in the Files section.
+    func showInFiles(_ path: String) {
+        filesRequest = path
     }
 
     func folderChanged() {

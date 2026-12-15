@@ -48,6 +48,11 @@ extension AppDelegate {
             .keyEquivalentModifierMask = [.command, .shift]
         fileMenu.addItem(withTitle: "Export Video…", action: #selector(VideoEditorWindowController.exportVideo(_:)), keyEquivalent: "E")
             .keyEquivalentModifierMask = [.command, .shift]
+        // Handing the edit to a finishing app (video editor windows; see docs/pro-handoff.md).
+        fileMenu.addItem(withTitle: "Open in DaVinci Resolve…", action: #selector(VideoEditorWindowController.openInResolve(_:)), keyEquivalent: "")
+        fileMenu.addItem(withTitle: "Open in Final Cut Pro…", action: #selector(VideoEditorWindowController.openInFinalCutPro(_:)), keyEquivalent: "")
+        fileMenu.addItem(withTitle: "Export Timeline (FCPXML)…", action: #selector(VideoEditorWindowController.exportTimeline(_:)), keyEquivalent: "")
+        fileMenu.addItem(withTitle: "Reveal Clips in Finder", action: #selector(VideoEditorWindowController.revealClipsInFinder(_:)), keyEquivalent: "")
         fileMenu.addItem(.separator())
         fileMenu.addItem(withTitle: "Close Tab", action: #selector(closeTab(_:)), keyEquivalent: "w")
         let closeWindow = fileMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "W")

@@ -1,16 +1,19 @@
 import AppKit
 
 /// A tab's non-text file: an image, shown whole, a PDF in PDFKit's view,
-/// a video or audio file in the media player, a 3D model in the model
-/// viewer, a Word or Pages document through Quick Look, or a note that the
-/// file cannot be rendered.
+/// a video in the media player, an audio file in the audio viewer
+/// (waveform, tags, transport), a 3D model in the model viewer, a Word or
+/// Pages document through Quick Look, a spreadsheet in its grid, or a note
+/// that the file cannot be rendered.
 final class FilePreview: NSView, ThemeRefreshing {
     private let imageView = NSImageView()
     private let message = NSTextField(labelWithString: "")
     let pdf = PDFPane()
     let video = VideoPane()
+    let audio = AudioPane()
     let model = ModelPane()
     let document = DocumentPane()
+    let spreadsheet = SpreadsheetPane()
     private var shownURL: URL?
     private var originalRequest: ImageRequest?
     override init(frame: NSRect) {
@@ -21,10 +24,12 @@ final class FilePreview: NSView, ThemeRefreshing {
         message.font = Theme.interfaceFont(size: 14); message.alignment = .center
         pdf.isHidden = true
         video.isHidden = true
+        audio.isHidden = true
         model.isHidden = true
         document.isHidden = true
+        spreadsheet.isHidden = true
         applyTheme()
-        [imageView, message, pdf, video, model, document].forEach(addSubview)
+        [imageView, message, pdf, video, audio, model, document, spreadsheet].forEach(addSubview)
     }
     required init?(coder: NSCoder) { fatalError() }
     func applyTheme() { message.textColor = Theme.secondary }
@@ -34,8 +39,10 @@ final class FilePreview: NSView, ThemeRefreshing {
         imageView.frame = imageFrame
         pdf.frame = bounds
         if !video.isInFullScreenMode { video.frame = bounds }
+        audio.frame = bounds
         model.frame = bounds
         document.frame = bounds
+        spreadsheet.frame = bounds
         message.frame = NSRect(x: 20, y: bounds.midY - 30, width: max(0, bounds.width - 40), height: 60)
     }
     private var imageFrame: NSRect {
@@ -59,10 +66,14 @@ final class FilePreview: NSView, ThemeRefreshing {
         pdf.isHidden = true
         video.suspend()
         video.isHidden = true
+        audio.suspend()
+        audio.isHidden = true
         model.suspend()
         model.isHidden = true
         document.suspend()
         document.isHidden = true
+        spreadsheet.suspend()
+        spreadsheet.isHidden = true
         shownURL = nil
     }
     /// Shows `doc`; an image grows from `origin` (window coordinates), the
@@ -77,6 +88,12 @@ final class FilePreview: NSView, ThemeRefreshing {
             message.isHidden = true
             pdf.isHidden = false
             pdf.show(url)
+            return
+        }
+        if doc.kind == .audio, let url = doc.url {
+            message.isHidden = true
+            audio.isHidden = false
+            audio.show(url)
             return
         }
         if doc.kind.isPlayable, let url = doc.url {
@@ -95,6 +112,12 @@ final class FilePreview: NSView, ThemeRefreshing {
             message.isHidden = true
             document.isHidden = false
             document.show(url)
+            return
+        }
+        if doc.kind == .spreadsheet, let url = doc.url {
+            message.isHidden = true
+            spreadsheet.isHidden = false
+            spreadsheet.show(url)
             return
         }
         guard let url = doc.url, doc.kind == .image else {

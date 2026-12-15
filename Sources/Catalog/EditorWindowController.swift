@@ -252,6 +252,11 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
             guard let self, self.currentDocument.kind.isPlayable else { return }
             self.updateStatus()
         }
+        // An audio file's tags and format arrive once its asset loads.
+        preview.audio.onChange = { [weak self] in
+            guard let self, self.currentDocument.kind == .audio else { return }
+            self.updateStatus()
+        }
         // A model's counts and size arrive once it loads.
         preview.model.onChange = { [weak self] in
             guard let self, self.currentDocument.kind == .model else { return }
@@ -260,6 +265,11 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         // A document's word count arrives once its text has been read.
         preview.document.onChange = { [weak self] in
             guard let self, self.currentDocument.kind == .document else { return }
+            self.updateStatus()
+        }
+        // A spreadsheet's rows arrive as it loads; its sort and sheet show there too.
+        preview.spreadsheet.onChange = { [weak self] in
+            guard let self, self.currentDocument.kind == .spreadsheet else { return }
             self.updateStatus()
         }
         container.addSubview(sidebarBackdrop)
@@ -650,9 +660,11 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         case .markdown: window?.makeFirstResponder(textView)
         case .wiki: window?.makeFirstResponder(currentDocument.wiki?.hostView)
         case .pdf: window?.makeFirstResponder(preview.pdf.pdfView)
-        case .video, .audio: window?.makeFirstResponder(preview.video)
+        case .video: window?.makeFirstResponder(preview.video)
+        case .audio: window?.makeFirstResponder(preview.audio)
         case .model: window?.makeFirstResponder(preview.model.sceneView)
         case .document: window?.makeFirstResponder(preview.document.focusView)
+        case .spreadsheet: window?.makeFirstResponder(preview.spreadsheet.focusView)
         default: window?.makeFirstResponder(preview)
         }
     }
@@ -979,7 +991,13 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
             if statusLabel.stringValue != status { statusLabel.stringValue = status }
             return
         }
-        // Video and audio: duration, picture size, frame rate, codec and size.
+        // Audio: duration, format, sample rate, channels, bitrate and size.
+        if doc.kind == .audio {
+            let status = preview.audio.status(name: doc.name) ?? doc.name
+            if statusLabel.stringValue != status { statusLabel.stringValue = status }
+            return
+        }
+        // Video: duration, picture size, frame rate, codec and size.
         if doc.kind.isPlayable {
             let status = preview.video.status(name: doc.name) ?? doc.name
             if statusLabel.stringValue != status { statusLabel.stringValue = status }
@@ -994,6 +1012,11 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         // A document's status is its kind, its words (once read) and size.
         if doc.kind == .document {
             let status = preview.document.status(name: doc.name)
+            if statusLabel.stringValue != status { statusLabel.stringValue = status }
+            return
+        }
+        if doc.kind == .spreadsheet {
+            let status = preview.spreadsheet.status(name: doc.name)
             if statusLabel.stringValue != status { statusLabel.stringValue = status }
             return
         }
@@ -1580,10 +1603,10 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         pageGlass.setShowing(scrolled)
         // The home page has nothing to list or share.
         let hasActions = doc.kind == .markdown || doc.kind == .image || doc.kind == .pdf || doc.kind.isPlayable
-            || doc.kind == .model || doc.kind == .document || doc.wiki?.route != nil
+            || doc.kind == .model || doc.kind == .document || doc.kind == .spreadsheet || doc.wiki?.route != nil
         pageActions.isHidden = !hasActions || viewing
         statusPill.isHidden = !(doc.kind == .markdown || doc.kind == .pdf || doc.kind.isPlayable || doc.kind == .model
-            || doc.kind == .document
+            || doc.kind == .document || doc.kind == .spreadsheet
             || doc.wiki?.article != nil) || viewing
         updateChatDock()
         backButton.isHidden = doc.wiki?.canGoBack != true || viewing
@@ -1666,7 +1689,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
             } else {
                 chrome.share = text.isEmpty ? .none : .text(text)
             }
-        case .image, .video, .audio, .model, .document:
+        case .image, .video, .audio, .model, .document, .spreadsheet:
             chrome.hasOutline = false
             chrome.outline = []
             chrome.share = doc.url.map { .url($0) } ?? .none
@@ -1841,7 +1864,9 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
             // The repositories of this window's workspace, and no other's.
             context.workspaceSummary = self.agentWorkspaceSummary()
             context.workspaceRepositories = self.resolvedRepositories.map(\.url)
-            let note = self.currentDocument.kind == .markdown && !self.isFromAnotherWorkspace(self.currentDocument.url) ? self.currentDocument : nil
+            // A CSV or TSV tab is a table the tools edit too.
+            let kind = self.currentDocument.kind
+            let note = (kind == .markdown || kind == .spreadsheet) && !self.isFromAnotherWorkspace(self.currentDocument.url) ? self.currentDocument : nil
             let roots = [context.workingDirectory] + (note?.url.map { [$0.deletingLastPathComponent()] } ?? [])
             context.windowTools = NoteTableHub.shared.windowTools(for: self, roots: roots, openNote: note)
             return context
@@ -1902,7 +1927,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
     private func updateChatDock() {
         let doc = currentDocument
         let hasBar = doc.kind == .markdown || doc.kind == .image || doc.kind == .pdf || doc.kind.isPlayable
-            || doc.kind == .model || doc.kind == .document || doc.kind == .wiki
+            || doc.kind == .model || doc.kind == .document || doc.kind == .spreadsheet || doc.kind == .wiki
         let showsButton = hasBar && doc.wiki?.viewer == nil && chrome.chatMode == .closed
         chatHost.isHidden = !(showsButton || chrome.chatFloating)
     }
@@ -2018,13 +2043,19 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         case .video:
             return AgentContext(kind: .video, title: doc.name, fileURL: doc.url, workingDirectory: directory)
         case .audio:
-            return AgentContext(kind: .audio, title: doc.name, fileURL: doc.url, workingDirectory: directory)
+            // Its tags, format and where the player is.
+            return AgentContext(kind: .audio, title: doc.name, fileURL: doc.url, workingDirectory: directory,
+                                details: preview.audio.agentSummary)
         case .model:
             return AgentContext(kind: .model, title: doc.name, fileURL: doc.url, workingDirectory: directory)
         case .document:
             // Its words, when they could be read (Word files; Pages files with an embedded PDF).
             return AgentContext(kind: .document, title: doc.name, fileURL: doc.url,
                                 text: includingText ? preview.document.text : nil, workingDirectory: directory)
+        case .spreadsheet:
+            // Its shape and first rows; CSV and TSV are edited with the table tools.
+            return AgentContext(kind: .document, title: doc.name, fileURL: doc.url,
+                                text: includingText ? preview.spreadsheet.agentText : nil, workingDirectory: directory)
         case .unsupported, .folder, .videoProject:
             return AgentContext(kind: .other, title: doc.name, fileURL: doc.url, workingDirectory: directory)
         }

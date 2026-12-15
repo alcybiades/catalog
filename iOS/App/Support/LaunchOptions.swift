@@ -11,8 +11,13 @@ import CatalogCore
 ///     -theme <name>           plasma, dark, dark-glass, light, light-glass, paper, automatic
 ///     -section agents|files   the section to show first
 ///     -open <relative path>   push this file or folder in Files
-///     -chat first             push the first chat in Agents
+///     -chat first|<n>         push the first (pinned first, then newest) or the nth chat in Agents
 ///     -settings               show the settings sheet
+///     -draft <text>           type this into the pushed chat's composer
+///     -send <text>            send this in the pushed chat once it shows (repeatable: each waits for quiet)
+///     -attach <relative path> attach this folder file to the pushed chat's draft
+///     -agents                 push the folder's agents list
+///     -agent <name>|new       push an agent's editor (or New Agent)
 struct LaunchOptions {
     var testMode = false
     var fixtures = false
@@ -21,7 +26,14 @@ struct LaunchOptions {
     var section: AppSection?
     var open: String?
     var openChat = false
+    /// Which chat `-chat` pushes (0: the first).
+    var chatIndex = 0
     var settings = false
+    var draft: String?
+    var sends: [String] = []
+    var attach: String?
+    var showAgents = false
+    var agentEditor: String?
 
     static let current = LaunchOptions(arguments: ProcessInfo.processInfo.arguments)
 
@@ -37,8 +49,16 @@ struct LaunchOptions {
         theme = value("-theme")
         section = value("-section").flatMap(AppSection.init(rawValue:))
         open = value("-open")
-        openChat = value("-chat") == "first"
+        if let chat = value("-chat") {
+            openChat = true
+            chatIndex = Int(chat).map { max(0, $0 - 1) } ?? 0
+        }
         settings = arguments.contains("-settings")
+        draft = value("-draft")
+        sends = arguments.indices.filter { arguments[$0] == "-send" && $0 + 1 < arguments.count }.map { arguments[$0 + 1] }
+        attach = value("-attach")
+        showAgents = arguments.contains("-agents")
+        agentEditor = value("-agent")
     }
 
     /// A per-launch temporary folder for test-mode state.

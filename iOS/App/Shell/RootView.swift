@@ -11,6 +11,11 @@ enum FilesRoute: Hashable, Codable {
 /// A screen inside the Agents section.
 enum AgentsRoute: Hashable, Codable {
     case chat(UUID)
+    /// The folder's agents.
+    case agents
+    /// An agent's profile editor.
+    case agent(UUID)
+    case newAgent
 }
 
 /// The app's two full-screen sections, Agents and Files, side by side:
@@ -20,6 +25,7 @@ enum AgentsRoute: Hashable, Codable {
 struct RootView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var systemScheme
+    @Environment(\.scenePhase) private var scenePhase
 
     @SceneStorage("section") private var storedSection = AppSection.agents.rawValue
     @SceneStorage("filesPath") private var storedFilesPath = Data()
@@ -49,6 +55,7 @@ struct RootView: View {
         .animation(.smooth(duration: 0.25), value: currentPathIsEmpty)
         .background { ThemedBackground() }
         .environment(\.theme, theme)
+        .environment(\.composerMicControl, DictationCenter.shared(for: model).micControl)
         .font(theme.interface())
         .foregroundStyle(theme.foreground)
         .tint(theme.accent)
@@ -59,6 +66,29 @@ struct RootView: View {
                 .preferredColorScheme(model.settings.theme == .automatic ? nil : theme.colorScheme)
         }
         .onAppear(perform: restore)
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .background: model.background.enteredBackground()
+            case .active:
+                model.background.enteredForeground()
+                Task { await model.chats.reloadAgents(in: model.folder.root) }
+            default: break
+            }
+        }
+        // A chat asked to show a file: switch to Files and push it.
+        .onChange(of: model.filesRequest) { _, request in
+            guard let request else { return }
+            model.filesRequest = nil
+            filesPath = routes(for: request)
+            section = .files
+        }
+        // A notification was tapped: show its chat.
+        .onChange(of: model.chatRequest) { _, request in
+            guard let request, model.chats.session(request) != nil else { return }
+            model.chatRequest = nil
+            section = .agents
+            agentsPath = [.chat(request)]
+        }
         .onChange(of: section) { storedSection = section.rawValue }
         .onChange(of: filesPath) { storedFilesPath = (try? JSONEncoder().encode(filesPath)) ?? Data() }
         .onChange(of: agentsPath) { storedAgentsPath = (try? JSONEncoder().encode(agentsPath)) ?? Data() }
@@ -75,18 +105,21 @@ struct RootView: View {
         if options.testMode {
             // Tests start from their arguments, not from a previous run.
             section = options.section ?? .agents
-            if let open = options.open {
-                let parts = open.split(separator: "/").map(String.init)
-                var routes: [FilesRoute] = []
-                for index in parts.indices.dropLast() { routes.append(.folder(parts[...index].joined(separator: "/"))) }
-                if let root = model.folder.root {
-                    let url = root.appendingPathComponent(open)
-                    let isFolder = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
-                    routes.append(isFolder ? .folder(open) : .file(open))
+            if let open = options.open { filesPath = routes(for: open) }
+            let chats = model.chats.sorted
+            if options.openChat, options.chatIndex < chats.count { agentsPath = [.chat(chats[options.chatIndex].id)] }
+            if options.showAgents { agentsPath = [.agents] }
+            if let editor = options.agentEditor {
+                if editor == "new" {
+                    agentsPath = [.agents, .newAgent]
+                } else {
+                    // Agents load in the background: push once they're in.
+                    Task {
+                        for _ in 0..<50 where model.chats.agents.isEmpty { try? await Task.sleep(for: .milliseconds(100)) }
+                        if let agent = AgentProfiles.agent(named: editor, in: model.chats.agents) { agentsPath = [.agents, .agent(agent.id)] }
+                    }
                 }
-                filesPath = routes
             }
-            if options.openChat, let first = model.chats.sorted.first { agentsPath = [.chat(first.id)] }
             return
         }
         section = AppSection(rawValue: storedSection) ?? .agents
@@ -101,9 +134,25 @@ struct RootView: View {
         }
         if let chats = try? JSONDecoder().decode([AgentsRoute].self, from: storedAgentsPath) {
             agentsPath = Array(chats.prefix { route in
-                if case .chat(let id) = route { return model.chats.session(id) != nil }
-                return false
+                switch route {
+                case .chat(let id): model.chats.session(id) != nil
+                case .agents: true
+                case .agent, .newAgent: false
+                }
             })
         }
+    }
+
+    /// The Files screens leading to `path` (its folders, then it).
+    private func routes(for path: String) -> [FilesRoute] {
+        let parts = path.split(separator: "/").map(String.init)
+        var routes: [FilesRoute] = []
+        for index in parts.indices.dropLast() { routes.append(.folder(parts[...index].joined(separator: "/"))) }
+        if let root = model.folder.root {
+            let url = root.appendingPathComponent(path)
+            let isFolder = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+            routes.append(isFolder ? .folder(path) : .file(path))
+        }
+        return routes
     }
 }

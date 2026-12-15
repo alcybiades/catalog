@@ -125,6 +125,7 @@
   pressing it only logs (`CATALOG_MEDIA_LOG=path`; `document open …`, and
   `document <name> <rendering> in <ms>` per load). Quick Look's remote view
   shows in `--snapshot` captures of hidden test windows.
+- Spreadsheets (CSV, TSV, XLSX in a native grid; Numbers and `.xls` via Quick Look; the table tools on CSV/TSV): see `docs/spreadsheets.md` (fixtures in `Support/TestFixtures/SpreadsheetFixtures.swift`, `--sheet-*` test flags).
 - Video editor (test mode; see `EditorScripting`): `--video-editor <media or
   .cve>` opens the editor window alone (snapshots capture it, or the viewer's
   full-screen window). Once its media has loaded and a frame shows, these
@@ -162,6 +163,7 @@
   budgets in `docs/video-editor.md`; `.build/tests/editor-benchmark
   --fixtures <folder>` only writes the fixture project (`Benchmark.cve`,
   fixed clip ids such as `clip-v2-overlay`) for UI checks.
+- `make test-chat-scroll` runs the workspace suite with `CATALOG_SCROLL_TESTS=1`, adding the agent chat's scroll checks (send jumps to the bottom, streaming doesn't yank a reader); they're off in `make test` because SwiftUI's lazy list occasionally loops forever laying out in an offscreen window (about 1 run in 8–25), so the target kills the run after 10 minutes.
 - The assistant's table tools and scripting sandbox (`docs/agent-tables.md`):
   `--notes-mcp-info <file>` (test mode) writes, once the note window is up,
   the table tools' MCP endpoint for its runs (`url`, `port`, `token`,
@@ -180,6 +182,8 @@
   which has the "Let the agent run scripts inside the workspace" toggle
   (`.build/tests/table-mcp-test --settings-shot path.png --theme dark`).
   `--snapshot` captures come out blank while the screen is locked.
+- Connected agents (the inbound MCP server, `docs/mcp-server.md`): `make test-inbound-mcp`; test flags `--inbound-mcp-fixture`, `--inbound-mcp-info`, `--connected-agents[-reveal|-shot]`.
+- Agent permission cards, `request_access` and their test flags (`--permission-auto`, `--permission-mcp-info`, `make test-permission-mcp`): see `docs/agent-permissions.md`.
 - A freshly built `dist/Catalog.app` lists `~/Documents` in its sidebar before
   any folder passed at launch opens, which can raise a privacy prompt; for
   automated checks, run its executable directly with `CATALOG_TEST_MODE=1` and
@@ -187,6 +191,7 @@
 - Open notes follow their files live: to check how an outside (assistant)
   edit animates in, launch on a fixture note with `--snapshot-frames`, wait
   for the first snapshot, then overwrite the fixture file from the shell.
+- Open in DaVinci Resolve / Final Cut Pro (FCPXML handoff): see `docs/pro-handoff.md` (`--handoff-apps`, `--editor-handoff-sheet`; never drive those apps).
 - Video editor timeline and inspector, without the editor window:
   `--timeline-harness file.cve` (or a media file, which makes an untitled
   project of it) opens a bare window with only the `TimelineView` above the
@@ -215,6 +220,8 @@
   work (layout plus Core Animation commit), slow renders, and main-thread
   stalls over 8 ms (a watchdog thread), ending with p50/p95/max; the summary
   also prints to stdout.
+- Audio files open in the audio viewer (`AudioPane`: waveform, tags, speed;
+  `--video-time` applies too); see `docs/audio-viewer.md`.
 - iOS app (`iOS/`, `Sources/CatalogCore`): see `docs/ios.md` (`make ios-build`, `make ios-test`, simulator-only `-test-mode` flags).
 - Workspaces and repositories (switcher, Quick Open, scoping, test flags
   and `make test-workspaces`): see `docs/workspaces.md`.

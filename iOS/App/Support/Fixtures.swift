@@ -3,9 +3,11 @@ import CatalogCore
 
 /// Synthetic content for test mode (`-fixtures`): a small notes folder with
 /// headings, tasks, tables (one wide), an image, a spreadsheet, a subfolder
-/// and one workspace agent in the Mac's format, plus two staged chats.
+/// and two workspace agents in the Mac's format, plus three staged chats
+/// (one with an agent, one with Claude, a pinned group with a handoff).
 enum Fixtures {
     static let agentID = UUID(uuidString: "6F1E2A64-0B6B-4C1D-9C55-2B1D3C4E5F60")!
+    static let storyboardID = UUID(uuidString: "7A2B3C4D-1E2F-4A5B-8C6D-7E8F9A0B1C2D")!
 
     static func makeFolder(in parent: URL) -> URL {
         let root = parent.appendingPathComponent("Notes", isDirectory: true)
@@ -14,6 +16,9 @@ enum Fixtures {
         write(welcome, to: root.appendingPathComponent("Welcome.md"))
         write(readingList, to: root.appendingPathComponent("Reading List.md"))
         write(kyoto, to: root.appendingPathComponent("Projects/Kyoto Trip.md"))
+        // What the staged group chat's Storyboard wrote.
+        write("# Kyoto clip (10 s)\n\n1. Torii gates at sunrise\n2. Philosopher's path, slow pan\n3. Nishiki market close-ups\n",
+              to: root.appendingPathComponent("Projects/Kyoto Clip.md"))
         write("Item,Qty,Price\nTea,2,4.50\nNotebook,1,12.00\n", to: root.appendingPathComponent("Budget.csv"))
         try? image(size: CGSize(width: 1200, height: 800), hue: 0.58).pngData()?.write(to: root.appendingPathComponent("Harbor.png"))
         ViewerFixtures.write(into: root)
@@ -26,6 +31,23 @@ enum Fixtures {
         write("You keep the reading list and research notes tidy, and you summarize what's new.\n", to: agent.appendingPathComponent("instructions.md"))
         write("# Memory index: one line per memory file in this folder, as - [Title](file.md): what it holds.\n", to: agent.appendingPathComponent("MEMORY.md"))
         try? image(size: CGSize(width: 256, height: 256), hue: 0.08).pngData()?.write(to: agent.appendingPathComponent("avatar.png"))
+
+        // A second agent, as the Mac writes one, with the phone's optional model.
+        let storyboard = root.appendingPathComponent("agent-memories/Storyboard", isDirectory: true)
+        try? manager.createDirectory(at: storyboard, withIntermediateDirectories: true)
+        write("""
+        {
+          "created" : "2026-11-02T09:30:00Z",
+          "id" : "\(storyboardID.uuidString)",
+          "model" : "claude-sonnet-5-5",
+          "name" : "Storyboard",
+          "tagline" : "Turns notes into shot lists and short video outlines."
+        }
+
+        """, to: storyboard.appendingPathComponent("agent.json"))
+        write("You turn notes into shot lists and outlines for short videos. Keep shots concrete and short.\n", to: storyboard.appendingPathComponent("instructions.md"))
+        write("# Memory index: one line per memory file in this folder, as - [Title](file.md): what it holds.\n\n- [Clip length](clip-length.md): the user prefers clips under 15 seconds\n", to: storyboard.appendingPathComponent("MEMORY.md"))
+        write("The user prefers clips under 15 seconds.\n", to: storyboard.appendingPathComponent("clip-length.md"))
         return root
     }
 
@@ -47,7 +69,19 @@ enum Fixtures {
                 .init(kind: "assistant", text: "Added a **Packing** section to `Projects/Kyoto Trip.md` with eight items."),
             ],
             workspace: workspace, model: ClaudeModel.sonnet.id)
-        return [withAgent, generic]
+        let group = ChatRecord(
+            id: UUID(uuidString: "1B2C3D4E-0000-4000-8000-000000000003")!, lastActivity: now.addingTimeInterval(-3600),
+            items: [
+                .init(kind: "user", text: "@Lorekeeper can we get a short video of the Kyoto plan?", seq: 0),
+                .init(kind: "assistant", text: "I'll gather the Kyoto notes. @Storyboard, please turn *Projects/Kyoto Trip.md* into a short clip outline.", author: agentID, seq: 1),
+                .init(kind: "tool", text: "Created Projects/Kyoto Clip.md", url: workspace.appendingPathComponent("Projects/Kyoto Clip.md"), author: storyboardID,
+                      change: FileChange(kind: .created, path: "Projects/Kyoto Clip.md", after: "# Kyoto clip (10 s)\n\n1. Torii gates at sunrise\n2. Philosopher's path, slow pan\n3. Nishiki market close-ups\n")),
+                .init(kind: "assistant", text: "Outlined a three-shot, 10-second clip in `Projects/Kyoto Clip.md`. @Lorekeeper, it's ready for your trip notes.", author: storyboardID, seq: 2),
+                .init(kind: "assistant", text: "Storyboard's outline is in **Projects/Kyoto Clip.md**: torii gates, the philosopher's path, then the market.", author: agentID, seq: 3),
+            ],
+            threads: [agentID.uuidString: .init(cursor: 4), storyboardID.uuidString: .init(cursor: 4), ChatRecord.genericThread: .init(cursor: 4)],
+            participants: [agentID, storyboardID], workspace: workspace, model: ClaudeModel.opus.id, pinned: true)
+        return [withAgent, generic, group]
     }
 
     private static func write(_ text: String, to url: URL) {

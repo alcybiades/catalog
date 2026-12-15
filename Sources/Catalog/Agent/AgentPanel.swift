@@ -266,7 +266,8 @@ struct AgentPanel: View {
                         if row.startsGroup, let author = row.item.author {
                             AuthorLabel(profile: chat.profile(author), name: chat.name(of: author))
                         }
-                        ItemView(item: row.item, font: font, mentions: mentions, openFile: { session.openFile?($0) }, openMedia: openMedia)
+                        ItemView(item: row.item, font: font, mentions: mentions, openFile: { session.openFile?($0) }, openMedia: openMedia,
+                                 resolvePermission: { [weak chat] in chat?.resolvePermission(row.item.id, $0) })
                     }
                     .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 8)), removal: .opacity))
                 }
@@ -296,11 +297,29 @@ struct AgentPanel: View {
             guard followsOutput else { return }
             scrollPosition.scrollTo(edge: .bottom)
         }
-        .onChange(of: session.items.count) { old, new in
-            if new > old, session.items.last?.kind == .user { followsOutput = true }
+        // Sending (from any window or path) jumps to the bottom and follows
+        // again. Its own task: in the growth handler, which can run first,
+        // the flag would still say the reader is scrolled up. The jump
+        // repeats for a moment, since the bottom moves while the rows it
+        // brings into view are measured (the stack is lazy) and the new
+        // message animates in.
+        .task(id: session.items.last(where: { $0.kind == .user })?.id) {
+            followsOutput = true
+            for _ in 0..<6 {
+                guard !userScrolling, !Task.isCancelled else { return }
+                jumpToBottom()
+                try? await Task.sleep(for: .milliseconds(100))
+            }
         }
         .scrollEdgeEffectStyle(.soft, for: .all)
         .animation(.snappy, value: session.items.count)
+    }
+
+    /// At once: an animated scroll aims at a bottom that is still moving.
+    private func jumpToBottom() {
+        var jump = Transaction()
+        jump.disablesAnimations = true
+        withTransaction(jump) { scrollPosition.scrollTo(edge: .bottom) }
     }
 
     /// The lightbox over this window, stepping through all the
@@ -505,6 +524,8 @@ private struct ItemView: View {
     let mentions: [(id: UUID, name: String)]
     let openFile: (URL) -> Void
     let openMedia: (AgentMedia) -> Void
+    /// Answers a permission card.
+    var resolvePermission: (PermissionAnswer) -> Void = { _ in }
 
     var body: some View {
         if item.media.isEmpty {
@@ -573,6 +594,12 @@ private struct ItemView: View {
                 }
         case .tool:
             ToolRow(item: item, openFile: openFile)
+        case .permission:
+            if let ask = item.permission {
+                PermissionCard(item: item, ask: ask, resolve: resolvePermission)
+            } else {
+                ToolRow(item: item, openFile: openFile)
+            }
         case .error:
             Label(item.text, systemImage: "exclamationmark.triangle")
                 .font(WikiTheme.interface(size: 12.5))

@@ -9,6 +9,8 @@ SOURCES := $(shell find Sources/Catalog -name '*.swift')
 BUNDLE := dist/$(APP).app
 BIN    := .build/release/$(APP)
 
+.PHONY: build app run install clean test test-editor-mcp test-table-mcp test-inbound-mcp test-agent-sandbox benchmark-gallery benchmark-video benchmark-editor
+.PHONY: build app run install clean test test-editor-mcp test-table-mcp test-permission-mcp test-agent-sandbox benchmark-gallery benchmark-video benchmark-editor
 .PHONY: build app run install clean test ios-build ios-test core-drift test-editor-mcp test-table-mcp test-agent-sandbox benchmark-gallery benchmark-video benchmark-editor
 .PHONY: build app run install clean test test-editor-mcp test-table-mcp test-workspaces test-agent-sandbox benchmark-gallery benchmark-video benchmark-editor
 
@@ -26,6 +28,7 @@ test:
 		Sources/Catalog/Model3D.swift \
 		Sources/Catalog/GLTF.swift \
 		Sources/Catalog/DocumentFile.swift \
+		Sources/Catalog/Spreadsheet.swift \
 		Sources/Catalog/EmbeddedQuote.swift \
 		Sources/Catalog/ImageClipboard.swift \
 		Sources/Catalog/EditorTextView.swift \
@@ -39,11 +42,20 @@ test:
 	@xcrun swiftc -o .build/tests/tables Sources/Catalog/MarkdownTables.swift Sources/Catalog/MarkdownTableEdits.swift \
 		Sources/Catalog/TextDiff.swift Support/TableTests/main.swift
 	@.build/tests/tables
+	@xcrun swiftc -O -o .build/tests/spreadsheets Sources/Catalog/Spreadsheet.swift Sources/Catalog/XLSXReader.swift Sources/Catalog/DelimitedTables.swift \
+		Sources/Catalog/MarkdownTables.swift Sources/Catalog/MarkdownTableEdits.swift Sources/Catalog/TextDiff.swift \
+		Sources/Catalog/DocumentFile.swift Sources/Catalog/ImageLoader.swift Sources/Catalog/Model3D.swift Sources/Catalog/GLTF.swift \
+		Support/TestFixtures/SpreadsheetFixtures.swift Support/SpreadsheetTests/main.swift
+	@.build/tests/spreadsheets
+	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/inbound-mcp $(filter-out Sources/Catalog/main.swift,$(SOURCES)) Support/InboundMCPTests/main.swift
+	@.build/tests/inbound-mcp
+	@xcrun swiftc -o .build/tests/permissions Sources/Catalog/Agent/AgentPermissionRules.swift Support/PermissionTests/main.swift
+	@.build/tests/permissions
 	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/workspace-groups Sources/Catalog/AppState.swift Sources/Catalog/WorkspaceGroups.swift \
 		Support/WorkspaceGroupTests/main.swift
 	@.build/tests/workspace-groups
 	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/workspace $(filter-out Sources/Catalog/main.swift,$(SOURCES)) \
-		Support/TestFixtures/MediaFixtures.swift Support/TestFixtures/DocumentFixtures.swift Support/ModelFixtures.swift Support/WorkspaceTests/main.swift
+		Support/TestFixtures/MediaFixtures.swift Support/TestFixtures/DocumentFixtures.swift Support/TestFixtures/SpreadsheetFixtures.swift Support/ModelFixtures.swift Support/WorkspaceTests/main.swift Support/WorkspaceTests/AudioTests.swift
 	@.build/tests/workspace
 	@xcrun swiftc -o .build/tests/images Sources/Catalog/ImageLoader.swift Sources/Catalog/Model3D.swift Sources/Catalog/GLTF.swift \
 		Sources/Catalog/DocumentFile.swift \
@@ -72,6 +84,15 @@ test-editor-mcp: app
 	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/editor-mcp-test $(filter-out Sources/Catalog/main.swift,$(SOURCES)) Support/VideoTests/FixtureMedia.swift Support/EditorMCPTest/main.swift
 	@.build/tests/editor-mcp-test $(EDITOR_MCP_ARGS)
 
+# The agent chat's scroll checks (off in `make test`): the workspace suite
+# with CATALOG_SCROLL_TESTS=1, killed after 10 minutes so a SwiftUI layout hang fails.
+.PHONY: test-chat-scroll
+test-chat-scroll:
+	@mkdir -p .build/tests
+	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/workspace $(filter-out Sources/Catalog/main.swift,$(SOURCES)) \
+		Support/TestFixtures/MediaFixtures.swift Support/TestFixtures/DocumentFixtures.swift Support/ModelFixtures.swift Support/WorkspaceTests/main.swift Support/WorkspaceTests/AudioTests.swift
+	@CATALOG_SCROLL_TESTS=1 perl -e 'alarm 600; exec @ARGV' .build/tests/workspace
+
 # The assistant's table tools end to end: builds the app, launches it in
 # test mode on a generated 22-table note and drives its MCP server with curl.
 test-table-mcp: app
@@ -79,6 +100,20 @@ test-table-mcp: app
 	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/table-mcp-test $(filter-out Sources/Catalog/main.swift,$(SOURCES)) Support/TableMCPTest/main.swift
 	@.build/tests/table-mcp-test $(TABLE_MCP_ARGS)
 
+# The inbound MCP server (connected agents) end to end: builds the app,
+# launches it in test mode with fixture connections and drives it with curl.
+# INBOUND_MCP_ARGS="--claude" adds a real `claude -p` run (haiku, a few cents).
+test-inbound-mcp: app
+	@mkdir -p .build/tests
+	@xcrun swiftc -o .build/tests/inbound-mcp-test Support/InboundMCPTest/main.swift
+	@.build/tests/inbound-mcp-test $(INBOUND_MCP_ARGS)
+# Agent permission cards end to end: builds the app, launches it in test
+# mode and plays Claude Code's permission handler calls with curl while a
+# scripted approver answers the cards. See docs/agent-permissions.md.
+test-permission-mcp: app
+	@mkdir -p .build/tests
+	@xcrun swiftc -o .build/tests/permission-mcp-test Support/PermissionMCPTest/main.swift
+	@.build/tests/permission-mcp-test $(PERMISSION_MCP_ARGS)
 # Workspaces end to end: builds the app and runs test-mode instances (temp
 # HOME) to switch workspaces, check sidebar and Quick Open scoping, and the
 # restore on relaunch. WORKSPACES_ARGS="--snapshots folder" also captures

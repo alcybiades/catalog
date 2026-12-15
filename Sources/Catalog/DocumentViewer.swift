@@ -606,10 +606,11 @@ extension DocumentApps {
         guard AppState.isTesting, let index = CommandLine.arguments.firstIndex(of: "--document-apps"),
               CommandLine.arguments.indices.contains(index + 1) else { return }
         let installed = Set(CommandLine.arguments[index + 1].lowercased().split(separator: ",").map(String.init))
+        let apps = [pagesID: ("pages", "/Applications/Pages.app"), wordID: ("word", "/Applications/Microsoft Word.app"),
+                    numbersID: ("numbers", "/Applications/Numbers.app"), excelID: ("excel", "/Applications/Microsoft Excel.app")]
         locate = { id in
-            let name = id == pagesID ? "pages" : id == wordID ? "word" : id
-            guard installed.contains(name) else { return nil }
-            return URL(fileURLWithPath: id == pagesID ? "/Applications/Pages.app" : "/Applications/Microsoft Word.app")
+            guard let app = apps[id], installed.contains(app.0) else { return nil }
+            return URL(fileURLWithPath: app.1)
         }
         defaultApp = { _ in installed.contains("default") ? URL(fileURLWithPath: "/System/Applications/TextEdit.app") : nil }
     }

@@ -4,6 +4,10 @@ import Foundation
 // (`ChatRecord`, schema 1) is the Mac's, field for field, so a chat file
 // written on one device reads on the other; iOS adds only the optional
 // `model` (which Claude model the chat uses), which the Mac's decoder ignores.
+// Later iOS additions, all optional and ignored by the Mac: `pinned` and
+// `title` (chat list), `Item.change` (an agent's file change, for diff and
+// undo), `Thread.suspended` (a turn iOS cut off). `Item.permission` is the
+// Mac's own field from its permission cards (PR #80).
 // Not copied: `ChatArchive.standard` (Mac app paths), the CLI session
 // helpers, and `ChatSummary.preview(of:)` (it takes the Mac's
 // AgentConversation items; `preview(of:)` below takes records).
@@ -31,10 +35,14 @@ public struct ChatRecord: Codable, Equatable, Sendable {
     public var workspace: URL?
     /// iOS: the Claude model id this chat runs on.
     public var model: String?
+    /// iOS: pinned to the top of the chat list.
+    public var pinned: Bool?
+    /// iOS: a name the user gave the chat (else it's titled by its first message).
+    public var title: String?
 
     public init(id: UUID = UUID(), backend: String = ChatRecord.claudeAPIBackend, lastActivity: Date = Date(), isUnread: Bool = false,
                 items: [Item] = [], threads: [String: Thread] = [:], participants: [UUID]? = nil, workspace: URL? = nil,
-                model: String? = nil) {
+                model: String? = nil, pinned: Bool? = nil, title: String? = nil) {
         self.id = id
         self.backend = backend
         self.lastActivity = lastActivity
@@ -44,11 +52,13 @@ public struct ChatRecord: Codable, Equatable, Sendable {
         self.participants = participants
         self.workspace = workspace
         self.model = model
+        self.pinned = pinned
+        self.title = title
     }
 
     public struct Item: Codable, Equatable, Identifiable, Sendable {
         public var id: UUID
-        /// "user", "assistant", "tool" or "error".
+        /// "user", "assistant", "tool", "error" or "permission".
         public var kind: String
         public var text: String
         public var detail: String?
@@ -60,9 +70,13 @@ public struct ChatRecord: Codable, Equatable, Sendable {
         public var author: UUID?
         /// Its message's number in the chat's log, which cursors count.
         public var seq: Int?
+        /// A permission card's request (kind "permission"; the Mac's field).
+        public var permission: PermissionAsk?
+        /// iOS: what a tool call changed (kind "tool").
+        public var change: FileChange?
 
         public init(id: UUID = UUID(), kind: String, text: String, detail: String? = nil, status: String = "done", url: URL? = nil,
-                    media: [Media]? = nil, author: UUID? = nil, seq: Int? = nil) {
+                    media: [Media]? = nil, author: UUID? = nil, seq: Int? = nil, permission: PermissionAsk? = nil, change: FileChange? = nil) {
             self.id = id
             self.kind = kind
             self.text = text
@@ -72,13 +86,20 @@ public struct ChatRecord: Codable, Equatable, Sendable {
             self.media = media
             self.author = author
             self.seq = seq
+            self.permission = permission
+            self.change = change
         }
     }
 
     public struct Media: Codable, Equatable, Sendable {
         public var url: URL
-        /// "image" or "video".
+        /// "image", "video", "pdf", "model", "document" (the Mac's kinds); iOS adds "file".
         public var kind: String
+
+        public init(url: URL, kind: String) {
+            self.url = url
+            self.kind = kind
+        }
     }
 
     /// One model session: the CLI's session id (Mac only), or the Messages
@@ -92,13 +113,17 @@ public struct ChatRecord: Codable, Equatable, Sendable {
         public var inbox: [UUID]?
         /// The user cut off its last turn.
         public var interrupted: Bool?
+        /// iOS: the app was suspended mid-turn; the chat offers to continue.
+        public var suspended: Bool?
 
-        public init(cliSessionID: String? = nil, history: [JSONValue]? = nil, cursor: Int? = nil, inbox: [UUID]? = nil, interrupted: Bool? = nil) {
+        public init(cliSessionID: String? = nil, history: [JSONValue]? = nil, cursor: Int? = nil, inbox: [UUID]? = nil, interrupted: Bool? = nil,
+                    suspended: Bool? = nil) {
             self.cliSessionID = cliSessionID
             self.history = history
             self.cursor = cursor
             self.inbox = inbox
             self.interrupted = interrupted
+            self.suspended = suspended
         }
     }
 }
