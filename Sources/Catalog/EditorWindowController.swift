@@ -33,8 +33,11 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
     /// links and the @ picker key on (see `EditorWindowController+Workspaces`).
     /// Without one (single-file mode) the assistant is the generic one.
     var workspace: Workspace?
-    /// The window's workspace: a `WorkspaceGroup` of repositories.
-    var spaceID = WorkspaceGroupStore.shared.current.id
+    /// The window's workspace (a `WorkspaceGroup` of repositories), or nil
+    /// for Local: a plain folder (`localFolder`) or none, as before workspaces.
+    var spaceID: UUID? = WorkspaceGroupStore.shared.current?.id
+    /// The folder a Local window has open, if any.
+    var localFolder: URL?
     /// Per workspace, the repository this window last worked in.
     var activeRepositoryBySpace: [UUID: URL] = [:]
     /// File indexes of the workspace's repositories, by path; `workspace`
@@ -1126,10 +1129,11 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         }
     }
 
-    /// Restores the sidebar: working in the repository at `root` (added to
-    /// the window's workspace if it isn't in one), or in none.
+    /// Restores the sidebar: working in the folder at `root` (the window's
+    /// workspace's repository if it is one, else the folder Local), or in none.
+    /// Never adds the folder to a workspace.
     func restoreWorkspace(root: URL?, collapsed: Bool, width: CGFloat) {
-        if let root { showRepository(root, expand: true) } else { reloadRepositories(); activateRepository(nil) }
+        if let root { showFolder(root, expand: true) } else { reloadRepositories(); activateRepository(nil) }
         sidebarCollapsed = collapsed; sidebarWidth = max(Self.minSidebarWidth, min(width, 600))
         updateSidebar()
         refreshChrome()
@@ -1143,8 +1147,13 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         for doc in documents where doc.kind == .markdown { syncFromDisk(doc) }
     }
 
-    /// Stops working in a repository (it stays in the workspace).
+    /// Stops working in a repository (it stays in the workspace); a Local
+    /// window goes back to listing ~/Documents, as before workspaces.
     @objc func closeFolder(_ sender: Any?) {
+        if spaceID == nil, localFolder != nil {
+            localFolder = nil
+            reloadRepositories()
+        }
         activateRepository(nil)
         updateSidebar()
         refreshChrome()
@@ -2494,6 +2503,8 @@ extension EditorWindowController: NSMenuItemValidation {
             return true
         case #selector(closeFolder(_:)):
             return workspace != nil
+        case #selector(editWorkspace(_:)), #selector(addRepository(_:)), #selector(switchWorkspace(_:)), #selector(switchToLocal(_:)):
+            return validateWorkspaceItem(item)
         case #selector(saveDocument(_:)), #selector(saveDocumentAs(_:)):
             return currentDocument.kind == .markdown
         case #selector(moveTabToNewWindow(_:)):

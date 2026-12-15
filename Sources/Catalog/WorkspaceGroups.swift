@@ -77,15 +77,23 @@ struct WorkspaceGroup: Codable, Equatable, Identifiable {
 }
 
 /// Everything the store persists, versioned for later migrations.
+///
+/// Version 2: workspaces are optional. A window may show none ("Local"),
+/// and that is the default; `current == nil` means new windows open Local.
+/// Version 1 always held at least one, auto-made as "Personal".
 struct WorkspaceLibrary: Codable, Equatable {
-    var version = 1
+    static let currentVersion = 2
+    var version = WorkspaceLibrary.currentVersion
     var workspaces: [WorkspaceGroup]
-    /// The workspace new windows open in: the one last used.
+    /// The workspace new windows open in: the one last used, or nil for Local.
     var current: UUID?
 }
 
 /// The app's workspaces, in this device's settings. One instance for the
 /// app (`shared`); tests make their own over a scratch `UserDefaults`.
+///
+/// Workspaces are opt-in (meant for shared, later cloud-backed file
+/// systems); opening a folder never needs one. See docs/workspaces.md.
 final class WorkspaceGroupStore {
     /// Posted on the main queue (asynchronously) after anything changes.
     static let didChange = Notification.Name("CatalogWorkspaceGroupsDidChange")
@@ -99,18 +107,21 @@ final class WorkspaceGroupStore {
     init(defaults: UserDefaults) {
         self.defaults = defaults
         if let data = defaults.data(forKey: Self.defaultsKey),
-           let library = try? JSONDecoder().decode(WorkspaceLibrary.self, from: data), !library.workspaces.isEmpty {
-            self.library = library
+           let stored = try? JSONDecoder().decode(WorkspaceLibrary.self, from: data) {
+            library = stored
+            if stored.version < WorkspaceLibrary.currentVersion {
+                library = Self.upgrade(stored, defaults: defaults)
+                save()
+            }
         } else {
-            // First launch with workspaces: today's folders become the
-            // Personal workspace's repositories, so nothing changes.
-            self.library = WorkspaceLibrary(workspaces: [Self.migratedPersonal(defaults: defaults)])
-            save()
+            // No workspaces until the user makes one: every window is Local.
+            library = WorkspaceLibrary(workspaces: [])
         }
     }
 
     var workspaces: [WorkspaceGroup] { library.workspaces }
-    var current: WorkspaceGroup { workspace(library.current) ?? library.workspaces[0] }
+    /// The workspace new windows open in, or nil for Local.
+    var current: WorkspaceGroup? { workspace(library.current) }
 
     func workspace(_ id: UUID?) -> WorkspaceGroup? {
         guard let id else { return nil }
@@ -124,24 +135,31 @@ final class WorkspaceGroupStore {
 
     // MARK: Migration
 
-    /// The folders open in the saved session's windows, then folders among
-    /// the recent files, in that order and without duplicates or folders
-    /// that are gone.
-    static func migratedPersonal(defaults: UserDefaults) -> WorkspaceGroup {
-        let sessionFolders = (defaults.array(forKey: "sessionWindows") as? [[String: Any]] ?? [])
-            .compactMap { $0["workspace"] as? String }
-        let recents = defaults.stringArray(forKey: "recentFiles") ?? []
-        var seen = Set<String>()
-        var repositories: [Repository] = []
-        for path in sessionFolders + recents where !path.isEmpty {
-            let url = URL(fileURLWithPath: path).standardizedFileURL
-            var isDirectory: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue,
-                  (try? url.resourceValues(forKeys: [.isPackageKey]).isPackage) != true,
-                  seen.insert(url.path).inserted else { continue }
-            repositories.append(Repository(url: url))
+    /// Whether `group` is the "Personal" workspace version 1 made by itself
+    /// on first launch, with its name, icon and colour untouched.
+    static func isUntouchedAutoMigration(_ group: WorkspaceGroup) -> Bool {
+        group.name == "Personal" && group.symbol == "house" && group.color == "blue"
+    }
+
+    /// Version 1 → 2. A library holding only the auto-made "Personal"
+    /// workspace is dissolved: the library becomes empty, windows that
+    /// showed it restore Local on the folder they had active (their saved
+    /// `space` no longer resolves), and its folders join the end of the
+    /// recent files so Open Recent still reaches them. Any other library is
+    /// kept as it is. Files, agents and chats are never touched.
+    static func upgrade(_ old: WorkspaceLibrary, defaults: UserDefaults) -> WorkspaceLibrary {
+        guard old.workspaces.count == 1, let only = old.workspaces.first, isUntouchedAutoMigration(only) else {
+            var kept = old
+            kept.version = WorkspaceLibrary.currentVersion
+            if !kept.workspaces.contains(where: { $0.id == kept.current }) { kept.current = kept.workspaces.first?.id }
+            return kept
         }
-        return WorkspaceGroup(name: "Personal", symbol: "house", color: "blue", repositories: repositories)
+        var recents = defaults.stringArray(forKey: "recentFiles") ?? []
+        for repository in only.repositories where !recents.contains(repository.path) {
+            recents.append(repository.path)
+        }
+        defaults.set(recents, forKey: "recentFiles")
+        return WorkspaceLibrary(workspaces: [], current: nil)
     }
 
     // MARK: Changes
@@ -153,7 +171,6 @@ final class WorkspaceGroupStore {
     private func commit(_ change: (inout WorkspaceLibrary) -> Void) {
         var next = library
         change(&next)
-        if next.workspaces.isEmpty { next.workspaces = [WorkspaceGroup(name: "Personal")] }
         guard next != library else { return }
         library = next
         save()
@@ -169,8 +186,9 @@ final class WorkspaceGroupStore {
         }
     }
 
-    func setCurrent(_ id: UUID) {
-        guard workspace(id) != nil else { return }
+    /// The workspace new windows open in; nil for Local.
+    func setCurrent(_ id: UUID?) {
+        guard id == nil || workspace(id) != nil else { return }
         commit { $0.current = id }
     }
 
@@ -204,13 +222,12 @@ final class WorkspaceGroupStore {
         }
     }
 
-    /// Forgets a workspace. Its folders stay on disk; the last workspace
-    /// can't be removed.
+    /// Forgets a workspace. Its folders stay on disk. The last one can go
+    /// too: Local is always there.
     func removeWorkspace(_ id: UUID) {
-        guard library.workspaces.count > 1 else { return }
         commit { library in
             library.workspaces.removeAll { $0.id == id }
-            if library.current == id { library.current = library.workspaces.first?.id }
+            if library.current == id { library.current = nil }
         }
     }
 

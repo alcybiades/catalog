@@ -10,7 +10,8 @@ struct QuickOpenResult: Equatable {
 }
 
 /// Quick Open (⌘P): finds files by name across the window's current
-/// workspace — every repository in it, and nothing outside it.
+/// workspace — every repository in it, and nothing outside it — or, in a
+/// Local window, in its open folder.
 enum QuickOpen {
     static let limit = 50
 

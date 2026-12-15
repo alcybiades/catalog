@@ -6,7 +6,10 @@ import AppKit
 /// - `--workspace-fixture file.json` replaces the workspaces before any
 ///   window opens: `[{"name", "symbol"?, "color"?, "repositories": [path]}]`,
 ///   the first current.
-/// - `--switch-workspace "Name"` switches the key window to that workspace.
+/// - `--workspace-library-version N` marks the saved library as version N
+///   before it loads, so a relaunch exercises the upgrade from it.
+/// - `--switch-workspace "Name"` switches the key window to that workspace
+///   (`Local` for none).
 /// - `--workspace-switcher` opens the sidebar's switcher popover
 ///   (snapshots save it as `path-child1.png`).
 /// - `--quick-open "query"` opens Quick Open with the query typed.
@@ -19,7 +22,8 @@ import AppKit
 @MainActor
 enum WorkspaceScripting {
     static let valueFlags: Set<String> = ["--workspace-fixture", "--switch-workspace", "--quick-open",
-                                          "--workspaces-dump", "--workspaces-dump-delay", "--quit-after"]
+                                          "--workspaces-dump", "--workspaces-dump-delay", "--quit-after",
+                                          "--workspace-library-version"]
 
     private static func value(_ flag: String, in args: [String]) -> String? {
         guard let index = args.firstIndex(of: flag), args.indices.contains(index + 1) else { return nil }
@@ -29,6 +33,14 @@ enum WorkspaceScripting {
     /// Before any window exists. Outside test mode it only loads the store,
     /// so the first-launch migration reads the previous session untouched.
     static func prepare(_ args: [String]) {
+        if AppState.isTesting, let version = value("--workspace-library-version", in: args).flatMap(Int.init),
+           let data = AppState.defaults.data(forKey: WorkspaceGroupStore.defaultsKey),
+           var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            object["version"] = version
+            if let rewritten = try? JSONSerialization.data(withJSONObject: object) {
+                AppState.defaults.set(rewritten, forKey: WorkspaceGroupStore.defaultsKey)
+            }
+        }
         if AppState.isTesting, let path = value("--workspace-fixture", in: args) {
             WorkspaceGroupStore.shared.loadFixture(URL(fileURLWithPath: path))
         } else {
@@ -46,6 +58,7 @@ enum WorkspaceScripting {
         controllers = all
         if let name = value("--switch-workspace", in: args) {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                if name == LocalMode.name { key()?.switchWorkspace(to: nil); return }
                 guard let id = WorkspaceGroupStore.shared.workspaces.first(where: { $0.name == name })?.id else { return }
                 key()?.switchWorkspace(to: id)
             }
@@ -88,7 +101,9 @@ enum WorkspaceScripting {
         }
         let windows: [[String: Any]] = controllers().map { controller in
             var entry: [String: Any] = [
-                "workspace": controller.space.name,
+                "workspace": controller.space?.name ?? LocalMode.name,
+                "localFolder": controller.localFolder?.path ?? NSNull(),
+                "switcherShown": controller.sidebar.showsSwitcher,
                 "activeRepository": controller.workspace?.root.path ?? NSNull(),
                 "sidebar": controller.sidebar.listedRepositories.map { $0.missing ? $0.name + " (missing)" : $0.name },
                 "tabs": controller.documents.compactMap { $0.url?.path },
@@ -100,7 +115,9 @@ enum WorkspaceScripting {
             }
             return entry
         }
-        let object: [String: Any] = ["workspaces": workspaces, "current": store.current.name, "windows": windows]
+        let object: [String: Any] = ["workspaces": workspaces, "current": store.current?.name ?? LocalMode.name,
+                                     "version": store.library.version, "windows": windows,
+                                     "recentFiles": AppState.defaults.stringArray(forKey: "recentFiles") ?? []]
         if let data = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys]) {
             try? data.write(to: URL(fileURLWithPath: dumpPath))
         }

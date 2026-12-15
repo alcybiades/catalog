@@ -707,7 +707,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 "current": controller.currentDocument.url?.path ?? "",
                 "frame": NSStringFromRect(window.frame),
                 "workspace": controller.workspace?.root.path ?? "",
-                "space": controller.spaceID.uuidString,
+                "space": controller.spaceID?.uuidString ?? "",
                 "sidebarCollapsed": controller.sidebarCollapsed,
                 "sidebarWidth": Double(controller.sidebarWidth),
             ]
@@ -726,7 +726,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             guard !tabs.isEmpty || !(entry["workspace"] as? String ?? "").isEmpty else { continue }
             let controller = makeWindow(frame: entry["frame"] as? String)
-            if let space = (entry["space"] as? String).flatMap(UUID.init(uuidString:)) { controller.switchWorkspace(to: space) }
+            // No workspace saved, or one since deleted (or dissolved by the
+            // version 2 upgrade): the window is Local, on its saved folder.
+            controller.switchWorkspace(to: (entry["space"] as? String).flatMap(UUID.init(uuidString:))
+                .flatMap { WorkspaceGroupStore.shared.workspace($0)?.id })
             for tab in tabs {
                 if let path = tab["file"] { controller.restoreTab(url: URL(fileURLWithPath: path)) }
                 else if let title = tab["wiki"] { controller.restoreWikiTab(title: title) }

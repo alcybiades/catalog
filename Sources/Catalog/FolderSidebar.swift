@@ -35,6 +35,8 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
     private let toggle = SidebarIconButton()
     private let browseButton = SidebarIconButton()
     let switcher = WorkspaceSwitcherButton()
+    /// Whether the workspace switcher shows (not while there are no workspaces).
+    var showsSwitcher = true { didSet { if showsSwitcher != oldValue { needsLayout = true } } }
     /// The browsed folder's path, in the lower-left corner.
     private let pathIcon = NSImageView()
     private let pathLabel = NSTextField(labelWithString: "")
@@ -112,10 +114,12 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
         toggle.frame = NSRect(x: leadingInset, y: rowY, width: 30, height: 31)
         browseButton.frame = NSRect(x: bounds.width - FileBrowser.toggleInset - 30, y: rowY, width: 30, height: 31)
         let controlsHeight = TabBarView.cornerPadding + 31 + 8
-        // The workspace switcher sits under the controls, over the tree.
-        let switcherHeight: CGFloat = 30
+        // The workspace switcher sits under the controls, over the tree;
+        // hidden (the tree as before workspaces) while there are none.
+        let switcherHeight: CGFloat = showsSwitcher ? 30 : -4
+        switcher.isHidden = !showsSwitcher
         switcher.frame = NSRect(x: 8, y: bounds.height - controlsHeight - switcherHeight,
-                                width: max(0, bounds.width - 20), height: switcherHeight)
+                                width: max(0, bounds.width - 20), height: max(0, switcherHeight))
         let footerHeight: CGFloat = 30
         pathIcon.frame = NSRect(x: 14, y: 9, width: 14, height: 13)
         let labelHeight = ceil(pathLabel.intrinsicContentSize.height)
