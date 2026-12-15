@@ -19,6 +19,9 @@ enum AgentStreamEvent {
     case failure(String)
     /// The Messages API conversation so far (Claude API), kept by the thread.
     case history([[String: Any]])
+    /// Something the sandbox or the CLI refused without asking: shown as a
+    /// "blocked — allow and retry?" card (see `AgentPermissionRun`).
+    case blocked(PermissionAsk)
 }
 
 /// Shared instructions for the subscription CLIs.
@@ -45,12 +48,15 @@ enum ClaudeCodeRunner {
     /// resumed session follows the latest one.
     static func run(prompt: String, model: String, sessionID: String?, directory: URL, extraDirectory: URL?,
                     systemPrompt: String = AgentCLIPrompt.instructions, mcp: MCPLaunch = .empty,
-                    scripting: AgentScripting.Plan? = nil, onEvent: @MainActor (AgentStreamEvent) -> Void) async throws {
+                    scripting: AgentScripting.Plan? = nil, permissions: AgentPermissionLaunch? = nil,
+                    answered: @MainActor () -> Set<String> = { [] },
+                    onEvent: @MainActor (AgentStreamEvent) -> Void) async throws {
         guard let claude = ShellEnvironment.executable("claude") else {
             throw AssistantError.api("Claude Code isn’t installed. Install it, then sign in from the model menu.")
         }
         let (arguments, environment) = arguments(model: model, sessionID: sessionID, extraDirectory: extraDirectory,
-                                                 systemPrompt: systemPrompt, mcp: mcp, scripting: scripting, directory: directory)
+                                                 systemPrompt: systemPrompt, mcp: mcp, scripting: scripting, directory: directory,
+                                                 permissions: permissions)
         // An API key in the environment would bill the API instead of the subscription.
         let process = CLIProcess(claude, arguments, directory: directory, input: prompt, removing: ["ANTHROPIC_API_KEY"],
                                  adding: environment)
@@ -132,6 +138,13 @@ enum ClaudeCodeRunner {
                         guard let id = block["tool_use_id"] as? String else { continue }
                         let name = tools[id]?.name ?? ""
                         let failed = block["is_error"] as? Bool == true
+                        // A command the sandbox stopped: offer to allow it and retry.
+                        if failed, name == "Bash" {
+                            let command = tools[id]?.input["command"] as? String
+                            for ask in PermissionRules.blocked(inOutput: AgentPermissionText.text(block["content"]), command: command) {
+                                await onEvent(.blocked(ask))
+                            }
+                        }
                         if name.hasPrefix("mcp__\(NoteTableTools.serverKey)__"), !failed,
                            let summary = NoteTableTools.summary(fromResultContent: block["content"]) {
                             await onEvent(.toolUpdated(key: id, label: summary, url: nil))
@@ -149,6 +162,13 @@ enum ClaudeCodeRunner {
                 case "result":
                     gotResult = true
                     if let id = event["session_id"] as? String { await onEvent(.session(id)) }
+                    // Denials that never reached a card (a rule or mode Claude Code
+                    // applies itself) are still shown: never silent.
+                    let asked = await answered()
+                    for denial in event["permission_denials"] as? [[String: Any]] ?? [] {
+                        guard let tool = denial["tool_name"] as? String, !asked.contains(denial["tool_use_id"] as? String ?? "") else { continue }
+                        await onEvent(.blocked(PermissionRules.denied(tool: tool, input: denial["tool_input"] as? [String: Any] ?? [:], root: directory)))
+                    }
                     if event["is_error"] as? Bool == true || (event["subtype"] as? String ?? "success") != "success" {
                         let message = event["result"] as? String ?? (event["errors"] as? [String])?.joined(separator: "\n")
                         await onEvent(.failure(message ?? "Claude Code stopped with an error."))
@@ -171,24 +191,37 @@ enum ClaudeCodeRunner {
     /// `--mcp-config` JSON names as `${VAR}`.
     /// With `scripting`, Bash runs in Claude Code's OS sandbox (see
     /// `AgentScripting`), configured by `--settings` for this run only.
+    /// With `permissions`, anything that would prompt goes to Catalog's
+    /// permission handler (`--permission-prompt-tool`), which shows it as a
+    /// card; the agent may call `request_access`; granted folders and hosts
+    /// are passed in from the start (see `AgentPermissionRun`).
     static func arguments(model: String, sessionID: String?, extraDirectory: URL?, systemPrompt: String = AgentCLIPrompt.instructions,
                           mcp: MCPLaunch, scripting: AgentScripting.Plan? = nil,
-                          directory: URL? = nil) -> (arguments: [String], environment: [String: String]) {
-        // Headless runs can't ask, so tools that would prompt are denied unless allowed here.
+                          directory: URL? = nil, permissions: AgentPermissionLaunch? = nil) -> (arguments: [String], environment: [String: String]) {
+        // Without the permission handler, tools that would prompt are denied unless allowed here.
         var allowed = ["WebSearch", "WebFetch"]
         var arguments = ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
                          "--permission-mode", "acceptEdits", "--model", model]
         var environment: [String: String] = [:]
+        var mcp = mcp
+        if let permissions {
+            mcp.servers.removeAll { $0.key == permissions.server.key }
+            mcp.servers.append(permissions.server)
+        }
         if !mcp.isEmpty {
             let claude = mcp.claudeCode()
             arguments += ["--mcp-config", claude.config]
-            allowed += claude.allowedTools
+            // Only request_access is pre-approved; the handler isn't a tool to call.
+            allowed += claude.allowedTools.map { $0 == "mcp__" + AgentPermissionRun.serverKey ? AgentPermissionRun.accessTool : $0 }
             environment = claude.environment
         }
+        if permissions != nil { arguments += ["--permission-prompt-tool", AgentPermissionRun.promptTool] }
         if let scripting {
-            arguments += ["--settings", AgentScripting.claudeSettings(scripting, directory: directory ?? scripting.scratch),
+            arguments += ["--settings", AgentScripting.claudeSettings(scripting, directory: directory ?? scripting.scratch,
+                                                                      domains: permissions?.domains ?? []),
                           "--add-dir", scripting.scratch.path]
         }
+        for folder in permissions?.writeFolders ?? [] { arguments += ["--add-dir", folder] }
         // `--allowedTools` takes every value up to the next flag, so a flag
         // always follows it; nothing positional may.
         arguments += ["--allowedTools", allowed.joined(separator: ","),
@@ -249,12 +282,13 @@ enum ClaudeCodeTools {
 enum CodexRunner {
     static func run(prompt: String, model: String, sessionID: String?, directory: URL, extraDirectory: URL?,
                     images: [URL], mcp: MCPLaunch = .empty, scripting: AgentScripting.Plan? = nil,
+                    permissions: AgentPermissionLaunch? = nil,
                     onEvent: @MainActor (AgentStreamEvent) -> Void) async throws {
         guard let codex = ShellEnvironment.executable("codex") else {
             throw AssistantError.api("Codex isn’t installed. Install it, then sign in from the model menu.")
         }
         let (arguments, environment) = arguments(model: model, sessionID: sessionID, directory: directory, extraDirectory: extraDirectory,
-                                                 images: images, mcp: mcp, scripting: scripting)
+                                                 images: images, mcp: mcp, scripting: scripting, permissions: permissions)
         let process = CLIProcess(codex, arguments, directory: directory, input: prompt, adding: environment)
         let names = mcp.displayNames
         var failed = false
@@ -295,20 +329,39 @@ enum CodexRunner {
     /// always runs in its workspace-write sandbox; with `scripting`, also
     /// with approvals off, no network, `/tmp` and `$TMPDIR` excluded and the
     /// scratch folder writable (see `AgentScripting`).
+    /// `codex exec` can't ask anyone, so `permissions` only adds
+    /// `request_access` and the grants made so far: folders as writable roots,
+    /// and (any host granted) the network, which Codex can't limit to a host.
     static func arguments(model: String, sessionID: String?, directory: URL, extraDirectory: URL?, images: [URL] = [],
-                          mcp: MCPLaunch, scripting: AgentScripting.Plan? = nil) -> (arguments: [String], environment: [String: String]) {
+                          mcp: MCPLaunch, scripting: AgentScripting.Plan? = nil,
+                          permissions: AgentPermissionLaunch? = nil) -> (arguments: [String], environment: [String: String]) {
         var arguments = ["exec"]
+        let granted = permissions?.writeFolders ?? []
+        let network = !(permissions?.domains.isEmpty ?? true)
         if let sessionID {
             // `resume` takes no --sandbox or --cd; the config override and
             // the process's directory stand in for them.
             arguments += ["resume", sessionID, "-c", "sandbox_mode=\"workspace-write\""]
+            if scripting == nil, !granted.isEmpty {
+                arguments += ["-c", "sandbox_workspace_write.writable_roots=[" + granted.map(MCPLaunch.toml).joined(separator: ",") + "]"]
+            }
         } else {
             arguments += ["--sandbox", "workspace-write", "--cd", directory.path]
             if let extraDirectory { arguments += ["--add-dir", extraDirectory.path] }
             if let scripting { arguments += ["--add-dir", scripting.scratch.path] }
+            for folder in granted { arguments += ["--add-dir", folder] }
         }
-        if let scripting { arguments += AgentScripting.codexArguments(scripting, resuming: sessionID != nil) }
+        if let scripting {
+            arguments += AgentScripting.codexArguments(scripting, resuming: sessionID != nil, writable: granted, network: network)
+        } else if network {
+            arguments += ["-c", "sandbox_workspace_write.network_access=true"]
+        }
         arguments += ["--json", "--skip-git-repo-check", "-m", model]
+        var mcp = mcp
+        if let permissions {
+            mcp.servers.removeAll { $0.key == permissions.server.key }
+            mcp.servers.append(permissions.server)
+        }
         let servers = mcp.codex()
         arguments += servers.arguments
         for image in images { arguments += ["-i", image.path] }
@@ -321,13 +374,26 @@ enum CodexRunner {
                                mcpNames: [String: String] = [:], onEvent: @MainActor (AgentStreamEvent) -> Void) {
         switch item["type"] as? String {
         case "agent_message":
-            if let text = item["text"] as? String, !text.isEmpty { onEvent(.fullText(key: id, text: text)) }
+            if let text = item["text"] as? String, !text.isEmpty {
+                onEvent(.fullText(key: id, text: text))
+                // `--json` doesn't list every command Codex ran; a refused
+                // write it reports in its reply still gets a card.
+                if completed {
+                    for ask in PermissionRules.blocked(inOutput: text) where ask.tool == "folder" { onEvent(.blocked(ask)) }
+                }
+            }
         case "command_execution":
-            let label = "Running " + AgentCLIPaths.command(AgentCLIPaths.unwrapShell(item["command"] as? String ?? ""))
+            let command = AgentCLIPaths.unwrapShell(item["command"] as? String ?? "")
+            let label = "Running " + AgentCLIPaths.command(command)
             if completed {
                 onEvent(.toolStarted(key: id, label: label))
                 let exit = item["exit_code"] as? Int ?? 0
-                onEvent(.toolFinished(key: id, failed: exit != 0 || item["status"] as? String == "failed", changedFiles: true))
+                let failed = exit != 0 || item["status"] as? String == "failed"
+                // Codex can't ask: what its sandbox stopped becomes a card.
+                if failed {
+                    for ask in PermissionRules.blocked(inOutput: item["aggregated_output"] as? String ?? "", command: command) { onEvent(.blocked(ask)) }
+                }
+                onEvent(.toolFinished(key: id, failed: failed, changedFiles: true))
             } else {
                 onEvent(.toolStarted(key: id, label: label))
             }

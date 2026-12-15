@@ -89,13 +89,16 @@ final class EditorTopBar: NSView {
 }
 
 /// The strip over the timeline: the tool (Selection, Blade), snapping,
-/// undo and redo, timeline zoom, then Export and the assistant. Tool and
+/// undo and redo, timeline zoom, then Open in… (Resolve, Final Cut Pro),
+/// Export and the assistant. Tool and
 /// snapping are the session's (the timeline, menus and keys share them);
 /// zoom acts on the timeline and its buttons follow its limits.
 final class EditorToolbarStrip: NSView {
     static let height: CGFloat = 36
     let session: EditorSession
     var onExport: (() -> Void)?
+    /// The "Open in…" button's menu (Resolve, Final Cut Pro, FCPXML, Reveal).
+    var handoffMenu: (() -> NSMenu?)?
     var onAssistant: (() -> Void)?
     /// Sends an action down the responder chain (zoom, undo, redo).
     var onAction: ((Selector) -> Void)?
@@ -109,6 +112,7 @@ final class EditorToolbarStrip: NSView {
     private let zoomIn = NSButton()
     private let zoomFit = NSButton()
     private let exportButton = NSButton(title: "Export…", target: nil, action: nil)
+    private let handoffButton = NSButton()
     private let assistantButton = NSButton()
     private let hairline = NSView()
     private var row: NSStackView!
@@ -137,6 +141,7 @@ final class EditorToolbarStrip: NSView {
         configure(zoomIn, "plus.magnifyingglass", "Zoom In (⌘=)", #selector(zoomInTapped))
         configure(zoomFit, "arrow.left.and.right.square", "Zoom to Fit (⇧Z)", #selector(zoomFitTapped))
         configure(assistantButton, "bubble.left", "Assistant (⌘J)", #selector(assistantTapped))
+        configure(handoffButton, "arrow.up.forward.app", "Open in DaVinci Resolve or Final Cut Pro", #selector(handoffTapped))
         exportButton.bezelStyle = .push
         exportButton.controlSize = .small
         exportButton.image = NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: nil)
@@ -148,7 +153,7 @@ final class EditorToolbarStrip: NSView {
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
         row = NSStackView(views: [tools, divider(), snapButton, divider(), undoButton, redoButton, divider(), zoomOut, zoomIn, zoomFit,
-                                  spacer, exportButton, assistantButton])
+                                  spacer, handoffButton, exportButton, assistantButton])
         row.spacing = 4
         row.edgeInsets = NSEdgeInsets(top: 0, left: 10, bottom: 0, right: 10)
         row.translatesAutoresizingMaskIntoConstraints = false
@@ -192,7 +197,7 @@ final class EditorToolbarStrip: NSView {
 
     func applyTheme() {
         appearance = NSAppearance(named: Theme.palette.isDark ? .darkAqua : .aqua)
-        for button in [undoButton, redoButton, zoomOut, zoomIn, zoomFit] { button.contentTintColor = Theme.foreground.withAlphaComponent(0.85) }
+        for button in [undoButton, redoButton, zoomOut, zoomIn, zoomFit, handoffButton] { button.contentTintColor = Theme.foreground.withAlphaComponent(0.85) }
         snapButton.contentTintColor = session.snapping ? NSColor.controlAccentColor : Theme.foreground.withAlphaComponent(0.5)
         assistantButton.contentTintColor = assistantShown ? NSColor.controlAccentColor : Theme.foreground.withAlphaComponent(0.75)
         hairline.layer?.backgroundColor = Theme.wash.withAlphaComponent(Theme.palette.isDark ? 0.1 : 0.08).cgColor
@@ -217,6 +222,7 @@ final class EditorToolbarStrip: NSView {
         undoButton.toolTip = session.undoActionName.map { "Undo \($0) (⌘Z)" } ?? "Undo (⌘Z)"
         redoButton.toolTip = session.redoActionName.map { "Redo \($0) (⇧⌘Z)" } ?? "Redo (⇧⌘Z)"
         exportButton.isEnabled = session.project.duration > 0
+        handoffButton.isEnabled = session.project.duration > 0
     }
 
     @objc private func toolChanged() { session.tool = tools.selectedSegment == 1 ? .blade : .selection }
@@ -233,6 +239,10 @@ final class EditorToolbarStrip: NSView {
         zoomOut.isEnabled = canZoomOut
     }
     @objc private func exportTapped() { onExport?() }
+    @objc private func handoffTapped() {
+        guard let menu = handoffMenu?() else { return }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: handoffButton.bounds.height + 4), in: handoffButton)
+    }
     @objc private func assistantTapped() { onAssistant?() }
 }
 

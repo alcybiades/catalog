@@ -181,6 +181,7 @@
   (`.build/tests/table-mcp-test --settings-shot path.png --theme dark`).
   `--snapshot` captures come out blank while the screen is locked.
 - Connected agents (the inbound MCP server, `docs/mcp-server.md`): `make test-inbound-mcp`; test flags `--inbound-mcp-fixture`, `--inbound-mcp-info`, `--connected-agents[-reveal|-shot]`.
+- Agent permission cards, `request_access` and their test flags (`--permission-auto`, `--permission-mcp-info`, `make test-permission-mcp`): see `docs/agent-permissions.md`.
 - A freshly built `dist/Catalog.app` lists `~/Documents` in its sidebar before
   any folder passed at launch opens, which can raise a privacy prompt; for
   automated checks, run its executable directly with `CATALOG_TEST_MODE=1` and
@@ -188,6 +189,7 @@
 - Open notes follow their files live: to check how an outside (assistant)
   edit animates in, launch on a fixture note with `--snapshot-frames`, wait
   for the first snapshot, then overwrite the fixture file from the shell.
+- Open in DaVinci Resolve / Final Cut Pro (FCPXML handoff): see `docs/pro-handoff.md` (`--handoff-apps`, `--editor-handoff-sheet`; never drive those apps).
 - Video editor timeline and inspector, without the editor window:
   `--timeline-harness file.cve` (or a media file, which makes an untitled
   project of it) opens a bare window with only the `TimelineView` above the
@@ -216,3 +218,8 @@
   work (layout plus Core Animation commit), slow renders, and main-thread
   stalls over 8 ms (a watchdog thread), ending with p50/p95/max; the summary
   also prints to stdout.
+- Audio files open in the audio viewer (`AudioPane`: waveform, tags, speed;
+  `--video-time` applies too); see `docs/audio-viewer.md`.
+- iOS app (`iOS/`, `Sources/CatalogCore`): see `docs/ios.md` (`make ios-build`, `make ios-test`, simulator-only `-test-mode` flags).
+- Workspaces and repositories (switcher, Quick Open, scoping, test flags
+  and `make test-workspaces`): see `docs/workspaces.md`.

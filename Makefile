@@ -10,6 +10,9 @@ BUNDLE := dist/$(APP).app
 BIN    := .build/release/$(APP)
 
 .PHONY: build app run install clean test test-editor-mcp test-table-mcp test-inbound-mcp test-agent-sandbox benchmark-gallery benchmark-video benchmark-editor
+.PHONY: build app run install clean test test-editor-mcp test-table-mcp test-permission-mcp test-agent-sandbox benchmark-gallery benchmark-video benchmark-editor
+.PHONY: build app run install clean test ios-build ios-test core-drift test-editor-mcp test-table-mcp test-agent-sandbox benchmark-gallery benchmark-video benchmark-editor
+.PHONY: build app run install clean test test-editor-mcp test-table-mcp test-workspaces test-agent-sandbox benchmark-gallery benchmark-video benchmark-editor
 
 test:
 	@mkdir -p .build/tests
@@ -40,8 +43,13 @@ test:
 	@.build/tests/tables
 	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/inbound-mcp $(filter-out Sources/Catalog/main.swift,$(SOURCES)) Support/InboundMCPTests/main.swift
 	@.build/tests/inbound-mcp
+	@xcrun swiftc -o .build/tests/permissions Sources/Catalog/Agent/AgentPermissionRules.swift Support/PermissionTests/main.swift
+	@.build/tests/permissions
+	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/workspace-groups Sources/Catalog/AppState.swift Sources/Catalog/WorkspaceGroups.swift \
+		Support/WorkspaceGroupTests/main.swift
+	@.build/tests/workspace-groups
 	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/workspace $(filter-out Sources/Catalog/main.swift,$(SOURCES)) \
-		Support/TestFixtures/MediaFixtures.swift Support/TestFixtures/DocumentFixtures.swift Support/ModelFixtures.swift Support/WorkspaceTests/main.swift
+		Support/TestFixtures/MediaFixtures.swift Support/TestFixtures/DocumentFixtures.swift Support/ModelFixtures.swift Support/WorkspaceTests/main.swift Support/WorkspaceTests/AudioTests.swift
 	@.build/tests/workspace
 	@xcrun swiftc -o .build/tests/images Sources/Catalog/ImageLoader.swift Sources/Catalog/Model3D.swift Sources/Catalog/GLTF.swift \
 		Sources/Catalog/DocumentFile.swift \
@@ -84,6 +92,21 @@ test-inbound-mcp: app
 	@mkdir -p .build/tests
 	@xcrun swiftc -o .build/tests/inbound-mcp-test Support/InboundMCPTest/main.swift
 	@.build/tests/inbound-mcp-test $(INBOUND_MCP_ARGS)
+# Agent permission cards end to end: builds the app, launches it in test
+# mode and plays Claude Code's permission handler calls with curl while a
+# scripted approver answers the cards. See docs/agent-permissions.md.
+test-permission-mcp: app
+	@mkdir -p .build/tests
+	@xcrun swiftc -o .build/tests/permission-mcp-test Support/PermissionMCPTest/main.swift
+	@.build/tests/permission-mcp-test $(PERMISSION_MCP_ARGS)
+# Workspaces end to end: builds the app and runs test-mode instances (temp
+# HOME) to switch workspaces, check sidebar and Quick Open scoping, and the
+# restore on relaunch. WORKSPACES_ARGS="--snapshots folder" also captures
+# the switcher in light and dark. See docs/workspaces.md.
+test-workspaces: app
+	@mkdir -p .build/tests
+	@xcrun swiftc -o .build/tests/workspaces-app-test Support/WorkspacesAppTest/main.swift
+	@.build/tests/workspaces-app-test $(WORKSPACES_ARGS)
 
 # Proves the scripting sandbox's confinement with real Claude Code runs
 # (costs a few cents; needs a signed-in `claude`). See docs/agent-tables.md.
@@ -117,3 +140,25 @@ install: app
 
 clean:
 	rm -rf .build dist
+
+# iOS companion app (iOS/, see docs/ios.md): simulator only, no signing team.
+# Tests pick a simulator with IOS_DESTINATION, e.g.
+# IOS_DESTINATION='platform=iOS Simulator,id=<udid>'.
+IOS_PROJECT     := iOS/Catalog.xcodeproj
+IOS_DERIVED     := .build/ios
+IOS_DESTINATION ?= platform=iOS Simulator,name=iPhone 17 Pro,OS=26.2
+
+ios-build:
+	xcodebuild -project $(IOS_PROJECT) -scheme CatalogiOS -destination 'generic/platform=iOS Simulator' \
+		-derivedDataPath $(IOS_DERIVED) -quiet build
+
+ios-test:
+	xcodebuild -project $(IOS_PROJECT) -scheme CatalogiOS -destination '$(IOS_DESTINATION)' \
+		-derivedDataPath $(IOS_DERIVED) -quiet test
+
+# CatalogCore's verbatim copies of Mac files (Sources/CatalogCore/Mirrored)
+# must match the Mac sources until the Mac target uses CatalogCore.
+core-drift:
+	@for f in MarkdownTables.swift MarkdownTableEdits.swift TextDiff.swift Agent/ToolServer/OrderedJSON.swift; do \
+		cmp -s Sources/Catalog/$$f Sources/CatalogCore/Mirrored/$$(basename $$f) || { echo "drift: $$f"; exit 1; }; \
+	done; echo "CatalogCore mirrors match the Mac sources."

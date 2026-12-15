@@ -145,6 +145,7 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate, N
         pin(mainSplit, to: body)
 
         toolbar.onExport = { [weak self] in self?.exportVideo(nil) }
+        toolbar.handoffMenu = { [weak self] in self?.handoffMenu() }
         toolbar.onAssistant = { [weak self] in self?.toggleAgent(nil) }
         toolbar.onAction = { [weak self] selector in self?.send(selector) }
         timeline.onZoomChange = { [weak self] in self?.updateZoomButtons() }
@@ -581,7 +582,7 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     func showExportSheet(autostartTo destination: URL?) {
-        guard exportSheet == nil, let window else { return }
+        guard exportSheet == nil, handoffSheet == nil, let window else { return }
         guard session.project.duration > 0 else { NSSound.beep(); return }
         engine.pause()
         let sheet = ExportSheetController(session: session, name: displayName,
@@ -591,9 +592,56 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate, N
             window.endSheet(sheet.window!)
             self.exportSheet = nil
         }
+        sheet.onHandoff = { [weak self] app in
+            guard let self, let sheet = self.exportSheet else { return }
+            sheet.dismiss()
+            self.showHandoffSheet(app: app)
+        }
         exportSheet = sheet
         window.beginSheet(sheet.window!)
         if let destination { sheet.model.destination = destination; sheet.model.start() }
+    }
+
+    // MARK: Handing off to Resolve or Final Cut Pro
+
+    private(set) var handoffSheet: HandoffSheetController?
+
+    @objc func openInResolve(_ sender: Any?) { showHandoffSheet(app: .resolve) }
+    @objc func openInFinalCutPro(_ sender: Any?) { showHandoffSheet(app: .finalCutPro) }
+    @objc func exportTimeline(_ sender: Any?) { showHandoffSheet(app: nil) }
+
+    /// The selected clips' media in Finder (every clip's when none is selected).
+    @objc func revealClipsInFinder(_ sender: Any?) {
+        let files = ProHandoff.mediaFiles(in: session.project, clips: session.selection.clips)
+        guard !files.isEmpty else { NSSound.beep(); return }
+        ProHandoff.reveal(files)
+    }
+
+    func showHandoffSheet(app: ProApp?) {
+        guard exportSheet == nil, handoffSheet == nil, let window else { return }
+        guard session.project.duration > 0 else { NSSound.beep(); return }
+        engine.pause()
+        let sheet = HandoffSheetController(session: session, name: displayName, app: app,
+                                           folder: session.fileURL?.deletingLastPathComponent() ?? workspace)
+        sheet.onClose = { [weak self] in
+            guard let self, let sheet = self.handoffSheet else { return }
+            window.endSheet(sheet.window!)
+            self.handoffSheet = nil
+        }
+        handoffSheet = sheet
+        window.beginSheet(sheet.window!)
+    }
+
+    /// The toolbar's "Open in…" menu.
+    func handoffMenu() -> NSMenu {
+        let menu = NSMenu()
+        for (title, action) in [("Open in DaVinci Resolve…", #selector(openInResolve(_:))), ("Open in Final Cut Pro…", #selector(openInFinalCutPro(_:))),
+                                ("Export Timeline (FCPXML)…", #selector(exportTimeline(_:)))] {
+            menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
+        }
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Reveal Clips in Finder", action: #selector(revealClipsInFinder(_:)), keyEquivalent: "").target = self
+        return menu
     }
 
     // MARK: Edit menu
@@ -624,6 +672,11 @@ extension VideoEditorWindowController: NSMenuItemValidation {
             return editable
         case #selector(exportVideo(_:)):
             return exportSheet == nil && session.project.duration > 0
+        case #selector(openInResolve(_:)), #selector(openInFinalCutPro(_:)), #selector(exportTimeline(_:)):
+            return exportSheet == nil && handoffSheet == nil && session.project.duration > 0
+        case #selector(revealClipsInFinder(_:)):
+            item.title = session.selection.clips.isEmpty ? "Reveal Clips in Finder" : "Reveal Selected Clips in Finder"
+            return !ProHandoff.mediaFiles(in: session.project, clips: session.selection.clips).isEmpty
         case #selector(toggleAgent(_:)):
             item.title = agentOpen ? "Hide Assistant" : "Show Assistant"
             return true

@@ -354,7 +354,12 @@ final class SettingsWindowController: NSObject {
         scriptsNote.widthAnchor.constraint(equalToConstant: 405).isActive = true
         interfaceLabels.append((scriptsNote, 11))
 
-        let stack = NSStackView(views: [row, status, scripts, scriptsNote])
+        // What agents were always allowed, per folder (see AgentPermissionStore).
+        let permissions = NSButton(title: "Agent Permissions…", target: self, action: #selector(showAgentPermissions(_:)))
+        permissions.font = Theme.interfaceFont(size: 12)
+        permissions.bezelStyle = .push
+
+        let stack = NSStackView(views: [row, status, scripts, scriptsNote, permissions])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 6
@@ -366,6 +371,8 @@ final class SettingsWindowController: NSObject {
     @objc private func scriptingToggled(_ sender: NSButton) {
         AgentScripting.isEnabled = sender.state == .on
     }
+
+    @objc private func showAgentPermissions(_ sender: NSButton) { MainActor.assumeIsolated { AgentPermissionsWindow.show() } }
 
     private func refreshKeyRow() {
         let saved = APIKeyStore.read()

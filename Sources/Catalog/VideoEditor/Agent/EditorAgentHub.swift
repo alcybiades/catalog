@@ -126,6 +126,9 @@ import AppKit
         - Import files with editor_media before placing them. Positions are frames at the project's fps (timecode \
         HH:MM:SS:FF also works where a tool takes a frame).
         - Don't play, seek or export unless the user asks; summarize what you changed in a sentence or two.
+        - Finishing work Catalog doesn't do (grading, effects, advanced transitions) belongs in DaVinci Resolve or Final \
+        Cut Pro: when the user asks, editor_handoff writes the timeline as FCPXML and hands it over; tell them what its \
+        report says didn't carry over.
         """
     }
 }
