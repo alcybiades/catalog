@@ -2890,6 +2890,8 @@ MainActor.assumeIsolated {
     check("permissions: codex gets the folder as a writable root and the network",
           codexResume.contains { $0.hasPrefix("sandbox_workspace_write.writable_roots=") && $0.contains(elsewhere.path) }
           && codexResume.contains("sandbox_workspace_write.network_access=true"))
+}
+
 // MARK: - Workspaces of repositories (docs/workspaces.md)
 
 try MainActor.assumeIsolated {

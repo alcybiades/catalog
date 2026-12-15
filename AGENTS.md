@@ -216,5 +216,6 @@
   work (layout plus Core Animation commit), slow renders, and main-thread
   stalls over 8 ms (a watchdog thread), ending with p50/p95/max; the summary
   also prints to stdout.
+- iOS app (`iOS/`, `Sources/CatalogCore`): see `docs/ios.md` (`make ios-build`, `make ios-test`, simulator-only `-test-mode` flags).
 - Workspaces and repositories (switcher, Quick Open, scoping, test flags
   and `make test-workspaces`): see `docs/workspaces.md`.
