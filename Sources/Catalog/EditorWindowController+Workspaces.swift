@@ -3,18 +3,30 @@ import AppKit
 // A window's workspace (a `WorkspaceGroup`) and the repository it works in
 // (`workspace`, the older per-folder `Workspace` index). See docs/workspaces.md.
 //
-// - The sidebar lists the workspace's repositories, each expandable to its tree.
-// - The active repository is the one the current tab's file is in, else the
-//   one last opened or expanded. Agents, chats, links and the @ picker key
-//   on it exactly as they did on "the open folder".
+// - Local (`spaceID == nil`, the default): no workspace. The sidebar shows
+//   the opened folder (`localFolder`) or ~/Documents, exactly as before
+//   workspaces, and that folder is the one agents, links, the @ picker and
+//   Quick Open work in.
+// - In a workspace, the sidebar lists its repositories, each expandable to
+//   its tree. The active repository is the one the current tab's file is
+//   in, else the one last opened or expanded. Agents, chats, links and the
+//   @ picker key on it exactly as they did on "the open folder".
 // - Quick Open and the @ picker reach every repository of the workspace,
 //   never another workspace's.
+// - Opening a folder never adds it to a workspace (`showFolder`).
 
 extension EditorWindowController {
     private var store: WorkspaceGroupStore { .shared }
 
-    /// The window's workspace.
-    var space: WorkspaceGroup { store.workspace(spaceID) ?? store.current }
+    /// The window's workspace, or nil when the window is Local.
+    var space: WorkspaceGroup? { store.workspace(spaceID) }
+
+    /// The folders the window searches and works in: its workspace's
+    /// repositories found on disk, or a Local window's open folder.
+    var searchRoots: [(name: String, url: URL)] {
+        guard spaceID != nil else { return localFolder.map { [($0.lastPathComponent, $0)] } ?? [] }
+        return resolvedRepositories.map { ($0.repository.displayName, $0.url) }
+    }
 
     func configureWorkspaces() {
         sidebar.onSwitcher = { [weak self] anchor in self?.showWorkspaceSwitcher(from: anchor) }
@@ -26,54 +38,68 @@ extension EditorWindowController {
     }
 
     @objc private func workspaceGroupsChanged() {
-        // The window's workspace was deleted: move to the current one.
-        if store.workspace(spaceID) == nil { switchWorkspace(to: store.current.id); return }
+        // The window's workspace was deleted: the window goes Local, on the
+        // folder it was working in.
+        if spaceID != nil, space == nil {
+            if let folder = workspace?.root { localFolder = folder }
+            switchWorkspace(to: nil)
+            return
+        }
         reloadRepositories()
     }
 
     // MARK: Repositories
 
     /// Re-reads the workspace's repositories into the sidebar, finding
-    /// moved folders and marking missing ones.
+    /// moved folders and marking missing ones; a Local window lists its
+    /// folder (or ~/Documents).
     func reloadRepositories() {
         let space = self.space
         var resolved: [(repository: Repository, url: URL)] = []
         var list: [SidebarRepository] = []
-        for repository in space.repositories {
+        for repository in space?.repositories ?? [] {
             let url = store.resolve(repository)
             if let url { resolved.append((repository, url)) }
             list.append(SidebarRepository(id: repository.id, name: repository.displayName,
                                           url: url ?? repository.url, missing: url == nil))
         }
         resolvedRepositories = resolved
-        let paths = Set(resolved.map { $0.url.standardizedFileURL.path })
-        // Indexes of repositories no longer in the workspace go.
+        let roots = searchRoots.map(\.url)
+        let paths = Set(roots.map { $0.standardizedFileURL.path })
+        // Indexes of folders no longer shown go.
         repositoryIndexes = repositoryIndexes.filter { paths.contains($0.key) }
         if let active = workspace?.root.standardizedFileURL.path, !paths.contains(active) {
-            activateRepository(resolved.first?.url)
+            activateRepository(roots.first)
         }
         sidebar.switcher.show(space)
-        if list.isEmpty {
-            // No repositories yet: browse ~/Documents, as before workspaces.
+        // With no workspaces at all, the sidebar is exactly as before them.
+        sidebar.showsSwitcher = space != nil || !store.workspaces.isEmpty
+        if space == nil, let localFolder {
+            sidebar.isWatched = true
+            sidebar.setRoot(localFolder)
+        } else if list.isEmpty {
+            // No folder (or a workspace without repositories): browse
+            // ~/Documents, as before workspaces.
             sidebar.isWatched = false
             sidebar.setRoot(AgentSession.defaultDirectory)
         } else {
             sidebar.isWatched = true
             sidebar.setRepositories(list, active: workspace?.root)
         }
-        if !browsing, workspace == nil { browser.setRoot(resolved.first?.url ?? AgentSession.defaultDirectory) }
+        if !browsing, workspace == nil { browser.setRoot(roots.first ?? AgentSession.defaultDirectory) }
         loadedQuickOpenPanel?.update()
     }
 
-    /// The repository folder containing `url` in this window's workspace
+    /// The repository folder (or a Local window's folder) containing `url`
     /// (when they nest: the active one if it contains it, else the deepest).
     func repositoryRoot(containing url: URL) -> URL? {
         let parts = url.standardizedFileURL.pathComponents
+        let roots = searchRoots.map(\.url)
         if let active = workspace?.root, parts.starts(with: active.standardizedFileURL.pathComponents),
-           resolvedRepositories.contains(where: { $0.url.standardizedFileURL == active.standardizedFileURL }) {
+           roots.contains(where: { $0.standardizedFileURL == active.standardizedFileURL }) {
             return active
         }
-        return resolvedRepositories.map(\.url)
+        return roots
             .filter { parts.starts(with: $0.standardizedFileURL.pathComponents) }
             .max { $0.pathComponents.count < $1.pathComponents.count }
     }
@@ -103,7 +129,7 @@ extension EditorWindowController {
             workspace = url.map(repositoryIndex)
         }
         textView.referencesEnabled = workspace != nil
-        if let url { activeRepositoryBySpace[spaceID] = url }
+        if let url, let spaceID { activeRepositoryBySpace[spaceID] = url }
         sidebar.setActive(url, expand: expand)
         if !browsing {
             browser.isWatched = url != nil
@@ -113,21 +139,24 @@ extension EditorWindowController {
         app?.sessionChanged()
     }
 
-    /// Opening a folder: work in it, in the workspace it belongs to — this
-    /// window's if it's there, else the first other one holding it, else
-    /// it joins this window's workspace as a new repository.
-    func showRepository(_ url: URL, expand: Bool) {
+    /// Opening a folder (Open Folder…, a drop, the command line, Open
+    /// Recent, a restored session). It never joins a workspace (only Add
+    /// Repository… does that):
+    /// - a window showing a workspace that holds it as a repository works
+    ///   in that repository;
+    /// - otherwise the window opens it Local, in place (switching to Local
+    ///   if it showed a workspace; tabs stay), as Open Folder did before
+    ///   workspaces.
+    func showFolder(_ url: URL, expand: Bool) {
         let url = url.standardizedFileURL
-        func holds(_ group: WorkspaceGroup) -> Bool {
-            group.repositories.contains { $0.url.standardizedFileURL.path == url.path }
+        if let space, space.repositories.contains(where: { $0.url.standardizedFileURL.path == url.path }) {
+            reloadRepositories()
+            activateRepository(url, expand: expand)
+            return
         }
-        if !holds(space) {
-            if let other = store.workspaces.first(where: holds) {
-                setSpace(other.id)
-            } else {
-                store.addRepository(url, to: spaceID)
-            }
-        }
+        localFolder = url
+        // Switching to Local works in its folder, now `url`.
+        if spaceID != nil { switchWorkspace(to: nil); return }
         reloadRepositories()
         activateRepository(url, expand: expand)
     }
@@ -154,25 +183,26 @@ extension EditorWindowController {
 
     // MARK: Switching workspaces
 
-    private func setSpace(_ id: UUID) {
-        if let active = workspace?.root { activeRepositoryBySpace[spaceID] = active }
+    private func setSpace(_ id: UUID?) {
+        if let active = workspace?.root, let spaceID { activeRepositoryBySpace[spaceID] = active }
         spaceID = id
         store.setCurrent(id)
     }
 
-    /// Shows another workspace in this window: its repositories in the
-    /// sidebar, working in the repository last used there (or the current
-    /// tab's, or the first). Tabs stay open.
-    func switchWorkspace(to id: UUID) {
-        guard store.workspace(id) != nil else { return }
+    /// Shows another workspace in this window, or Local when `id` is nil:
+    /// its repositories in the sidebar, working in the repository last used
+    /// there (or the current tab's, or the first); Local works in its
+    /// folder. Tabs stay open. The choice is where new windows open.
+    func switchWorkspace(to id: UUID?) {
+        guard id == nil || store.workspace(id) != nil else { return }
         workspacePopover?.performClose(nil)
         loadedQuickOpenPanel?.dismiss()
         if browsing { setBrowsing(false, animated: false) }
         setSpace(id)
         workspace = nil
         reloadRepositories()
-        let paths = resolvedRepositories.map(\.url)
-        let remembered = activeRepositoryBySpace[id].flatMap { url in paths.first { $0.standardizedFileURL == url.standardizedFileURL } }
+        let paths = searchRoots.map(\.url)
+        let remembered = id.flatMap { activeRepositoryBySpace[$0] }.flatMap { url in paths.first { $0.standardizedFileURL == url.standardizedFileURL } }
         let fromTab = currentDocument.url.flatMap(repositoryRoot(containing:))
         activateRepository(fromTab ?? remembered ?? paths.first, expand: true)
         refreshChrome()
@@ -183,20 +213,38 @@ extension EditorWindowController {
         switchWorkspace(to: id)
     }
 
-    /// The tab's file sits in another workspace's repository (and in none
-    /// of this one's): agents here must not see it.
+    @objc func switchToLocal(_ sender: Any?) { switchWorkspace(to: nil) }
+
+    /// Go ▸ Workspace: checks the window's own entry; Edit Workspace… and
+    /// Add Repository… need a workspace.
+    func validateWorkspaceItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(switchWorkspace(_:)):
+            item.state = (item.representedObject as? UUID) == spaceID ? .on : .off
+            return true
+        case #selector(switchToLocal(_:)):
+            item.state = spaceID == nil ? .on : .off
+            return true
+        default:
+            return space != nil
+        }
+    }
+
+    /// The tab's file sits in a workspace's repository (and in none of this
+    /// window's, nor its Local folder): agents here must not see it. With no
+    /// workspaces at all this never applies, as before workspaces.
     func isFromAnotherWorkspace(_ url: URL?) -> Bool {
-        guard let url, repositoryRoot(containing: url) == nil, space.repository(containing: url) == nil else { return false }
+        guard let url, repositoryRoot(containing: url) == nil, space?.repository(containing: url) == nil else { return false }
         return store.workspaces.contains { $0.id != spaceID && $0.repository(containing: url) != nil }
     }
 
     // MARK: Agents
 
     /// The context line telling agents about this workspace: its name and
-    /// repositories (paths), the active one marked. Nothing about others.
+    /// repositories (paths), the active one marked. Nothing about others,
+    /// and nothing at all in a Local window.
     func agentWorkspaceSummary() -> String? {
-        let space = self.space
-        guard !space.repositories.isEmpty else { return nil }
+        guard let space, !space.repositories.isEmpty else { return nil }
         var lines = ["Workspace: \(space.name) (the user's workspace in this window; its repositories are folders, listed below; work in the current one unless asked)"]
         for repository in space.repositories {
             let url = resolvedRepositories.first { $0.repository.id == repository.id }?.url
@@ -210,10 +258,11 @@ extension EditorWindowController {
 
     // MARK: Quick Open and the @ picker
 
-    /// Files matching `query` across the workspace's repositories.
+    /// Files matching `query` across the workspace's repositories, or in a
+    /// Local window's folder.
     func quickOpenResults(_ query: String) -> [QuickOpenResult] {
-        QuickOpen.rank(query, in: resolvedRepositories.map { entry in
-            QuickOpen.Source(name: entry.repository.displayName, root: entry.url, files: repositoryIndex(entry.url).files)
+        QuickOpen.rank(query, in: searchRoots.map { entry in
+            QuickOpen.Source(name: entry.name, root: entry.url, files: repositoryIndex(entry.url).files)
         })
     }
 
@@ -240,11 +289,11 @@ extension EditorWindowController {
         guard let workspace else { return [] }
         let limit = 80
         var result = workspace.matches(query).map { ($0, FileReference.relativePath(to: $0, from: workspace.root)) }
-        for entry in resolvedRepositories where result.count < limit
+        for entry in searchRoots where result.count < limit
             && entry.url.standardizedFileURL != workspace.root.standardizedFileURL {
             let index = repositoryIndex(entry.url)
             result += index.matches(query).prefix(limit - result.count).map {
-                ($0, entry.repository.displayName + "/" + FileReference.relativePath(to: $0, from: entry.url))
+                ($0, entry.name + "/" + FileReference.relativePath(to: $0, from: entry.url))
             }
         }
         return result
@@ -256,6 +305,7 @@ extension EditorWindowController {
         if let workspacePopover, workspacePopover.isShown { workspacePopover.performClose(nil); return }
         let actions = WorkspaceSwitcherActions(
             choose: { [weak self] id in self?.switchWorkspace(to: id) },
+            chooseLocal: { [weak self] in self?.switchWorkspace(to: nil) },
             create: { [weak self] in self?.workspacePopover?.performClose(nil); self?.newWorkspace(nil) },
             edit: { [weak self] id in self?.workspacePopover?.performClose(nil); self?.presentWorkspaceEditor(id) },
             addRepository: { [weak self] in self?.workspacePopover?.performClose(nil); self?.addRepository(nil) },
@@ -264,12 +314,17 @@ extension EditorWindowController {
                 self?.workspacePopover?.performClose(nil)
             },
             delete: { [weak self] id in self?.workspacePopover?.performClose(nil); self?.confirmDeleteWorkspace(id) })
-        let menu = WorkspaceSwitcherMenu(workspaces: store.workspaces, current: spaceID, actions: actions)
+        let menu = WorkspaceSwitcherMenu(workspaces: store.workspaces, current: spaceID,
+                                         localFolder: localFolder?.lastPathComponent, actions: actions)
         workspacePopover = AgentSheets.popover(menu, relativeTo: anchor.bounds, of: anchor, edge: anchor.isFlipped ? .maxY : .minY)
     }
 
     @objc func newWorkspace(_ sender: Any?) { presentWorkspaceEditor(nil) }
-    @objc func editWorkspace(_ sender: Any?) { presentWorkspaceEditor(spaceID) }
+    @objc func editWorkspace(_ sender: Any?) {
+        // Local has nothing to edit.
+        guard let spaceID else { NSSound.beep(); return }
+        presentWorkspaceEditor(spaceID)
+    }
 
     /// The editor sheet for `id`, or for a new workspace when nil.
     func presentWorkspaceEditor(_ id: UUID?) {
@@ -278,7 +333,7 @@ extension EditorWindowController {
         AgentSheets.present(on: window) { [weak self] dismiss in
             WorkspaceEditorSheet(
                 title: existing == nil ? "New Workspace" : "Edit Workspace",
-                canDelete: (self?.store.workspaces.count ?? 0) > 1,
+                canDelete: existing != nil,
                 name: existing?.name ?? "", symbol: existing?.symbol ?? "star", color: existing?.color ?? "purple",
                 save: { name, symbol, color in
                     dismiss()
@@ -297,10 +352,10 @@ extension EditorWindowController {
     }
 
     func confirmDeleteWorkspace(_ id: UUID) {
-        guard let window, let group = store.workspace(id), store.workspaces.count > 1 else { NSSound.beep(); return }
+        guard let window, let group = store.workspace(id) else { NSSound.beep(); return }
         let alert = NSAlert()
         alert.messageText = "Delete the workspace “\(group.name)”?"
-        alert.informativeText = "Its repositories leave Catalog's list. Their folders, files, agents and chats stay where they are."
+        alert.informativeText = "Its repositories leave Catalog's list, and windows showing it go Local. Their folders, files, agents and chats stay where they are."
         alert.addButton(withTitle: "Delete Workspace")
         alert.addButton(withTitle: "Cancel")
         alert.beginSheetModal(for: window) { [weak self] response in
@@ -309,8 +364,10 @@ extension EditorWindowController {
         }
     }
 
-    /// Adds folders to the window's workspace as repositories.
+    /// Adds folders to the window's workspace as repositories: the only way
+    /// a folder joins one. A Local window has no workspace to add to.
     @objc func addRepository(_ sender: Any?) {
+        guard let space, let spaceID else { NSSound.beep(); return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = false; panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
@@ -324,7 +381,7 @@ extension EditorWindowController {
     }
 
     private func performRepositoryAction(_ action: SidebarRepositoryAction, _ id: UUID) {
-        let space = self.space
+        guard let space else { return }
         guard let index = space.repositories.firstIndex(where: { $0.id == id }) else { return }
         let repository = space.repositories[index]
         switch action {
