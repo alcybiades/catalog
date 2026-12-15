@@ -8,6 +8,7 @@ struct SettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var keyDraft = ""
     @State private var pickingFolder = false
+    @State private var showDictation = DictationCenter.demo.settings
 
     var body: some View {
         @Bindable var settings = model.settings
@@ -55,6 +56,12 @@ struct SettingsSheet: View {
                 } footer: {
                     Text("Agents run on this iPhone and call the Claude API with your key. New chats use the model chosen here.")
                 }
+
+                Section {
+                    NavigationLink("Dictation") { DictationSettingsView() }
+                        .accessibilityIdentifier("settings.dictation")
+                }
+                .navigationDestination(isPresented: $showDictation) { DictationSettingsView() }
 
                 Section("Appearance") {
                     Picker("Theme", selection: $settings.theme) {
