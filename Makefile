@@ -9,7 +9,7 @@ SOURCES := $(shell find Sources/Catalog -name '*.swift')
 BUNDLE := dist/$(APP).app
 BIN    := .build/release/$(APP)
 
-.PHONY: build app run install clean test test-editor-mcp test-table-mcp test-agent-sandbox benchmark-gallery benchmark-video benchmark-editor
+.PHONY: build app run install clean test ios-build ios-test core-drift test-editor-mcp test-table-mcp test-agent-sandbox benchmark-gallery benchmark-video benchmark-editor
 
 test:
 	@mkdir -p .build/tests
@@ -107,3 +107,25 @@ install: app
 
 clean:
 	rm -rf .build dist
+
+# iOS companion app (iOS/, see docs/ios.md): simulator only, no signing team.
+# Tests pick a simulator with IOS_DESTINATION, e.g.
+# IOS_DESTINATION='platform=iOS Simulator,id=<udid>'.
+IOS_PROJECT     := iOS/Catalog.xcodeproj
+IOS_DERIVED     := .build/ios
+IOS_DESTINATION ?= platform=iOS Simulator,name=iPhone 17 Pro,OS=26.2
+
+ios-build:
+	xcodebuild -project $(IOS_PROJECT) -scheme CatalogiOS -destination 'generic/platform=iOS Simulator' \
+		-derivedDataPath $(IOS_DERIVED) -quiet build
+
+ios-test:
+	xcodebuild -project $(IOS_PROJECT) -scheme CatalogiOS -destination '$(IOS_DESTINATION)' \
+		-derivedDataPath $(IOS_DERIVED) -quiet test
+
+# CatalogCore's verbatim copies of Mac files (Sources/CatalogCore/Mirrored)
+# must match the Mac sources until the Mac target uses CatalogCore.
+core-drift:
+	@for f in MarkdownTables.swift MarkdownTableEdits.swift TextDiff.swift Agent/ToolServer/OrderedJSON.swift; do \
+		cmp -s Sources/Catalog/$$f Sources/CatalogCore/Mirrored/$$(basename $$f) || { echo "drift: $$f"; exit 1; }; \
+	done; echo "CatalogCore mirrors match the Mac sources."
