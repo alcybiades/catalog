@@ -250,7 +250,7 @@ tests. The Mac's routing rules are in `docs/multi-agent.md`. Background
 completion needs a `BGContinuedProcessingTask` or similar; turns currently
 stop if iOS suspends the app.
 
-**Dictation**: `iOS/App/Agents/Composer.swift`. `ComposerInput` is the
+**Dictation** (built; see `docs/ios-dictation.md`): `iOS/App/Agents/Composer.swift`. `ComposerInput` is the
 draft (`insert`, `replaceDraft` for streaming partials, `submit`);
 `ComposerMicControl` is the slot, injected at the root with
 `.environment(\.composerMicControl, ComposerMicControl { input in AnyView(MicButton(input: input)) })`.

@@ -49,6 +49,7 @@ struct RootView: View {
         .animation(.smooth(duration: 0.25), value: currentPathIsEmpty)
         .background { ThemedBackground() }
         .environment(\.theme, theme)
+        .environment(\.composerMicControl, DictationCenter.shared(for: model).micControl)
         .font(theme.interface())
         .foregroundStyle(theme.foreground)
         .tint(theme.accent)
