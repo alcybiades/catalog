@@ -393,7 +393,7 @@ struct ToolRow: View {
                 Button { onShowChange(item) } label: {
                     HStack(spacing: 6) {
                         Image(systemName: change.undone == true ? "arrow.uturn.backward.circle" : "doc.badge.ellipsis")
-                        Text(change.undone == true ? "Undone · \(change.path)" : change.summary).lineLimit(1)
+                        Text(chipLabel(change)).lineLimit(1)
                     }
                     .font(theme.interface(.caption, weight: .medium))
                     .foregroundStyle(change.undone == true ? theme.dim : theme.accent)
@@ -405,6 +405,18 @@ struct ToolRow: View {
                 .padding(.leading, 24)
                 .accessibilityIdentifier("chat.change")
             }
+        }
+    }
+
+    /// The tool row already names the file: the chip says what changed.
+    private func chipLabel(_ change: FileChange) -> String {
+        if change.undone == true { return "Undone" }
+        let lines = change.diff(context: 0)
+        let added = lines.filter { $0.kind == .added }.count, removed = lines.filter { $0.kind == .removed }.count
+        switch change.kind {
+        case .created: return "New file · \(added) line\(added == 1 ? "" : "s") · Review or undo"
+        case .edited: return "+\(added) −\(removed) · Review or undo"
+        case .moved: return "Review or undo the move"
         }
     }
 }
@@ -606,8 +618,23 @@ struct AttachmentStrip: View {
     @Environment(\.theme) private var theme
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        if onRemove == nil {
+            // In the transcript: beside the user's bubble, on the right.
             HStack(spacing: 8) {
+                Spacer(minLength: 48)
+                tiles
+            }
+        } else {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) { tiles }
+                    .padding(.horizontal, 14)
+                    .padding(.top, 6)
+            }
+            .scrollClipDisabled()
+        }
+    }
+
+    private var tiles: some View {
                 ForEach(attachments) { attachment in
                     ZStack(alignment: .topTrailing) {
                         Group {
@@ -634,11 +661,6 @@ struct AttachmentStrip: View {
                     }
                     .accessibilityIdentifier("attachment.\(attachment.name)")
                 }
-            }
-            .padding(.horizontal, onRemove == nil ? 0 : 14)
-            .padding(.top, 6)
-        }
-        .scrollClipDisabled()
     }
 }
 

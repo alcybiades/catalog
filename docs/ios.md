@@ -34,13 +34,21 @@ xcrun simctl io <udid> screenshot shot.png
 | Flag | Effect |
 | --- | --- |
 | `-test-mode` | Isolated settings (a fresh defaults suite), chats in a temp folder, API key in memory only (never the keychain). Required for every other flag. |
-| `-fixtures` | Generates a sample folder (notes with tasks and tables, an image, a CSV, a subfolder, one agent in `agent-memories/`) and two staged chats, and opens it. |
+| `-fixtures` | Generates a sample folder (notes with tasks and tables, an image, a CSV, a subfolder, two agents in `agent-memories/`: Lorekeeper and Storyboard) and three staged chats (one a pinned group chat with a handoff), and opens it. |
 | `-stub-agent` | Chats answer through `ScriptedTransport` (no network, no key): a real `list_directory` tool call, then a streamed reply. |
 | `-theme <name>` | `plasma`, `dark`, `dark-glass`, `light`, `light-glass`, `paper`, `automatic`. |
 | `-section agents\|files` | The section shown first. |
 | `-open <relative path>` | Pushes that file or folder in Files (e.g. `Welcome.md`, `Harbor.png`). |
-| `-chat first` | Pushes the most recent chat. |
+| `-chat first\|<n>` | Pushes the first chat (pinned first, then newest) or the nth. |
 | `-settings` | Shows the settings sheet. |
+| `-draft <text>` / `-attach <path>` | Types into the pushed chat's composer / attaches a folder file to its draft. |
+| `-send <text>` | Sends it in the pushed chat once it shows (repeatable; each waits until the chat is quiet). |
+| `-agents` / `-agent <name>\|new` | Pushes the folder's agents list / an agent's editor (or New Agent). |
+
+With `-stub-agent` the fixture agents act their parts (`ScriptedTransport.demoRouter`):
+`@Lorekeeper … video` makes Lorekeeper hand a clip outline to @Storyboard, who
+writes it and hands back; "tidy" makes Lorekeeper ask to delete `Budget.csv`
+(an approval card). See `docs/ios-agents.md`.
 
 Live Claude API calls need a key entered in Settings; tests never make them.
 
@@ -53,7 +61,8 @@ Sources/CatalogCore/          UI-free code for iOS (and later the Mac)
   Files/                      FileScope, FileKind, CoordinatedFiles (+ FileNames)
   Markdown/                   MarkdownBlocks (reader model), TaskList (syntax)
   Agent/                      ClaudeMessages (SSE client, models), AgentTransport (+ ClaudeAPITransport loop),
-                              AgentFileTools, AgentTableTools, AgentProfiles, AgentPrompts
+                              AgentFileTools, AgentTableTools, AgentProfiles (+ AgentProfileEditing), AgentPrompts,
+                              AgentRouting (mentions, turn prompts, log), AgentPermissions, FileChange, TurnLifecycle
   Chat/                       ChatRecord / JSONValue / ChatArchive / ChatSummary (the Mac's chat file format)
   Theme/                      ThemeKind, ThemePalette (the Mac's six themes), ThemeFonts
 iOS/Catalog.xcodeproj         hand-written; App/, Tests/, UITests/ are file-system-synchronized groups,
@@ -66,8 +75,9 @@ iOS/App/                      the app (SwiftUI, Swift 5 mode like the Mac target
   Files/                      FilesSection, FolderView (+ FileRow, MoveSheet), FolderStore (bookmark), FilePresenter
   Viewers/                    FileViewerRegistry (+ FileViewerHost), MarkdownViewer, MarkdownRendering, ImageViewer,
                               QuickLookViewer
-  Agents/                     AgentsSection (list, NewChatSheet, AgentAvatar), ChatView, Composer (+ mic seam),
-                              ChatSession, ChatStore, ScriptedTransport
+  Agents/                     AgentsSection (list, NewChatSheet, AgentAvatar), ChatView (cards, chips, sheets),
+                              AgentEditor (+ AgentListView), Composer (+ mic seam), ChatSession (routing),
+                              ChatStore, BackgroundTurns (background time, notifications), ScriptedTransport
   Support/                    LaunchOptions (test flags), Fixtures
 iOS/Tests/                    Swift Testing unit tests (CatalogCore and app logic), hosted in the app
 iOS/UITests/                  XCUITest smoke test
@@ -162,9 +172,11 @@ coordination) and **images** (`UIScrollView` zoom: pinch, double tap, pan).
 
 - **Transport seam** (`CatalogCore/Agent/AgentTransport.swift`):
   `AgentTransport.run(AgentTurnRequest) -> AsyncThrowingStream<AgentEvent, Error>`.
-  The request carries model id, system prompt, the API history, the user's
-  text and the `FileScope`; events are text deltas, tool started / updated /
-  finished, and the growing history. `ClaudeAPITransport` is v1's only
+  The request carries model id, system prompt, the thread's API history,
+  its prompt, the `FileScope`, who is speaking (`agentID`, `agentName`,
+  `agentFolder`), attachments, the approver and remembered rules; events
+  are text deltas, tool started / updated / changed / finished, and the
+  growing history. `ClaudeAPITransport` is v1's only
   backend: the Messages API from the phone with the user's key, streaming
   over SSE (`ClaudeMessages`, adapted from the Mac's `ClaudeAgent`, with
   the HTTP layer behind `MessagesStreaming` for tests), running tools
@@ -183,31 +195,37 @@ coordination) and **images** (`UIScrollView` zoom: pinch, double tap, pan).
 - **Tools** (`AgentFileTools`): `list_directory`, `read_file` (images as
   downscaled JPEG, PDFs as documents), `search_files`, `write_file`,
   `edit_file` (refuses if the file changed between its read and write),
-  `create_folder`, `move_file`, and the table tools `tables_list`,
-  `tables_read`, `tables_edit` over the Mac's table engine. Nothing deletes.
+  `create_folder`, `move_file`, `delete_file` (to Recently Deleted, only
+  ever after an approval card), and the table tools `tables_list`,
+  `tables_read`, `tables_edit` over the Mac's table engine.
   Every path goes through **`FileScope`**: relative to the folder, `..`
   normalized lexically, then symlinks resolved through the deepest existing
   ancestor (dangling links refused), so `../`, `a/../../`, absolute paths
   outside, `~`, `file://` URLs, sibling folders sharing a prefix and links
   pointing out are all refused (unit-tested).
-- **Chats.** `ChatSession` runs one participant per chat (a folder agent or
-  the generic assistant), streams into items (user, assistant, tool,
-  error), and saves as the Mac's `ChatRecord` JSON through `ChatArchive` in
-  the app's Application Support (test mode: a temp folder). Assistant
-  bubbles render Markdown with the reader's renderer (compact); tool rows
-  show their summary and open the file they touched.
+- **Chats.** `ChatSession` runs the Mac's group-chat routing (ported from
+  `AgentConversation`): any number of the folder's agents, each with its
+  own thread (history, cursor, inbox), @mentions, handoffs between agents,
+  the hop budget, `[[pass]]`. It saves as the Mac's `ChatRecord` JSON
+  through `ChatArchive` in the app's Application Support (test mode: a temp
+  folder). Assistant bubbles render Markdown (compact); tool rows show their
+  summary, a "Review or undo" chip for file changes, and open the file
+  they touched in the Files section.
+- **Multi-agent, profiles, attachments, approval cards, background turns,
+  chat list**: see **`docs/ios-agents.md`**.
 - **Composer seam.** See "Dictation" below.
 
 ### What syncs through the folder, and what doesn't
 
 | Mac data | Where the Mac keeps it | On the phone |
 | --- | --- | --- |
-| Agent profiles: `agent.json`, `instructions.md`, avatar | `<folder>/agent-memories/<name>/` | **Shared.** Read by `AgentProfiles` (same ids, including the MD5-derived id for folders without one). Agents appear in "New Chat". Editing profiles on the phone isn't built. |
+| Agent profiles: `agent.json`, `instructions.md`, avatar | `<folder>/agent-memories/<name>/` | **Shared, both ways.** Read and written by `AgentProfiles` in the Mac's exact format (same ids, including the MD5-derived id for folders without one), through file coordination. The phone adds one optional `agent.json` key, `model`, which the Mac ignores and keeps. |
 | Agent memories: `MEMORY.md` and memory files | same folder | **Shared.** The phone's agents get the same system prompt sections and read/write their memory with the file tools. |
 | Avatar given as a URL or outside path | Mac copies it in as `avatar.<ext>` | Only a picture inside the agent's folder shows; the import step is Mac-only. |
 | Chats (`ChatRecord` JSON) | `~/Library/Application Support/Catalog/Chats/` | **Not shared**: chats are app state on both sides. The phone writes the same format to its own Application Support, so moving chats into the folder later (e.g. `<folder>/.catalog/chats/`) is a storage change, not a format change. That's a product decision (chats would sync to every device with the folder, and concurrent writes need a merge rule). |
 | Claude Code / Codex sessions | the CLIs' own stores | Not usable: the phone runs only the Messages API. Only `claude-api` thread histories are portable. |
 | Settings, API key, MCP servers, scripting sandbox | Mac preferences / Keychain | Not shared. |
+| "Always allow" permission rules | Mac: `Application Support/Catalog/AgentPermissions/` (PR #80) | Not shared, by design (never in the folder, where an agent could grant itself access). The phone keeps its own in its Application Support, same shape. |
 
 ## Tests
 
@@ -222,10 +240,19 @@ coordination) and **images** (`UIScrollView` zoom: pinch, double tap, pan).
   decoding, archive round trip, agent folders, theme values, file kinds,
   coordinated file management, conflicts, iCloud placeholders); `AppTests`
   (viewer registry, fonts present, theme choice, a chat running a tool and
-  saving/restoring, composer input).
+  saving/restoring, composer input); `AgentCoreTests` (permission policy and
+  rules, the rule store, tools never deleting unapproved, the Mac's card
+  shape, profile round trip against a Mac-format fixture, create/delete,
+  the turn lifecycle, file-change diff and undo, prompt merging);
+  `AgentChatTests` (handoff routing, everyone/pass, hop budget, user
+  interrupts, approval cards: deny with note, always, stop; suspension and
+  continue, connection loss in the background, retry, missing key,
+  attachments, undo, an agent made on the phone).
 - **UI (`iOS/UITests/SmokeTests`)**: swipe and tap between sections, open a
   note, toggle a task, back-swipe from a note, open an image, create a note,
-  chat with the fixture agent through the scripted transport.
+  chat with the fixture agent through the scripted transport; a group chat
+  where Lorekeeper hands work to Storyboard and gets it back, an approval
+  card allowed once, and a new agent made in the editor.
 
 Not covered by tests: live Claude API calls (no key in CI), real iCloud
 Drive download behavior (the simulator folder is local), the document
@@ -246,9 +273,7 @@ Quick Look is the fallback until each kind has a native viewer.
 `ChatRecord` (already has `participants`, per-agent `threads`, `author`,
 `seq`); in the app `ChatSession` (send, event mapping, record), `ChatStore`,
 `AppModel.transport` / `turnContext(for:)`, and `ScriptedTransport` for
-tests. The Mac's routing rules are in `docs/multi-agent.md`. Background
-completion needs a `BGContinuedProcessingTask` or similar; turns currently
-stop if iOS suspends the app.
+tests. Built: see `docs/ios-agents.md`.
 
 **Dictation**: `iOS/App/Agents/Composer.swift`. `ComposerInput` is the
 draft (`insert`, `replaceDraft` for streaming partials, `submit`);
@@ -272,8 +297,12 @@ What was copied:
 | `Mirrored/OrderedJSON.swift` | `Agent/ToolServer/OrderedJSON.swift` | verbatim |
 | `Markdown/TaskList.swift` | `TaskList.swift` | syntax half only (no AppKit drawing), plus `toggled` |
 | `Chat/ChatArchive.swift` | `Agent/ChatArchive.swift` | format identical; public; optional `model` added; no `standard` path or CLI helpers; `preview(of:)` takes records |
-| `Agent/AgentProfiles.swift` | `Agent/AgentRoster.swift` | reading only (`load`, `stableID`, `firstSentence`, `existingAvatar`, name lookup) |
-| `Agent/AgentPrompts.swift` | `Agent/AgentPrompt.swift`, `ClaudeAgent.swift` (`AgentPrompt.system`) | same sections; host text describes the phone |
+| `Agent/AgentProfiles.swift` | `Agent/AgentRoster.swift` | reading (`load`, `stableID`, `firstSentence`, `existingAvatar`, name lookup), plus optional `model` |
+| `Agent/AgentProfileEditing.swift` | `Agent/AgentRoster.swift` (`create`, `update`, `delete`, `memories`, `sanitizedName`, `nameProblem`, `writeJSON`, `replaceAvatar`), `AgentAvatarImage` | same files and formats; coordinated I/O; avatars from image data; `model` |
+| `Agent/AgentRouting.swift` | `Agent/AgentThread.swift` (`AgentMentions`, `AgentTurnPrompt`), `AgentConversation.numbered` | verbatim logic, public; `Reason.note` added (as PR #80 adds for follow-ups) |
+| `Agent/AgentPermissions.swift` | PR #80 `AgentPermissionRules.swift` (`PermissionRule`, `PermissionAsk`, `PermissionAnswer`) | same names, fields and Codable shape; `PermissionAsk.paths` added; the phone's own small policy; no shell rules |
+| app `ChatSession` | `Agent/AgentConversation.swift`, `AgentThread` (routing, seal, finishTurn, record) | same rules; no CLIs, Apple or window context; adds approval cards, suspension, retry |
+| `Agent/AgentPrompts.swift` | `Agent/AgentPrompt.swift`, `ClaudeAgent.swift` (`AgentPrompt.system`) | same sections; host text describes the phone (and its approval cards) |
 | `Agent/ClaudeMessages.swift` | `Agent/ClaudeAgent.swift` | model parameter, per-model fallback, `MessagesStreaming` seam, no MCP |
 | `Agent/AgentTransport.swift` | `Agent/AgentThread.swift` (`ClaudeAPITurn`) | same loop as a transport; no MCP or window tools |
 | `Agent/AgentFileTools.swift` | `Agent/AgentTools.swift` | `FileScope`, coordination, ImageIO; no open_file / Wikipedia tools |
@@ -282,7 +311,11 @@ What was copied:
 | `Files/FileKind.swift` | `Workspace.swift` (`FileKind`) | by extension/UTType only; adds `spreadsheet`, `text` |
 | `Files/CoordinatedFiles.swift` | `Workspace.swift` (`WorkspaceItemKind`) name rules | plus coordinated I/O (new) |
 
-New in CatalogCore: `FileScope`, `CoordinatedFiles`, `MarkdownBlocks`.
+New in CatalogCore: `FileScope`, `CoordinatedFiles`, `MarkdownBlocks`,
+`FileChange`, `TurnLifecycle`, `PermissionStore`, `AgentAttachment`.
+`ChatRecord` gained optional fields (`pinned`, `title`, `Item.change`,
+`Item.permission` as in PR #80, `Thread.suspended`); the Mac's decoder
+ignores the ones it doesn't know.
 
 Follow-up, once the in-flight PRs land:
 

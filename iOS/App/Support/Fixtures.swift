@@ -3,7 +3,8 @@ import CatalogCore
 
 /// Synthetic content for test mode (`-fixtures`): a small notes folder with
 /// headings, tasks, tables (one wide), an image, a spreadsheet, a subfolder
-/// and one workspace agent in the Mac's format, plus two staged chats.
+/// and two workspace agents in the Mac's format, plus three staged chats
+/// (one with an agent, one with Claude, a pinned group with a handoff).
 enum Fixtures {
     static let agentID = UUID(uuidString: "6F1E2A64-0B6B-4C1D-9C55-2B1D3C4E5F60")!
     static let storyboardID = UUID(uuidString: "7A2B3C4D-1E2F-4A5B-8C6D-7E8F9A0B1C2D")!

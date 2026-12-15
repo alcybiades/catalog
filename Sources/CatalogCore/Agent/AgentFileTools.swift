@@ -231,7 +231,8 @@ public struct AgentFileTools: Sendable {
             }
         }
         let body = lines.isEmpty ? "(empty)" : lines.joined(separator: "\n") + (lines.count >= 400 ? "\n… (truncated)" : "")
-        return .text(body, summary: "Listed \(display(folder))")
+        let shown = display(folder)
+        return .text(body, summary: "Listed " + (shown == "." ? "the folder" : shown))
     }
 
     private func read(_ input: [String: Any]) throws -> ToolOutcome {

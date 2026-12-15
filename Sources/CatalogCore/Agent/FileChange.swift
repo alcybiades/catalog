@@ -78,8 +78,12 @@ public struct FileChange: Codable, Equatable, Sendable {
     /// A line diff of the change, with unchanged runs longer than
     /// `context * 2` collapsed into a gap line.
     public func diff(context: Int = 2) -> [DiffLine] {
-        let old = (before ?? "").components(separatedBy: "\n")
-        let new = (after ?? "").components(separatedBy: "\n")
+        func lines(_ text: String?) -> [String] {
+            var lines = (text ?? "").components(separatedBy: "\n")
+            if lines.last == "" { lines.removeLast() }   // the final newline isn't a line
+            return lines
+        }
+        let old = lines(before), new = lines(after)
         let raw: [(DiffLine.Kind, String)]
         switch kind {
         case .moved: return []
