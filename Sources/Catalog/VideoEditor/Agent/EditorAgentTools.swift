@@ -79,7 +79,7 @@ struct EditorToolResult {
 enum EditorAgentTools {
     /// The MCP server's name in transcripts ("Used Video Editor · …").
     static let displayName = "Video Editor"
-    static let names = ["editor_get", "editor_apply", "editor_media", "editor_view", "editor_playback", "editor_export"]
+    static let names = ["editor_get", "editor_apply", "editor_media", "editor_view", "editor_playback", "editor_export", "editor_handoff"]
     /// The undo name when the agent gives none.
     static let defaultActionName = "Assistant Edit"
     /// Clips `editor_get` lists before it asks for a narrower request.
@@ -219,6 +219,29 @@ enum EditorAgentTools {
                 ],
                 "additionalProperties": false,
             ] as [String: Any]),
+            ("editor_handoff", """
+             Hand the edit itself (not a rendered movie) to DaVinci Resolve or Final Cut Pro for finishing work Catalog \
+             doesn't do (grading, effects, advanced transitions). action "export" (default) writes the timeline as \
+             FCPXML \(FCPXMLWriter.version) (both apps import it) and, with app, hands it over: Final Cut Pro is asked to \
+             open the file; Resolve can't be handed a file, so it is opened and the file shown in Finder, and the user \
+             imports it with File ▸ Import ▸ Timeline (say so). "preview" returns only the report. "reveal" shows the \
+             media files of the given clips (default: the selection, else every clip) in Finder. path defaults to \
+             <project>.fcpxml beside the project; collectMedia copies every pool file into "<name> Media" beside it and \
+             points the timeline there. The result's report lists what was written differently (approximated) or left \
+             out (dropped): relay the dropped items to the user. Only hand off or open apps when the user asks.
+             """, [
+                "type": "object",
+                "properties": [
+                    "action": ["type": "string", "enum": ["export", "preview", "reveal"]],
+                    "app": ["type": "string", "enum": ["resolve", "finalCutPro", "none"], "description": "export: the app to hand the file to (default none: just write it)."],
+                    "path": ["type": "string", "description": "export: destination .fcpxml file (relative to the project's folder, or absolute)."],
+                    "collectMedia": ["type": "boolean", "description": "export: copy the media into a folder beside the file (default false: reference it where it is)."],
+                    "open": ["type": "boolean", "description": "export with app: hand the file to the app (default true); false only writes it."],
+                    "overwrite": ["type": "boolean", "description": "export: replace an existing file at path."],
+                    "clips": ["type": "array", "items": ["type": "string"], "description": "reveal: clip ids."],
+                ],
+                "additionalProperties": false,
+            ] as [String: Any]),
         ]
     }
 
@@ -254,6 +277,10 @@ enum EditorAgentTools {
             return "Using \(displayName) · view frame" + (input["frame"].map { " \($0)" } ?? "")
         case "editor_playback": return "Using \(displayName) · " + (input["action"] as? String ?? "state")
         case "editor_export": return "Using \(displayName) · export " + (input["action"] as? String ?? "")
+        case "editor_handoff":
+            let action = input["action"] as? String ?? "export"
+            if action == "export", let app = (input["app"] as? String).flatMap(ProApp.init(name:)) { return "Using \(displayName) · open in \(app.displayName)" }
+            return "Using \(displayName) · " + (action == "export" ? "export timeline" : action == "reveal" ? "reveal clips" : "handoff preview")
         default: return nil
         }
     }
@@ -274,6 +301,7 @@ enum EditorAgentTools {
             case "editor_view": return try await EditorFrameGrabber.view(input, session: session)
             case "editor_playback": return try playback(input, session: session, target: target)
             case "editor_export": return try await export(input, session: session, target: target)
+            case "editor_handoff": return try await handoff(input, session: session, target: target)
             default: return .failure("Unknown tool \(name); tools: \(names.joined(separator: ", "))", summary: name)
             }
         } catch let error as EditError {

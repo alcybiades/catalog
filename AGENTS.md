@@ -187,6 +187,7 @@
 - Open notes follow their files live: to check how an outside (assistant)
   edit animates in, launch on a fixture note with `--snapshot-frames`, wait
   for the first snapshot, then overwrite the fixture file from the shell.
+- Open in DaVinci Resolve / Final Cut Pro (FCPXML handoff): see `docs/pro-handoff.md` (`--handoff-apps`, `--editor-handoff-sheet`; never drive those apps).
 - Video editor timeline and inspector, without the editor window:
   `--timeline-harness file.cve` (or a media file, which makes an untitled
   project of it) opens a bare window with only the `TimelineView` above the
