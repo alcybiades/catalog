@@ -72,6 +72,10 @@ import AppKit
             await writeMCPInfo(for: controller, to: URL(fileURLWithPath: path))
         }
         EditorLog.shared.log("script", "ready")
+        // `--editor-handoff-sheet resolve|fcp|file` shows the Open in… sheet (docs/pro-handoff.md).
+        if AppState.isTesting, let name = value(after: "--editor-handoff-sheet", in: args) {
+            controller.showHandoffSheet(app: ProApp(name: name))
+        }
         var index = 0
         while index < args.count {
             let flag = args[index]
