@@ -275,7 +275,7 @@ Quick Look is the fallback until each kind has a native viewer.
 `AppModel.transport` / `turnContext(for:)`, and `ScriptedTransport` for
 tests. Built: see `docs/ios-agents.md`.
 
-**Dictation**: `iOS/App/Agents/Composer.swift`. `ComposerInput` is the
+**Dictation** (built; see `docs/ios-dictation.md`): `iOS/App/Agents/Composer.swift`. `ComposerInput` is the
 draft (`insert`, `replaceDraft` for streaming partials, `submit`);
 `ComposerMicControl` is the slot, injected at the root with
 `.environment(\.composerMicControl, ComposerMicControl { input in AnyView(MicButton(input: input)) })`.

@@ -29,6 +29,9 @@ struct AgentContext {
     var windowTools: AgentWindowTools? = nil
     /// The window's workspace folder, if one is open (scripting scopes to it).
     var workspaceRoot: URL? = nil
+    /// Facts about the open file that its name doesn't say (an audio file's
+    /// tags, format and player position), added after the "Open tab" line.
+    var details: String? = nil
     /// The window's workspace and its repositories, one per line (only
     /// the current workspace's; see docs/workspaces.md).
     var workspaceSummary: String? = nil
@@ -70,6 +73,11 @@ struct AgentTools {
     let openFile: URL?
     /// Opens a file in a tab, on the main thread.
     let openInTab: @MainActor (URL) -> Void
+    /// Asks the user (a card in the chat) before a path outside the working
+    /// directory is used; without it such paths are refused, as before.
+    var access: AgentToolAccess? = nil
+    /// Paths outside the root the user allowed for the call being run.
+    var granted: [URL] = []
 
     static let definitions: [[String: Any]] = [
         tool("list_directory",
@@ -159,6 +167,39 @@ struct AgentTools {
     // MARK: Running
 
     func run(_ name: String, input: [String: Any]) async -> ToolOutcome {
+        guard let access else { return await dispatch(name, input: input) }
+        // Paths outside the working directory: a remembered or granted folder, else a card.
+        var tools = self
+        for (url, write) in outsidePaths(name, input) {
+            guard await access.allow(url, write: write, tool: name, input: input) else {
+                return .failure("The user denied access to \(url.path). Carry on without it, or call request_access with a reason.",
+                                summary: "Denied: \(display(url))")
+            }
+            tools.granted.append(url)
+        }
+        return await tools.dispatch(name, input: input)
+    }
+
+    /// The paths a call would use outside the working directory (and the open file), and whether it writes them.
+    func outsidePaths(_ name: String, _ input: [String: Any]) -> [(URL, Bool)] {
+        let keys: [String]
+        switch name {
+        case "list_directory", "read_file", "search_files", "open_file", "write_file", "edit_file", "create_folder": keys = ["path"]
+        case "move_file": keys = ["from", "to"]
+        default: return []
+        }
+        let write = ["write_file", "edit_file", "create_folder", "move_file"].contains(name)
+        return keys.compactMap { key -> (URL, Bool)? in
+            let raw = input[key] as? String ?? (key == "path" && ["list_directory", "search_files"].contains(name) ? "." : nil)
+            guard let raw, !raw.isEmpty else { return nil }
+            guard (try? resolve(raw)) == nil else { return nil }
+            let expanded = (raw as NSString).expandingTildeInPath
+            let url = (expanded.hasPrefix("/") ? URL(fileURLWithPath: expanded) : root.appendingPathComponent(expanded)).standardizedFileURL
+            return (url, write)
+        }
+    }
+
+    private func dispatch(_ name: String, input: [String: Any]) async -> ToolOutcome {
         do {
             switch name {
             case "list_directory": return try list(input)
@@ -199,6 +240,7 @@ struct AgentTools {
         let resolved = url.resolvingSymlinksInPath().pathComponents
         if resolved.starts(with: rootPath) { return url }
         if let openFile, openFile.standardizedFileURL.path == url.path { return url }
+        if granted.contains(where: { $0.path == url.path }) { return url }
         throw ToolError(message: "\(raw) is outside the working directory (\(root.path)).")
     }
 

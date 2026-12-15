@@ -7,6 +7,8 @@ import SwiftUI
 @MainActor @Observable
 final class ComposerInput {
     var draft = ""
+    /// The field's cursor or selection (dictation inserts there).
+    var selection: TextSelection?
     /// Set by the chat screen; sends the draft.
     @ObservationIgnored var onSubmit: (() -> Void)?
 
@@ -30,6 +32,9 @@ final class ComposerInput {
 /// and audio session. Until then a disabled placeholder holds the place.
 struct ComposerMicControl {
     let make: @MainActor (ComposerInput) -> AnyView
+    /// Optional, shown above the field inside the composer's glass (the
+    /// live transcript and waveform while dictating).
+    var accessory: (@MainActor (ComposerInput) -> AnyView)?
 
     static let placeholder = ComposerMicControl { _ in AnyView(MicPlaceholder()) }
 }
@@ -67,9 +72,11 @@ struct Composer: View {
     @FocusState private var focused: Bool
 
     var body: some View {
+        VStack(spacing: 0) {
+        micControl.accessory?(input)
         HStack(alignment: .bottom, spacing: 8) {
             micControl.make(input)
-            TextField(placeholder, text: $input.draft, axis: .vertical)
+            TextField(placeholder, text: $input.draft, selection: $input.selection, axis: .vertical)
                 .font(theme.body(.body))
                 .lineLimit(1...8)
                 .focused($focused)
@@ -97,6 +104,7 @@ struct Composer: View {
                 .accessibilityLabel("Send")
                 .accessibilityIdentifier("composer.send")
             }
+        }
         }
         .padding(.leading, 6)
         .padding(.trailing, 6)

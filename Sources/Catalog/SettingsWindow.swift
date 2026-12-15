@@ -71,7 +71,7 @@ final class SettingsWindowController: NSObject {
 
     private func build() {
         let panel = CatalogWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 455, height: 840),
+            contentRect: NSRect(x: 0, y: 0, width: 455, height: 890),
             styleMask: [.titled, .fullSizeContentView, .closable],
             backing: .buffered,
             defer: false
@@ -130,11 +130,21 @@ final class SettingsWindowController: NSObject {
         integrations.translatesAutoresizingMaskIntoConstraints = false
         integrations.sizingOptions = [.intrinsicContentSize]
 
+        // Agents outside Catalog reaching its folders (the inbound MCP server).
+        let connectedHeading = NSTextField(labelWithString: "connected agents")
+        connectedHeading.font = Theme.interfaceFont(size: 12)
+        themed { connectedHeading.textColor = Theme.secondary }
+        interfaceLabels.append((connectedHeading, 12))
+        let connected = NSHostingView(rootView: ConnectedAgentsSummary())
+        connected.translatesAutoresizingMaskIntoConstraints = false
+        connected.sizingOptions = [.intrinsicContentSize]
+
         let column = NSStackView(views: [heading, themeRow, bodyRow, interfaceRow, colorsHeading, colors, assistantHeading, assistant,
-                                         integrationsHeading, integrations])
+                                         integrationsHeading, integrations, connectedHeading, connected])
         column.orientation = .vertical
         column.alignment = .leading
         column.spacing = 13
+        column.setCustomSpacing(20, after: integrations)
         column.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(column)
         NSLayoutConstraint.activate([
@@ -146,6 +156,7 @@ final class SettingsWindowController: NSObject {
             interfaceRow.widthAnchor.constraint(equalToConstant: 405),
             colors.widthAnchor.constraint(equalToConstant: 405),
             integrations.widthAnchor.constraint(equalToConstant: 405),
+            connected.widthAnchor.constraint(equalToConstant: 405),
         ])
 
         panel.center()
@@ -343,7 +354,12 @@ final class SettingsWindowController: NSObject {
         scriptsNote.widthAnchor.constraint(equalToConstant: 405).isActive = true
         interfaceLabels.append((scriptsNote, 11))
 
-        let stack = NSStackView(views: [row, status, scripts, scriptsNote])
+        // What agents were always allowed, per folder (see AgentPermissionStore).
+        let permissions = NSButton(title: "Agent Permissions…", target: self, action: #selector(showAgentPermissions(_:)))
+        permissions.font = Theme.interfaceFont(size: 12)
+        permissions.bezelStyle = .push
+
+        let stack = NSStackView(views: [row, status, scripts, scriptsNote, permissions])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 6
@@ -355,6 +371,8 @@ final class SettingsWindowController: NSObject {
     @objc private func scriptingToggled(_ sender: NSButton) {
         AgentScripting.isEnabled = sender.state == .on
     }
+
+    @objc private func showAgentPermissions(_ sender: NSButton) { MainActor.assumeIsolated { AgentPermissionsWindow.show() } }
 
     private func refreshKeyRow() {
         let saved = APIKeyStore.read()

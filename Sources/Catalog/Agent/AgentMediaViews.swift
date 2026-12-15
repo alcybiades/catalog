@@ -58,7 +58,7 @@ struct AgentMediaThumbnail: View {
                         .transition(.opacity)
                 } else if failed {
                     VStack(spacing: 6) {
-                        Image(systemName: media.kind == .video ? "film" : media.kind == .pdf ? "doc.richtext" : media.kind == .model ? "cube"
+                        Image(systemName: media.kind == .video ? "film" : media.kind == .audio ? "waveform" : media.kind == .pdf ? "doc.richtext" : media.kind == .model ? "cube"
                               : media.kind == .document ? "doc.text" : "photo")
                             .font(.system(size: 20, weight: .light))
                         Text(media.url.lastPathComponent.isEmpty ? (media.url.host() ?? "") : media.url.lastPathComponent)
@@ -71,7 +71,7 @@ struct AgentMediaThumbnail: View {
                 } else {
                     ProgressView().controlSize(.small)
                 }
-                if media.kind == .video {
+                if media.kind == .video || media.kind == .audio {
                     Image(systemName: "play.fill")
                         .font(.system(size: 14, weight: .bold))
                         .foregroundStyle(.white)
@@ -278,6 +278,7 @@ private struct LightboxView: View {
                     switch item.kind {
                     case .image: ZoomableImage(url: file)
                     case .video: VideoPlayerView(url: file)
+                    case .audio: LightboxAudio(media: item, url: file)
                     case .pdf: LightboxPDF(url: file)
                     case .model: LightboxModel(url: file)
                     case .document: LightboxDocument(url: file)
@@ -549,6 +550,43 @@ private final class CenteringClipView: NSClipView {
         if rect.width > document.frame.width { rect.origin.x = (document.frame.width - rect.width) / 2 }
         if rect.height > document.frame.height { rect.origin.y = (document.frame.height - rect.height) / 2 }
         return rect
+    }
+}
+
+/// An audio file: its cover art (or waveform) above AVKit's inline
+/// controls; formats AVFoundation can't play offer another app.
+private struct LightboxAudio: View {
+    let media: AgentMedia
+    let url: URL
+    @State private var picture: CGImage?
+    @State private var playable: Bool?
+
+    var body: some View {
+        VStack(spacing: 18) {
+            if let picture {
+                Image(decorative: picture, scale: 1)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fit)
+                    .frame(maxWidth: 420, maxHeight: 420)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            } else {
+                Image(systemName: "waveform").font(.system(size: 56, weight: .light)).foregroundStyle(.white.opacity(0.7))
+            }
+            Text(url.lastPathComponent).font(WikiTheme.interface(size: 13, weight: .medium)).foregroundStyle(.white.opacity(0.85))
+            if playable == false {
+                Text("This audio file’s format can’t play here.").font(WikiTheme.interface(size: 13)).foregroundStyle(.white.opacity(0.8))
+                Button("Open in Default App") { NSWorkspace.shared.open(url) }.buttonStyle(.glass)
+            } else {
+                PlayerRepresentable(url: url).frame(maxWidth: 520).frame(height: 64)
+            }
+        }
+        .task(id: url) {
+            let ok = (try? await AVURLAsset(url: url).load(.isPlayable)) ?? false
+            playable = ok
+            AgentMediaLoader.log("lightbox audio playable=\(ok) \(url.lastPathComponent)")
+            picture = await AgentMediaLoader.shared.thumbnail(media, pixels: 840)
+        }
     }
 }
 

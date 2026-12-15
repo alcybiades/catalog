@@ -266,7 +266,8 @@ struct AgentPanel: View {
                         if row.startsGroup, let author = row.item.author {
                             AuthorLabel(profile: chat.profile(author), name: chat.name(of: author))
                         }
-                        ItemView(item: row.item, font: font, mentions: mentions, openFile: { session.openFile?($0) }, openMedia: openMedia)
+                        ItemView(item: row.item, font: font, mentions: mentions, openFile: { session.openFile?($0) }, openMedia: openMedia,
+                                 resolvePermission: { [weak chat] in chat?.resolvePermission(row.item.id, $0) })
                     }
                     .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 8)), removal: .opacity))
                 }
@@ -505,6 +506,8 @@ private struct ItemView: View {
     let mentions: [(id: UUID, name: String)]
     let openFile: (URL) -> Void
     let openMedia: (AgentMedia) -> Void
+    /// Answers a permission card.
+    var resolvePermission: (PermissionAnswer) -> Void = { _ in }
 
     var body: some View {
         if item.media.isEmpty {
@@ -573,6 +576,12 @@ private struct ItemView: View {
                 }
         case .tool:
             ToolRow(item: item, openFile: openFile)
+        case .permission:
+            if let ask = item.permission {
+                PermissionCard(item: item, ask: ask, resolve: resolvePermission)
+            } else {
+                ToolRow(item: item, openFile: openFile)
+            }
         case .error:
             Label(item.text, systemImage: "exclamationmark.triangle")
                 .font(WikiTheme.interface(size: 12.5))

@@ -68,14 +68,15 @@ enum AgentScripting {
         try? FileManager.default.removeItem(at: url)
     }
 
-    /// Claude Code's `--settings` JSON for a run in `directory`.
-    static func claudeSettings(_ plan: Plan, directory: URL) -> String {
+    /// Claude Code's `--settings` JSON for a run in `directory`; `domains`
+    /// are hosts the user let this agent reach (`AgentPermissionRun`).
+    static func claudeSettings(_ plan: Plan, directory: URL, domains: [String] = []) -> String {
         var sandbox: [String: Any] = [
             "enabled": true,
             "failIfUnavailable": true,
             "autoAllowBashIfSandboxed": true,
             "allowUnsandboxedCommands": false,
-            "network": ["strictAllowlist": true, "allowedDomains": [String]()],
+            "network": ["strictAllowlist": true, "allowedDomains": domains],
         ]
         if plan.denyWorkingDirectory {
             sandbox["filesystem"] = ["denyWrite": [directory.standardizedFileURL.path]]
@@ -87,13 +88,17 @@ enum AgentScripting {
     /// Codex's `-c` overrides (fresh runs also pass `--add-dir <scratch>`;
     /// `exec resume` takes neither `--sandbox` nor `--add-dir`, so the
     /// scratch folder goes in as a writable root).
-    static func codexArguments(_ plan: Plan, resuming: Bool) -> [String] {
+    /// `writable` adds folders the user granted (on `exec resume`, as
+    /// writable roots); `network` turns the network on, since Codex's
+    /// sandbox can't allow single hosts.
+    static func codexArguments(_ plan: Plan, resuming: Bool, writable: [String] = [], network: Bool = false) -> [String] {
         var arguments = ["-c", "approval_policy=\"never\"",
-                         "-c", "sandbox_workspace_write.network_access=false",
+                         "-c", "sandbox_workspace_write.network_access=\(network)",
                          "-c", "sandbox_workspace_write.exclude_slash_tmp=true",
                          "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true"]
         if resuming {
-            arguments += ["-c", "sandbox_workspace_write.writable_roots=[" + MCPLaunch.toml(plan.scratch.path) + "]"]
+            let roots = [plan.scratch.path] + writable
+            arguments += ["-c", "sandbox_workspace_write.writable_roots=[" + roots.map(MCPLaunch.toml).joined(separator: ",") + "]"]
         }
         return arguments
     }
