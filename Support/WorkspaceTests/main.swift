@@ -2783,6 +2783,8 @@ MainActor.assumeIsolated {
     window.window?.close()
 }
 
+// The audio viewer (Support/WorkspaceTests/AudioTests.swift).
+MainActor.assumeIsolated { runAudioViewerTests(in: fixture) }
 // MARK: - Permission cards (docs/agent-permissions.md)
 
 MainActor.assumeIsolated {

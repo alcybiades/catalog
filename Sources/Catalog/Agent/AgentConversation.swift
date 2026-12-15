@@ -683,6 +683,7 @@ final class AgentConversation: Identifiable {
             }
         case .video, .audio:
             lines.append("Open tab: the \(context.kind == .video ? "video" : "audio file") \(context.fileURL.map(tools.display) ?? context.title) (open in Catalog's media player; not attached)")
+            if let details = context.details { lines.append(details) }
         case .model:
             // A model is shown, not sent: say which file it is.
             lines.append("Open tab: the 3D model \(context.fileURL.map(tools.display) ?? context.title) (shown in Catalog's 3D viewer; not attached)")
@@ -727,6 +728,7 @@ final class AgentConversation: Identifiable {
             lines.append("Open tab: the PDF \(context.fileURL?.path ?? context.title) (read it to see it)")
         case .video, .audio:
             lines.append("Open tab: the \(context.kind == .video ? "video" : "audio file") \(context.fileURL?.path ?? context.title) (open in Catalog's media player)")
+            if let details = context.details { lines.append(details) }
         case .model:
             lines.append("Open tab: the 3D model \(context.fileURL?.path ?? context.title) (shown in Catalog's 3D viewer)")
         case .document:
