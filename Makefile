@@ -51,6 +51,8 @@ test:
 	@.build/tests/inbound-mcp
 	@xcrun swiftc -o .build/tests/permissions Sources/Catalog/Agent/AgentPermissionRules.swift Support/PermissionTests/main.swift
 	@.build/tests/permissions
+	@xcrun swiftc -o .build/tests/quiet-chat Sources/Catalog/Agent/AgentHeadlines.swift Support/QuietChatTests/main.swift
+	@.build/tests/quiet-chat
 	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/workspace-groups Sources/Catalog/AppState.swift Sources/Catalog/WorkspaceGroups.swift \
 		Support/WorkspaceGroupTests/main.swift
 	@.build/tests/workspace-groups

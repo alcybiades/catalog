@@ -28,6 +28,7 @@ enum AgentPrompt {
     [Name](encyclopedia://wiki/Exact_Article_Title), with underscores for spaces, so the user can open it.
     - \(EmbeddedQuote.agentGuide) For a Wikipedia section, quote_wikipedia_section returns the quote ready to insert.
     - Be concise unless the user asks for depth.
+    - \(AgentCLIPrompt.etiquette)
     """
 
     static let appleInstructions = """

@@ -39,6 +39,15 @@ struct ChatRecord: Codable, Equatable {
         var seq: Int?
         /// A permission card's request (kind "permission").
         var permission: PermissionAsk? = nil
+        /// Tool steps: the tool's name, its input (JSON, long strings
+        /// shortened) and the status row's headline.
+        var tool: String? = nil
+        var input: String? = nil
+        var headline: String? = nil
+        /// Assistant text: a working note (true) or a message (false).
+        var narration: Bool? = nil
+        /// The turn that added it: its id, start and end.
+        var turn: AgentTurnStamp? = nil
     }
 
     struct Media: Codable, Equatable {
@@ -212,7 +221,7 @@ enum ChatSummary {
     /// The last message, as plain text on one line: "You: " before the
     /// user's own, Markdown removed, cut to `limit` characters.
     static func preview(of items: [AgentConversation.Item], limit: Int = 140) -> String {
-        guard let item = items.last(where: { ($0.kind == .user || $0.kind == .assistant) && !$0.isPass
+        guard let item = items.last(where: { ($0.kind == .user || $0.kind == .assistant) && !$0.isPass && $0.narration != true
             && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else { return "" }
         var text = plainText(item.text)
         if item.kind == .user { text = "You: " + text }

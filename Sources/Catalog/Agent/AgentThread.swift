@@ -127,6 +127,7 @@ enum ClaudeAPITurn {
                 case .blockStarted(let index, "tool_use", let name):
                     toolKeys[index] = "\(round)-\(index)"
                     onEvent(.toolStarted(key: "\(round)-\(index)", label: pendingLabel(name ?? "tool")))
+                    onEvent(.toolCall(key: "\(round)-\(index)", name: name ?? "tool", input: [:]))
                 case .textDelta(let index, let text):
                     onEvent(.text(key: "\(round)-\(index)", delta: text))
                 case .serverBlock(_, let block):
@@ -134,6 +135,8 @@ enum ClaudeAPITurn {
                         let server = block["server_name"] as? String ?? ""
                         onEvent(.toolStarted(key: id, label: MCPToolLabel.label(server: names[server] ?? server, tool: block["name"] as? String ?? "",
                                                                                input: block["input"] as? [String: Any] ?? [:])))
+                        onEvent(.toolCall(key: id, name: "mcp__\(server)__\(block["name"] as? String ?? "")",
+                                          input: block["input"] as? [String: Any] ?? [:]))
                     } else if let id = block["tool_use_id"] as? String {
                         let failed = block["is_error"] as? Bool == true
                         let media = failed ? [] : AgentMediaParser.references(inToolResult: block["content"], directory: request.directory,
@@ -175,7 +178,10 @@ enum ClaudeAPITurn {
                 let name = call["name"] as? String ?? ""
                 let input = call["input"] as? [String: Any] ?? [:]
                 let key = offset < keys.count ? keys[offset] : nil
-                if let key { onEvent(.toolUpdated(key: key, label: AgentTools.describe(name, input), url: nil)) }
+                if let key {
+                    onEvent(.toolCall(key: key, name: name, input: input))
+                    onEvent(.toolUpdated(key: key, label: AgentTools.describe(name, input), url: nil))
+                }
                 let outcome: ToolOutcome
                 if let raw = call[ClaudeAgent.invalidInputKey] as? String {
                     outcome = .failure("The tool input was not valid JSON, so nothing ran. Received: \(raw.prefix(2000))",
@@ -236,6 +242,12 @@ final class AgentThread {
     /// The user wrote to it while it was busy: a turn to start once it's
     /// free. `direct` when the message named it (or it's alone with the user).
     var pendingHuman: Bool?
+    /// The running turn: its id and when it began (the moment the user sent).
+    private(set) var turn: AgentTurnStamp?
+    /// Stop was pressed; the run hasn't ended yet.
+    var isStopping = false
+    /// The model's latest reasoning this turn, when the backend shows it.
+    var reasoning: String?
 
     @ObservationIgnored var cliSessionID: String?
     @ObservationIgnored var history: [[String: Any]] = []
@@ -271,12 +283,25 @@ final class AgentThread {
         turnItems = []
         activeItem = nil
         blockedSubjects = []
+        turn = AgentTurnStamp(id: UUID(), started: Date())
+        isStopping = false
+        reasoning = nil
+    }
+
+    /// Scripting (test mode): shows the thread working since `started`
+    /// without a run, for staged transcripts.
+    func stage(started: Date) {
+        began()
+        turn = AgentTurnStamp(id: turn?.id ?? UUID(), started: started)
     }
 
     func ended() {
         isRunning = false
         task = nil
         activeItem = nil
+        turn = nil
+        isStopping = false
+        reasoning = nil
     }
 
     /// Forgets the model session (the CLI lost it): everything goes again.

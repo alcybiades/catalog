@@ -194,10 +194,9 @@ The Apple on-device backend does not support agents.
   monogram on a color derived from the name), name, description.
 - **Get Info**: avatar, name, tagline, instructions (editable), memory files
   (click opens them in a tab), Show in Finder, Delete.
-- **Transcript**: an agent's messages and tool rows carry its avatar and name
-  (once per run of items by the same agent); several agents can stream at
-  once, each with a typing indicator carrying its avatar; @mentions of agents
-  show bold (in the link color in replies). Typing @ in the input lists the
+- **Transcript**: messages only, laid out like a Messages group chat (see
+  "Quiet chat" below); @mentions of agents show bold (in the link color in
+  replies). Typing @ in the input lists the
   chat's agents above the field (arrows, Return or Tab, Escape). The
   placeholder says who the message goes to ("Message Lorekeeper…",
   "Message the group…"). Send stays available while agents work, beside Stop.
@@ -210,6 +209,81 @@ The Apple on-device backend does not support agents.
   `participants`, `workspace`, `item.author`, `item.seq`, and per-agent
   threads (keyed by the agent id's uuidString) with `cursor`, `inbox` and
   `interrupted`.
+
+### Quiet chat
+
+Every chat (group, one agent, the generic assistant, the video editor's
+panel) shows only messages: the user's, agents' (text, tables, media),
+permission cards and quiet failure notes. Tool steps, commands, their
+output and narration never show inline; they stay in the data and the saved
+chat, and are shown on demand.
+
+- **Layout.** In a chat with agents, an avatar gutter on the left: each run
+  of an agent's rows has its name small above the first row and its face
+  beside the last (tight spacing within a run, more between speakers). The
+  user's messages stay bubbles on the right. Agent text has no bubble (long
+  Markdown and tables read better without one).
+- **Status row** (`AgentStatusRow`): one per working thread, in its slot after
+  the last item (generic first, then agents in the order they joined). The
+  agent's face, small typing dots and a dim one-line caption: the name when
+  the row starts a run, then the headline with "…" ("Reading Hero.md…"), or
+  only the dots until there's something worth saying. Fixed height, no box.
+  It appears the moment the user sends; a new headline waits until the last
+  has shown 0.8 s, then cross-fades (a plain fade with Reduce Motion). Only
+  the dots move (no shimmer): continuous redraws starve a busy main thread. While the agent's message streams in, the row
+  gives way to it; when the turn ends with nothing to say it fades. "Stopping…"
+  until a stopped run has really ended; an interrupted agent keeps its row,
+  back to dots. VoiceOver reads it as one sentence ("Lorekeeper is reading
+  Hero.md") and announces changes at most every 10 s.
+- **Crowd.** Three or more agents working share one row: their faces, the
+  dots, and the line of whichever changed most recently (held ≥ 3 s).
+- **Headlines** (`AgentHeadline`, pure and tested alone): from a step's tool
+  name and input (the `toolCall` stream event): Claude Code's tools (Bash's
+  own `description` when given), Codex's commands (named by program: reading,
+  searching, tests, building…), file changes and web searches, the Claude
+  API's file tools, Catalog's tools (video editor, handoff, tables and
+  spreadsheets, `request_access`), "Server · Tool" for other MCP tools, and a
+  humanised name otherwise. No code, no full paths.
+- **Details** (`AgentWorkDetails`): clicking a working agent's row (or the
+  crowd) opens a popover: face, name, elapsed time, Stop for that agent alone
+  (the global Stop stays), what it's doing now, "Steps so far" (one line per
+  step; a file step offers Open; each step's exact command or input behind
+  its own disclosure) and its latest reasoning when the backend shows any
+  (Claude Code's thinking, Codex's reasoning). For a finished turn: click the
+  agent's face beside the run, or "Show Work" in a reply's context menu;
+  the popover lists the files it changed (with Open) and its steps. There is
+  no footer under messages.
+- **Narration rule.** All backends' prompts say everything written is posted
+  to the chat: work silently, post results, decisions and questions
+  (`AgentCLIPrompt.etiquette`). In the transcript, a text segment followed by
+  a tool call while under 200 characters is a working note (in the steps,
+  never shown): a new segment is held up to 1 s (or until it passes 200
+  characters) before it shows, so a note never flashes in and out. Longer
+  text streams as a message; a turn may post several; its last segment is
+  always a message. The decision is saved on the item (`narration`); older
+  chats are decided by the same rule from the saved order. The log and its
+  numbering are unchanged: notes are still part of the turn's message.
+- **Cards and failures.** A waiting permission card takes its agent's slot
+  (its status row hidden); answered cards stay where they were. A failed
+  turn is a quiet note, "Lorekeeper couldn't finish: <first line>", with
+  Retry while it is the agent's latest word (Retry runs the thread again with
+  a note saying the last turn failed).
+- **Data.** Items gain optional `tool`, `input` (JSON, long strings
+  shortened), `headline`, `narration` and `turn` (`AgentTurnStamp`: id,
+  started, ended); threads gain `turn`, `isStopping` and `reasoning`.
+  `AgentTurnActivity.turns(items)` derives each turn's steps, files and
+  timing (older chats: each run of non-user items by one author is a turn),
+  and `AgentTranscript.rows(items, live:)` the rows; both are pure.
+- **Test hooks.** `--transcript` entries may carry `"tool"`, `"input"`,
+  `"narration"`, `"turn": "t1"` (with `"seconds": N` on one of its entries
+  for its duration) and a tool `"status"`; a file's `"working": [{"agent"?,
+  "headline"?, "steps"?: [entries], "seconds"?, "stopping"?, "reasoning"?}]`
+  shows agents (or, without `agent`, the assistant) at work without a model,
+  and a running permission entry by a working agent sits in its slot.
+  `--chat-details <name|assistant|crowd>` opens that row's details popover
+  (snapshots save it as `path-child1.png`). Tests: `Support/QuietChatTests`
+  (headlines, words, the rule) and the "Quiet chat" section of
+  `Support/WorkspaceTests` (scripted streams, crowd, older chats, saving).
 
 ## Later (not v1)
 

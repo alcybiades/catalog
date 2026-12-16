@@ -2586,6 +2586,224 @@ MainActor.assumeIsolated {
     _ = outsider
 }
 
+// MARK: - Quiet chat: messages only, status rows, the narration rule
+
+MainActor.assumeIsolated {
+    func settle(_ seconds: Double = 2, until condition: () -> Bool = { false }) {
+        let deadline = Date().addingTimeInterval(seconds)
+        repeat { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) } while !condition() && Date() < deadline
+    }
+    typealias Item = AgentConversation.Item
+    let workspace = fixture.appendingPathComponent("Quiet Workspace")
+    try? FileManager.default.createDirectory(at: workspace.appendingPathComponent("notes"), withIntermediateDirectories: true)
+    let hero = workspace.appendingPathComponent("notes/Hero.md")
+    let roster = AgentRoster.roster(for: workspace)
+    guard let scout = try? roster.create(name: "Scout", instructions: "Finds things.", avatar: nil),
+          let scribe = try? roster.create(name: "Scribe", instructions: "Writes things.", avatar: nil),
+          let smith = try? roster.create(name: "Smith", instructions: "Makes things.", avatar: nil) else {
+        check("quiet: agents", false); return
+    }
+    let context = AgentContext(kind: .home, title: "Home", workingDirectory: fixture)
+    let runner = ScriptedRunner()
+    let chat = AgentConversation(backend: .claudeCode(model: "haiku"))
+    chat.runner = runner
+    chat.narrationHold = 0.3
+    chat.addParticipant(scout.id, workspace: workspace)
+    @MainActor func rows() -> [AgentPlacedRow] { AgentTranscript.rows(chat.items, live: chat.liveStatuses) }
+    @MainActor func shown() -> [String] {
+        rows().compactMap { if case .item(let item) = $0.row, item.kind == .assistant { return item.text } else { return nil } }
+    }
+    @MainActor func statuses() -> [AgentLiveStatus] { rows().compactMap { if case .status(let status) = $0.row { return status } else { return nil } } }
+    @MainActor func startTool(_ turn: ScriptedRunner.Turn, _ key: String, _ name: String, _ input: [String: Any], label: String) {
+        turn.push(.event(.toolStarted(key: key, label: label)))
+        turn.push(.event(.toolCall(key: key, name: name, input: input)))
+    }
+    @MainActor func finishTool(_ turn: ScriptedRunner.Turn, _ key: String, url: URL? = nil) {
+        if let url { turn.push(.event(.toolUpdated(key: key, label: "Editing notes/Hero.md", url: url))) }
+        turn.push(.event(.toolFinished(key: key, failed: false, changedFiles: url != nil)))
+    }
+    /// Sends `text` and returns Scout's new turn once it has started.
+    @MainActor func ask(_ text: String) -> ScriptedRunner.Turn? {
+        let count = runner.of("Scout").count
+        chat.send(text, context: context)
+        settle(1) { runner.of("Scout").count > count }
+        return runner.of("Scout").count > count ? runner.last("Scout") : nil
+    }
+
+    // Received: the row is there the moment the user sends.
+    chat.send("Fix the river's name", context: context)
+    check("quiet: the status row shows the moment the user sends", statuses().map(\.agent) == [scout.id] && statuses().first?.headline == nil
+          && statuses().first?.turn != nil)
+    settle(1) { runner.last("Scout") != nil }
+    guard let turn = runner.last("Scout") else { check("quiet: a turn", false); return }
+
+    // Text → tool: held, then a working note.
+    turn.stream("Let me check the file.")
+    settle(0.1)
+    check("narration: a new segment is held back", shown().isEmpty && statuses().count == 1)
+    startTool(turn, "k1", "Read", ["file_path": hero.path], label: "Reading notes/Hero.md")
+    settle(0.1)
+    check("narration: short text then a tool is a working note", chat.items.first { $0.text == "Let me check the file." }?.narration == true
+          && shown().isEmpty)
+    check("status: the headline follows the tool", statuses().first?.headline == "Reading Hero.md")
+    settle(0.5)
+    check("narration: a note never shows, even after the hold", shown().isEmpty)
+    finishTool(turn, "k1")
+
+    // Long text → tool: a message, and it stays one.
+    let long = String(repeating: "The river is the Sael in every canon source. ", count: 5)
+    turn.stream(long, key: "m2")
+    settle(0.05)
+    check("narration: text past the limit shows at once", shown() == [long])
+    check("status: no row while its message streams in", statuses().isEmpty)
+    startTool(turn, "k2", "Edit", ["file_path": hero.path, "old_string": "Vell", "new_string": "Sael"], label: "Editing notes/Hero.md")
+    settle(0.1)
+    check("narration: a long segment before a tool stays a message", shown() == [long]
+          && statuses().first?.headline == "Editing Hero.md")
+    finishTool(turn, "k2", url: hero)
+
+    // Tool → text: the last segment is held, then shows.
+    turn.stream("Fixed both mentions.", key: "m3")
+    settle(0.1)
+    check("narration: text after a tool is held at first", shown() == [long] && statuses().count == 1)
+    settle(0.5)
+    check("narration: after the hold it shows as a message", shown() == [long, "Fixed both mentions."])
+    turn.push(.finish)
+    settle { !chat.isResponding }
+    check("quiet: a finished turn leaves messages only", shown() == [long, "Fixed both mentions."] && statuses().isEmpty
+          && !rows().contains { if case .item(let item) = $0.row { return item.kind == .tool } else { return false } })
+    let replies = chat.items.filter { $0.author == scout.id && $0.kind == .assistant }
+    check("log: the turn is still one message, notes included", replies.count == 3 && Set(replies.compactMap(\.seq)).count == 1)
+    if let last = replies.last, let activity = chat.activity(containing: last.id) {
+        check("activity: the turn's steps, its note included", activity.steps.map(\.title) == ["Let me check the file.", "Read Hero.md", "Edited Hero.md"])
+        check("activity: the files it changed", activity.files.map(\.lastPathComponent) == ["Hero.md"])
+        check("activity: its timing", (activity.duration ?? -1) >= 0 && activity.started != nil)
+        check("activity: a step's exact input is behind its disclosure", activity.steps[2].technical?.contains("\"old_string\"") == true)
+    } else {
+        check("activity: found for the reply", false)
+    }
+
+    // Text only, ending inside the hold: still a message.
+    let thanks = ask("Thanks")
+    thanks?.reply("You're welcome.")
+    settle { !chat.isResponding }
+    check("narration: the last segment is a message even inside the hold", shown().last == "You're welcome.")
+
+    // Several messages in one turn, with work between.
+    guard let several = ask("Both files?") else { check("quiet: turn", false); return }
+    several.stream(long, key: "a")
+    startTool(several, "s1", "Read", ["file_path": hero.path], label: "Reading notes/Hero.md")
+    finishTool(several, "s1")
+    several.stream("And the timeline is fine.", key: "b")
+    several.push(.finish)
+    settle { !chat.isResponding }
+    check("narration: a turn may post several messages", shown().suffix(2) == [long, "And the timeline is fine."])
+
+    // [[pass]]: nothing shows, and the row goes.
+    let passing = ask("Anything else?")
+    passing?.reply("[[pass]]")
+    settle { !chat.isResponding }
+    check("pass: no message and no row", shown().last == "And the timeline is fine." && statuses().isEmpty)
+
+    // Interrupted mid-segment: what it said stays; the row stays, back to dots.
+    guard let cut = ask("Look again") else { check("quiet: turn", false); return }
+    startTool(cut, "c1", "Grep", ["pattern": "Vell"], label: "Searching for “Vell”")
+    cut.stream("Hmm, the", key: "c")
+    settle(0.05)
+    let before = runner.turns.count
+    chat.send("No, check the timeline", context: context)
+    check("interrupt: the row stays, back to dots", statuses().count == 1 && statuses().first?.headline == nil)
+    settle { runner.turns.count > before }
+    check("interrupt: the cut-off segment shows as a message", shown().contains("Hmm, the"))
+    check("interrupt: a new turn keeps the row", statuses().count == 1)
+
+    // Stop for one agent: "Stopping…" until the run has ended.
+    let stopping = chat.thread(for: scout.id)
+    chat.stop(stopping)
+    check("stop: the row says Stopping until the run ends", stopping.isStopping && statuses().first?.stopping == true)
+    settle { !chat.isResponding }
+    check("stop: then the row goes", !stopping.isStopping && statuses().isEmpty && runner.turns.last?.wasCancelled == true)
+
+    // A failure: a quiet note, and Retry runs the agent again.
+    let failing = ask("Try once more")
+    failing?.push(.event(.failure("Claude Code exited with status 1.\nTraceback…")))
+    failing?.push(.finish)
+    settle { !chat.isResponding }
+    check("failure: a note in the agent's place", rows().last.map { if case .item(let item) = $0.row { return item.kind == .error && item.author == scout.id } else { return false } } == true)
+    check("failure: the reason is plain", AgentTranscriptRowView.plainReason(chat.items.last?.text ?? "") == "Claude Code exited with status 1.")
+    let failedTurns = runner.turns.count
+    chat.retry(chat.thread(for: scout.id), failure: "Claude Code exited with status 1.")
+    settle { runner.turns.count > failedTurns }
+    check("failure: Retry starts a new turn that says so", runner.last("Scout")?.request.prompt.contains("Try again.") == true)
+    runner.last("Scout")?.reply("Done.")
+    settle { !chat.isResponding }
+
+    // The crowd: three or more working agents share one row.
+    let started = AgentTurnStamp(id: UUID(), started: Date())
+    let user = [Item(kind: .user, text: "Everyone, go")]
+    let three = [scout, scribe, smith].map { AgentLiveStatus(agent: $0.id, turn: started, headline: "Reading Hero.md") }
+    let crowd = AgentTranscript.rows(user, live: three)
+    check("crowd: three working agents collapse into one row", crowd.count == 2 && {
+        if case .crowd(let members) = crowd[1].row { return members.map(\.agent) == three.map(\.agent) } else { return false }
+    }())
+    check("crowd: two keep their own rows", AgentTranscript.rows(user, live: Array(three.prefix(2))).filter {
+        if case .status = $0.row { return true } else { return false } }.count == 2)
+    var card = Item(kind: .permission, text: "Run a command", status: .running, author: smith.id)
+    card.permission = nil
+    var waiting = three
+    waiting[2].cards = [card.id]
+    let withCard = AgentTranscript.rows(user + [card], live: waiting)
+    check("crowd: a waiting card takes its agent's slot, and two left don't crowd", withCard.map(\.row.id) == [user[0].id.uuidString, "status-" + scout.id.uuidString,
+                                                                                                         "status-" + scribe.id.uuidString, card.id.uuidString])
+    check("runs: the avatar sits beside a run's last row, the name above its first",
+          crowd[0].firstOfRun && crowd[0].lastOfRun && AgentTranscript.rows(user + [Item(kind: .assistant, text: long, author: scout.id),
+                                                                                     Item(kind: .assistant, text: "Second.", author: scout.id)], live: [])
+            .map { "\($0.firstOfRun)\($0.lastOfRun)" } == ["truetrue", "truefalse", "falsetrue"])
+
+    // A chat saved before the quiet chat: its tool rows fold into steps.
+    let old = #"""
+    {"schema": 1, "id": "\#(UUID().uuidString)", "backend": "claude-code:opus", "lastActivity": "2026-11-01T10:00:00.000Z",
+     "isUnread": false, "threads": {"generic": {"cliSessionID": "abc"}},
+     "items": [{"id": "\#(UUID().uuidString)", "kind": "user", "text": "Fix Hero.md", "status": "done"},
+               {"id": "\#(UUID().uuidString)", "kind": "assistant", "text": "Let me look.", "status": "done"},
+               {"id": "\#(UUID().uuidString)", "kind": "tool", "text": "Read notes/Hero.md", "status": "done"},
+               {"id": "\#(UUID().uuidString)", "kind": "tool", "text": "Ran `grep -n Vell notes/Hero.md`", "status": "done"},
+               {"id": "\#(UUID().uuidString)", "kind": "tool", "text": "Edited notes/Hero.md", "status": "done", "url": "file:///w/notes/Hero.md"},
+               {"id": "\#(UUID().uuidString)", "kind": "assistant", "text": "Fixed it.", "status": "done"},
+               {"id": "\#(UUID().uuidString)", "kind": "user", "text": "Thanks", "status": "done"}]}
+    """#
+    if let legacy = (try? ChatArchive.decode(Data(old.utf8))).flatMap(AgentConversation.init(record:)) {
+        let legacyRows = AgentTranscript.rows(legacy.items, live: legacy.liveStatuses).map { row -> String in
+            if case .item(let item) = row.row { return item.text } else { return row.id }
+        }
+        check("old chats: only messages show", legacyRows == ["Fix Hero.md", "Fixed it.", "Thanks"])
+        let activity = legacy.activity(containing: legacy.items[5].id)
+        check("old chats: steps fold behind the reply", activity?.steps.map(\.title) == ["Let me look.", "Read Hero.md", "Searched the workspace", "Edited Hero.md"])
+        check("old chats: a command's text is its step's detail", activity?.steps[2].technical == "grep -n Vell notes/Hero.md")
+        check("old chats: changed files, no timing", activity?.files.map(\.lastPathComponent) == ["Hero.md"] && activity?.duration == nil)
+        check("old chats: the log numbering is unchanged", legacy.items.map(\.seq) == [0, 1, nil, nil, nil, 1, 2])
+    } else {
+        check("old chats: load", false)
+    }
+
+    // Saving keeps steps and decisions.
+    let restored = (try? ChatArchive.decode(ChatArchive.encode(chat.record))).flatMap(AgentConversation.init(record:))
+    check("save: tool names, inputs, headlines, notes and turns round-trip",
+          restored?.items.map(\.tool) == chat.items.map(\.tool) && restored?.items.map(\.narration) == chat.items.map(\.narration)
+          && restored?.items.map(\.turn?.id) == chat.items.map(\.turn?.id)
+          && restored?.items.map({ $0.turn.map { Int($0.started.timeIntervalSince1970) } }) == chat.items.map({ $0.turn.map { Int($0.started.timeIntervalSince1970) } })
+          && restored?.items.map(\.headline) == chat.items.map(\.headline)
+          && restored?.items.contains { $0.tool == "Edit" && $0.input?.contains("old_string") == true } == true)
+    check("save: a narration note isn't the chat list's preview", ChatSummary.preview(of: [Item(kind: .user, text: "Hi"),
+        { var note = Item(kind: .assistant, text: "Let me look."); note.narration = true; return note }()]) == "You: Hi")
+    check("headlines: Catalog's server keys match", AgentHeadline.editorServer == AgentWindowTools.windowServerKey
+          && AgentHeadline.notesServer == NoteTableTools.serverKey && AgentHeadline.permissionsServer == AgentPermissionRun.serverKey)
+    check("prompt: every backend is told to work quietly", AgentCLIPrompt.instructions.contains(AgentCLIPrompt.etiquette)
+          && AgentPrompt.system.contains(AgentCLIPrompt.etiquette))
+    check("status: spoken as one sentence", AgentStatusRow.spoken(name: "Scout", headline: "Reading Hero.md") == "Scout is reading Hero.md"
+          && AgentStatusRow.spoken(name: nil, headline: nil) == "The assistant is working")
+}
+
 // MARK: - Assistant transcript: sending scrolls to the bottom
 // Opt-in (`make test-chat-scroll`): SwiftUI's lazy list can loop forever
 // laying out in an offscreen window now and then, which would stall the suite.

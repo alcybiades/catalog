@@ -8,6 +8,11 @@ enum AgentStreamEvent {
     /// Codex reports whole messages rather than deltas.
     case fullText(key: String, text: String)
     case toolStarted(key: String, label: String)
+    /// Which tool a started step is and its input so far (sent again once
+    /// the input is complete): the status row's headline and the details'
+    /// technical line come from it (`AgentHeadline`). Codex's events use
+    /// their item type as the name ("command_execution", "file_change", "web_search").
+    case toolCall(key: String, name: String, input: [String: Any])
     case toolUpdated(key: String, label: String, url: URL?)
     case toolFinished(key: String, failed: Bool, changedFiles: Bool)
     /// Images or videos a tool returned.
@@ -22,6 +27,9 @@ enum AgentStreamEvent {
     /// Something the sandbox or the CLI refused without asking: shown as a
     /// "blocked — allow and retry?" card (see `AgentPermissionRun`).
     case blocked(PermissionAsk)
+    /// The model's latest reasoning, when the backend shows it (Claude
+    /// Code's thinking, Codex's reasoning summaries): the details popover only.
+    case reasoning(String)
 }
 
 /// Shared instructions for the subscription CLIs.
@@ -32,10 +40,19 @@ enum AgentCLIPrompt {
     - Questions about "this", "the article", or "the note" mean the open tab. Ground answers in it.
     - When asked to write, save, or change notes, edit the files directly; the user sees changes appear live in \
     their tabs. New notes are Markdown (.md) files with short descriptive names. Don't delete files unless asked.
+    - \(AgentCLIPrompt.etiquette)
     - Keep chat replies brief, in light Markdown: **bold**, *italics*, `code`, and "- " bullets. No headings or tables.
     - Link Wikipedia articles as [Name](encyclopedia://wiki/Exact_Article_Title) (underscores for spaces) so they open in Catalog.
     - Images and videos you create or find show inline: give their URL or file path (or a Markdown image) in your reply.
     - \(EmbeddedQuote.agentGuide)
+    """
+
+    /// Work quietly: the chat shows a small status while a turn runs, so
+    /// text written between steps is noise (docs/multi-agent.md, "Quiet chat").
+    static let etiquette = """
+    Everything you write is posted to the chat as a message. Work silently: don't announce what you're about to do \
+    ("Let me check…", "Now I'll…") or narrate your steps; the chat already shows what you're doing. Write when you have \
+    a result, a decision, or a question, and keep it brief.
     """
 }
 
@@ -64,6 +81,7 @@ enum ClaudeCodeRunner {
         var tools: [String: (name: String, input: [String: Any])] = [:]
         var streamedMessages = Set<String>()
         var currentMessage = ""
+        var thinking = ""
         var gotResult = false
         do {
             for try await line in try process.lines() {
@@ -94,6 +112,9 @@ enum ClaudeCodeRunner {
                         if block["type"] as? String == "tool_use", let id = block["id"] as? String, let name = block["name"] as? String {
                             tools[id] = (name, [:])
                             await onEvent(.toolStarted(key: id, label: ClaudeCodeTools.label(name, [:], directory: directory, mcpNames: names)))
+                            await onEvent(.toolCall(key: id, name: name, input: [:]))
+                        } else if block["type"] as? String == "thinking" {
+                            thinking = ""
                         } else if block["type"] as? String == "text" {
                             streamedMessages.insert(currentMessage)
                             _ = index
@@ -102,6 +123,9 @@ enum ClaudeCodeRunner {
                         let delta = inner["delta"] as? [String: Any] ?? [:]
                         if delta["type"] as? String == "text_delta", let text = delta["text"] as? String {
                             await onEvent(.text(key: "\(currentMessage)-\(inner["index"] as? Int ?? 0)", delta: text))
+                        } else if delta["type"] as? String == "thinking_delta", let text = delta["thinking"] as? String {
+                            thinking += text
+                            await onEvent(.reasoning(thinking))
                         }
                     default:
                         break
@@ -118,6 +142,7 @@ enum ClaudeCodeRunner {
                             let input = block["input"] as? [String: Any] ?? [:]
                             if tools[id] == nil { await onEvent(.toolStarted(key: id, label: ClaudeCodeTools.label(name, input, directory: directory, mcpNames: names))) }
                             tools[id] = (name, input)
+                            await onEvent(.toolCall(key: id, name: name, input: input))
                             // The input is complete before the tool runs.
                             if ["Write", "Edit", "MultiEdit"].contains(name), let file = ClaudeCodeTools.file(name, input, directory: directory) {
                                 await onEvent(.willModify(file))
@@ -385,8 +410,9 @@ enum CodexRunner {
         case "command_execution":
             let command = AgentCLIPaths.unwrapShell(item["command"] as? String ?? "")
             let label = "Running " + AgentCLIPaths.command(command)
+            onEvent(.toolStarted(key: id, label: label))
+            onEvent(.toolCall(key: id, name: "command_execution", input: ["command": command]))
             if completed {
-                onEvent(.toolStarted(key: id, label: label))
                 let exit = item["exit_code"] as? Int ?? 0
                 let failed = exit != 0 || item["status"] as? String == "failed"
                 // Codex can't ask: what its sandbox stopped becomes a card.
@@ -394,25 +420,27 @@ enum CodexRunner {
                     for ask in PermissionRules.blocked(inOutput: item["aggregated_output"] as? String ?? "", command: command) { onEvent(.blocked(ask)) }
                 }
                 onEvent(.toolFinished(key: id, failed: failed, changedFiles: true))
-            } else {
-                onEvent(.toolStarted(key: id, label: label))
             }
         case "file_change":
             let changes = item["changes"] as? [[String: Any]] ?? []
             let paths = changes.compactMap { $0["path"] as? String }
             let label = "Editing " + (paths.isEmpty ? "files" : paths.map { AgentCLIPaths.display($0, root: directory) }.joined(separator: ", "))
             onEvent(.toolStarted(key: id, label: label))
+            onEvent(.toolCall(key: id, name: "file_change", input: ["paths": paths]))
             onEvent(.toolUpdated(key: id, label: label, url: paths.first.flatMap { AgentCLIPaths.url($0, root: directory) }))
             if completed { onEvent(.toolFinished(key: id, failed: item["status"] as? String == "failed", changedFiles: true)) }
         case "web_search":
             let label = "Searching the web for “\(item["query"] as? String ?? "")”"
             onEvent(.toolStarted(key: id, label: label))
+            onEvent(.toolCall(key: id, name: "web_search", input: ["query": item["query"] as? String ?? ""]))
             if completed { onEvent(.toolFinished(key: id, failed: false, changedFiles: false)) }
         case "mcp_tool_call":
             let server = item["server"] as? String ?? ""
             let label = MCPToolLabel.label(server: mcpNames[server] ?? server, tool: item["tool"] as? String ?? "",
                                            input: item["arguments"] as? [String: Any] ?? [:])
             onEvent(.toolStarted(key: id, label: label))
+            onEvent(.toolCall(key: id, name: "mcp__\(server)__\(item["tool"] as? String ?? "")",
+                              input: item["arguments"] as? [String: Any] ?? [:]))
             if completed {
                 let failed = item["status"] as? String == "failed"
                 if !failed, server == NoteTableTools.serverKey, let result = item["result"] as? [String: Any],
@@ -432,8 +460,11 @@ enum CodexRunner {
                 }
                 onEvent(.toolFinished(key: id, failed: failed, changedFiles: true))
             }
+        case "reasoning":
+            // Only the details popover shows it.
+            if let text = item["text"] as? String, !text.isEmpty { onEvent(.reasoning(text)) }
         default:
-            // Reasoning, plans, and configuration warnings stay out of the transcript.
+            // Plans and configuration warnings stay out of the transcript.
             break
         }
     }
