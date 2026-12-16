@@ -101,6 +101,10 @@ public enum AgentAttachment: Sendable, Equatable {
 public enum AgentEvent: Sendable, Equatable {
     case text(key: String, delta: String)
     case toolStarted(key: String, label: String)
+    /// The call's tool name and input (an empty object until the input has
+    /// streamed in), for the chat's plain-language headline and the
+    /// details view's exact input.
+    case toolCall(key: String, name: String, input: JSONValue)
     /// `path` is a file worth opening from the transcript, relative to the scope.
     case toolUpdated(key: String, label: String, path: String?)
     case toolFinished(key: String, failed: Bool)
@@ -167,6 +171,7 @@ public struct ClaudeAPITransport: AgentTransport {
                 case .blockStarted(let index, "tool_use", let name):
                     toolKeys[index] = "\(round)-\(index)"
                     emit(.toolStarted(key: "\(round)-\(index)", label: AgentFileTools.pendingLabel(name ?? "tool")))
+                    emit(.toolCall(key: "\(round)-\(index)", name: name ?? "tool", input: JSONValue([String: Any]())))
                 case .textDelta(let index, let text):
                     emit(.text(key: "\(round)-\(index)", delta: text))
                 default:
@@ -202,7 +207,10 @@ public struct ClaudeAPITransport: AgentTransport {
                 let name = call["name"] as? String ?? ""
                 let input = call["input"] as? [String: Any] ?? [:]
                 let key = offset < keys.count ? keys[offset] : nil
-                if let key { emit(.toolUpdated(key: key, label: AgentFileTools.describe(name, input), path: nil)) }
+                if let key {
+                    emit(.toolCall(key: key, name: name, input: JSONValue(input)))
+                    emit(.toolUpdated(key: key, label: AgentFileTools.describe(name, input), path: nil))
+                }
                 let outcome: ToolOutcome
                 if let raw = call[ClaudeMessages.invalidInputKey] as? String {
                     outcome = .failure("The tool input was not valid JSON, so nothing ran. Received: \(raw.prefix(2000))",

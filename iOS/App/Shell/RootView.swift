@@ -108,6 +108,7 @@ struct RootView: View {
             if let open = options.open { filesPath = routes(for: open) }
             let chats = model.chats.sorted
             if options.openChat, options.chatIndex < chats.count { agentsPath = [.chat(chats[options.chatIndex].id)] }
+            if options.stage != nil { agentsPath = [.chat(QuietStage.chatID)] }
             if options.showAgents { agentsPath = [.agents] }
             if let editor = options.agentEditor {
                 if editor == "new" {

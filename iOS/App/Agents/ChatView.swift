@@ -3,17 +3,18 @@ import PhotosUI
 import UniformTypeIdentifiers
 import CatalogCore
 
-/// One chat: the transcript (your messages right; agents' left, with
-/// Markdown, tool activity, file-change chips and approval cards inline;
-/// in a group each run of messages carries its agent's name), streaming as
-/// it arrives, and the composer with attachments and @-completion.
+/// One chat: the quiet transcript (`QuietTranscriptView`: your messages
+/// right; agents' runs left beside their avatars, only messages, a small
+/// status indicator while they work, their work behind the avatar), and the
+/// composer with attachments and @-completion.
 struct ChatView: View {
     let session: ChatSession
     @Environment(AppModel.self) private var model
     @Environment(\.theme) private var theme
     @State private var input = ComposerInput()
     @State private var attachments: [ChatAttachment] = []
-    @State private var showingChange: ChatItem?
+    @State private var showingWork: WorkTarget?
+    @State private var workDetent: PresentationDetent = .medium
     @State private var pickingPhotos = false
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var takingPhoto = false
@@ -32,16 +33,11 @@ struct ChatView: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    let items = session.visibleItems
-                    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                        if session.isGroup, let author = item.author, item.kind != .user,
-                           index == 0 || items[index - 1].author != author || items[index - 1].kind == .user {
-                            AuthorLabel(agent: model.chats.agent(author), name: session.name(of: author, in: roster))
-                        }
-                        ChatItemView(item: item, session: session, onOpen: open, onShowChange: { showingChange = $0 })
-                            .id(item.id)
-                    }
+                VStack(alignment: .leading, spacing: 14) {
+                    QuietTranscriptView(session: session, onOpen: open, onShowWork: { target in
+                        workDetent = .medium
+                        showingWork = target
+                    })
                     ForEach(session.suspendedThreads, id: \.key) { thread in
                         InterruptedRow(name: thread.agentID.map { session.name(of: $0, in: roster) } ?? "Claude") {
                             session.continueTurn(thread, context: model.turnContext())
@@ -49,18 +45,14 @@ struct ChatView: View {
                             session.dismissContinue(thread)
                         }
                     }
-                    ForEach(typingThreads, id: \.key) { thread in
-                        TypingIndicator(agent: model.chats.agent(thread.agentID),
-                                        name: thread.agentID.map { session.name(of: $0, in: roster) } ?? "Claude")
-                    }
                     Color.clear.frame(height: 4).id("bottom")
                 }
-                .padding(.horizontal, 14)
+                .padding(.horizontal, 12)
                 .padding(.top, 8)
             }
             .scrollDismissesKeyboard(.interactively)
             .defaultScrollAnchor(.bottom)
-            .onChange(of: session.items.last?.text) { proxy.scrollTo("bottom", anchor: .bottom) }
+            .defaultScrollAnchor(.bottom, for: .sizeChanges)
             .onChange(of: session.items.count) {
                 withAnimation(.smooth(duration: 0.2)) { proxy.scrollTo("bottom", anchor: .bottom) }
             }
@@ -86,12 +78,10 @@ struct ChatView: View {
         .sheet(isPresented: $showingParticipants) {
             ChatDetailsSheet(session: session).environment(\.theme, theme).presentationDetents([.medium, .large])
         }
-        .sheet(item: $showingChange) { item in
-            if let change = item.change {
-                ChangeSheet(itemID: item.id, change: change, session: session, onOpen: open)
-                    .environment(\.theme, theme)
-                    .presentationDetents([.medium, .large])
-            }
+        .sheet(item: $showingWork) { target in
+            AgentWorkSheet(target: target, session: session, onOpen: open)
+                .environment(\.theme, theme)
+                .presentationDetents([.medium, .large], selection: $workDetent)
         }
         .sheet(isPresented: $pickingFolderFile) {
             FolderFilePicker { path in
@@ -134,15 +124,6 @@ struct ChatView: View {
         if session.isGroup { return "\(session.participants.count) agents · \(ClaudeModel.named(session.model).name)" }
         let modelID = agents.first?.model.map { ClaudeModel.named($0).id } ?? session.model
         return ClaudeModel.named(modelID).name
-    }
-
-    /// Threads working that haven't started a visible reply yet.
-    private var typingThreads: [ChatThread] {
-        session.allThreads.filter { thread in
-            guard thread.isRunning else { return false }
-            guard let active = thread.activeItem, let item = session.items.last(where: { $0.id == active }) else { return true }
-            return !(item.kind == .assistant && item.status == .running && !item.isPass) && item.kind != .permission
-        }
     }
 
     // MARK: Composer
@@ -276,7 +257,15 @@ struct ChatView: View {
         applied = true
         if let draft = model.options.draft { input.replaceDraft(with: draft) }
         if let attach = model.options.attach { addFolderFile(attach) }
-        let sends = model.options.sends
+        if model.options.focusComposer {
+            Task {
+                try? await Task.sleep(for: .milliseconds(500))
+                input.focusRequest += 1
+            }
+        }
+        applyStageOptions()
+        var sends = model.options.sends
+        if let scene = model.options.stage, session.id == QuietStage.chatID, sends.isEmpty { sends = [QuietStage.prompt(scene)] }
         guard !sends.isEmpty else { return }
         Task {
             for text in sends {
@@ -287,240 +276,37 @@ struct ChatView: View {
             }
         }
     }
+
+    /// `-stage-details <agent|work>`, `-stage-large`, `-stage-stop <s>` (test mode).
+    private func applyStageOptions() {
+        guard model.options.stage != nil, session.id == QuietStage.chatID else { return }
+        if let seconds = model.options.stageStop {
+            Task {
+                try? await Task.sleep(for: .seconds(seconds))
+                session.stop()
+            }
+        }
+        if let who = model.options.stageDetails {
+            Task {
+                try? await Task.sleep(for: .seconds(4))
+                // Finished work: once the scene's turn is over.
+                while who == "work" && session.isResponding { try? await Task.sleep(for: .milliseconds(200)) }
+                if who == "work" { try? await Task.sleep(for: .seconds(1)) }
+                workDetent = model.options.stageLarge ? .large : .medium
+                if who == "work" {
+                    let ids = session.items.filter { $0.kind == .assistant }.suffix(1).map(\.id)
+                    showingWork = .finished(ids)
+                } else if who == "crowd" {
+                    showingWork = .crowd
+                } else if let agent = AgentProfiles.agent(named: who, in: roster) {
+                    showingWork = .live(agent.id.uuidString)
+                }
+            }
+        }
+    }
 }
 
 // MARK: - Transcript pieces
-
-struct AuthorLabel: View {
-    let agent: AgentProfile?
-    let name: String
-    @Environment(\.theme) private var theme
-
-    var body: some View {
-        HStack(spacing: 6) {
-            AgentAvatar(agent: agent, size: 20)
-            Text(name).font(theme.interface(.caption, weight: .semibold)).foregroundStyle(theme.secondary)
-        }
-        .padding(.top, 4)
-        .accessibilityIdentifier("chat.author.\(name)")
-    }
-}
-
-struct ChatItemView: View {
-    let item: ChatItem
-    let session: ChatSession
-    let onOpen: (String) -> Void
-    let onShowChange: (ChatItem) -> Void
-    @Environment(AppModel.self) private var model
-    @Environment(\.theme) private var theme
-
-    var body: some View {
-        switch item.kind {
-        case .user:
-            VStack(alignment: .trailing, spacing: 6) {
-                if !item.attachments.isEmpty {
-                    AttachmentStrip(attachments: item.attachments, onRemove: nil, onOpen: onOpen).frame(maxWidth: .infinity, alignment: .trailing)
-                }
-                if !item.text.isEmpty {
-                    HStack {
-                        Spacer(minLength: 48)
-                        Text(item.text)
-                            .font(theme.body(.body))
-                            .foregroundStyle(theme.bubbleText)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 9)
-                            .background(theme.bubble, in: RoundedRectangle(cornerRadius: 18))
-                            .textSelection(.enabled)
-                            .accessibilityIdentifier("chat.user")
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .trailing)
-        case .assistant:
-            VStack(alignment: .leading, spacing: 6) {
-                MarkdownBlocksView(blocks: MarkdownBlocks.parse(item.text), compact: true)
-                    .padding(.vertical, 2)
-                    .padding(.trailing, 24)
-                    .accessibilityIdentifier("chat.assistant")
-                if item.status == .done {
-                    let files = FileMentions.paths(in: item.text, root: model.folder.root)
-                    if !files.isEmpty {
-                        FlowChips(paths: files, onOpen: onOpen)
-                    }
-                }
-            }
-        case .tool:
-            ToolRow(item: item, onOpen: onOpen, onShowChange: onShowChange)
-        case .permission:
-            PermissionCard(item: item) { answer in session.resolvePermission(item.id, answer) }
-        case .error:
-            ErrorRow(item: item, session: session)
-        }
-    }
-}
-
-struct ToolRow: View {
-    let item: ChatItem
-    let onOpen: (String) -> Void
-    let onShowChange: (ChatItem) -> Void
-    @Environment(\.theme) private var theme
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Button { if let path = item.path { onOpen(path) } } label: {
-                HStack(spacing: 8) {
-                    Group {
-                        switch item.status {
-                        case .running: ProgressView().controlSize(.mini)
-                        case .done: Image(systemName: "checkmark.circle")
-                        case .failed: Image(systemName: "exclamationmark.circle").foregroundStyle(theme.danger)
-                        }
-                    }
-                    .frame(width: 16)
-                    Text(item.text).lineLimit(2)
-                    if item.path != nil { Image(systemName: "chevron.right").font(.caption2) }
-                }
-                .font(theme.interface(.footnote))
-                .foregroundStyle(theme.secondary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(theme.fill, in: Capsule())
-            }
-            .buttonStyle(.plain)
-            .disabled(item.path == nil)
-            .accessibilityIdentifier("chat.tool")
-            if let change = item.change {
-                Button { onShowChange(item) } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: change.undone == true ? "arrow.uturn.backward.circle" : "doc.badge.ellipsis")
-                        Text(chipLabel(change)).lineLimit(1)
-                    }
-                    .font(theme.interface(.caption, weight: .medium))
-                    .foregroundStyle(change.undone == true ? theme.dim : theme.accent)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .overlay(Capsule().stroke(theme.hairline))
-                }
-                .buttonStyle(.plain)
-                .padding(.leading, 24)
-                .accessibilityIdentifier("chat.change")
-            }
-        }
-    }
-
-    /// The tool row already names the file: the chip says what changed.
-    private func chipLabel(_ change: FileChange) -> String {
-        if change.undone == true { return "Undone" }
-        let lines = change.diff(context: 0)
-        let added = lines.filter { $0.kind == .added }.count, removed = lines.filter { $0.kind == .removed }.count
-        switch change.kind {
-        case .created: return "New file · \(added) line\(added == 1 ? "" : "s") · Review or undo"
-        case .edited: return "+\(added) −\(removed) · Review or undo"
-        case .moved: return "Review or undo the move"
-        }
-    }
-}
-
-/// An agent asks before doing something risky: what, the exact path, why,
-/// and Allow once / Always allow (the narrow rule spelled out) / Deny with
-/// a note. Never times out; stopping the turn answers it as stopped.
-struct PermissionCard: View {
-    let item: ChatItem
-    let onAnswer: (PermissionAnswer) -> Void
-    @Environment(\.theme) private var theme
-    @State private var denying = false
-    @State private var note = ""
-    @State private var showingFull = false
-
-    var body: some View {
-        if let ask = item.permission {
-            VStack(alignment: .leading, spacing: 10) {
-                Label(ask.title, systemImage: item.status == .running ? "hand.raised.fill" : item.status == .done ? "checkmark.shield" : "xmark.shield")
-                    .font(theme.interface(.subheadline, weight: .semibold))
-                    .foregroundStyle(item.status == .running ? Color.orange : theme.foreground)
-                Text(ask.subject)
-                    .font(theme.mono(.footnote))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(8)
-                    .background(theme.codeBlockBackground, in: RoundedRectangle(cornerRadius: 8))
-                if !ask.reason.isEmpty {
-                    Text(ask.reason).font(theme.interface(.footnote)).foregroundStyle(theme.secondary)
-                }
-                DisclosureGroup("Show request", isExpanded: $showingFull) {
-                    Text(ask.full).font(theme.mono(.caption2)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .font(theme.interface(.caption))
-                .tint(theme.secondary)
-                if item.status == .running {
-                    HStack(spacing: 8) {
-                        Button("Allow Once") { onAnswer(.allowOnce) }
-                            .buttonStyle(.glassProminent)
-                            .accessibilityIdentifier("permission.allow")
-                        if let rule = ask.suggestion {
-                            Button("Always Allow") { onAnswer(.always(rule)) }
-                                .buttonStyle(.glass)
-                                .accessibilityIdentifier("permission.always")
-                        }
-                        Button("Deny…", role: .destructive) { denying = true }
-                            .buttonStyle(.glass)
-                            .accessibilityIdentifier("permission.deny")
-                    }
-                    .font(theme.interface(.subheadline, weight: .medium))
-                    if let rule = ask.suggestion {
-                        Text("Always: \(rule.label), for this agent in this folder.")
-                            .font(theme.interface(.caption2)).foregroundStyle(theme.dim)
-                    }
-                } else if let detail = item.detail {
-                    Text(detail).font(theme.interface(.caption, weight: .medium))
-                        .foregroundStyle(item.status == .done ? theme.secondary : theme.danger)
-                        .accessibilityIdentifier("permission.outcome")
-                }
-            }
-            .padding(12)
-            .background(theme.fill, in: RoundedRectangle(cornerRadius: 16))
-            .overlay(RoundedRectangle(cornerRadius: 16).stroke(item.status == .running ? Color.orange.opacity(0.6) : theme.hairline))
-            .padding(.trailing, 24)
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("permission.card")
-            .alert("Deny", isPresented: $denying) {
-                TextField("Note for the agent (optional)", text: $note)
-                Button("Deny", role: .destructive) { onAnswer(.deny(note: note)) }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("The agent is told you declined, with your note.")
-            }
-        }
-    }
-}
-
-struct ErrorRow: View {
-    let item: ChatItem
-    let session: ChatSession
-    @Environment(AppModel.self) private var model
-    @Environment(\.theme) private var theme
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label(item.text, systemImage: "exclamationmark.triangle")
-                .font(theme.interface(.footnote))
-                .foregroundStyle(theme.danger)
-                .accessibilityIdentifier("chat.error")
-            HStack(spacing: 8) {
-                if item.needsKey {
-                    Button("Open Settings") { model.showSettings = true }.buttonStyle(.glass)
-                }
-                if item.retryThread != nil, let thread = item.retryThread.flatMap(session.thread(key:)), thread.lifecycle.canRetry {
-                    Button("Retry") { session.retry(item, context: model.turnContext()) }
-                        .buttonStyle(.glass)
-                        .accessibilityIdentifier("chat.retry")
-                }
-            }
-            .font(theme.interface(.caption, weight: .medium))
-        }
-        .padding(.vertical, 4)
-    }
-}
 
 struct InterruptedRow: View {
     let name: String
@@ -542,72 +328,6 @@ struct InterruptedRow: View {
                 .accessibilityLabel("Dismiss")
         }
         .padding(.vertical, 4)
-    }
-}
-
-struct TypingIndicator: View {
-    let agent: AgentProfile?
-    var name: String = "Claude"
-    @Environment(\.theme) private var theme
-
-    var body: some View {
-        HStack(spacing: 8) {
-            AgentAvatar(agent: agent, size: 22)
-            Image(systemName: "ellipsis")
-                .symbolEffect(.variableColor.iterative, options: .repeating)
-                .foregroundStyle(theme.secondary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(theme.fill, in: Capsule())
-        }
-        .accessibilityLabel("\(name) is working")
-    }
-}
-
-/// Files a reply names that exist in the folder: tap to open in Files.
-struct FlowChips: View {
-    let paths: [String]
-    let onOpen: (String) -> Void
-    @Environment(\.theme) private var theme
-
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(paths, id: \.self) { path in
-                    Button { onOpen(path) } label: {
-                        Label((path as NSString).lastPathComponent, systemImage: "doc.text")
-                            .font(theme.interface(.caption, weight: .medium))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(theme.fill, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(theme.accent)
-                    .accessibilityIdentifier("chat.file.\(path)")
-                }
-            }
-        }
-    }
-}
-
-enum FileMentions {
-    private static let pattern = try! NSRegularExpression(pattern: #"(?:`([^`\n]+\.[A-Za-z0-9]{1,8})`|\*\*([^*\n]+\.[A-Za-z0-9]{1,8})\*\*|\*([^*\n]+\.[A-Za-z0-9]{1,8})\*)"#)
-
-    /// Paths in backticks or emphasis that name files in the folder.
-    static func paths(in text: String, root: URL?) -> [String] {
-        guard let root else { return [] }
-        let scope = FileScope(root: root)
-        var found: [String] = []
-        for match in pattern.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
-            for group in 1...3 {
-                guard let range = Range(match.range(at: group), in: text) else { continue }
-                let path = String(text[range])
-                if !found.contains(path), let url = try? scope.resolve(path, allowRoot: false), CoordinatedFiles.exists(url) {
-                    found.append(scope.relativePath(of: url))
-                }
-            }
-        }
-        return Array(found.prefix(4))
     }
 }
 
