@@ -51,6 +51,8 @@ test:
 	@.build/tests/inbound-mcp
 	@xcrun swiftc -o .build/tests/permissions Sources/Catalog/Agent/AgentPermissionRules.swift Support/PermissionTests/main.swift
 	@.build/tests/permissions
+	@xcrun swiftc -o .build/tests/quiet-chat Sources/Catalog/Agent/AgentHeadlines.swift Support/QuietChatTests/main.swift
+	@.build/tests/quiet-chat
 	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/workspace-groups Sources/Catalog/AppState.swift Sources/Catalog/WorkspaceGroups.swift \
 		Support/WorkspaceGroupTests/main.swift
 	@.build/tests/workspace-groups
@@ -90,7 +92,7 @@ test-editor-mcp: app
 test-chat-scroll:
 	@mkdir -p .build/tests
 	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/workspace $(filter-out Sources/Catalog/main.swift,$(SOURCES)) \
-		Support/TestFixtures/MediaFixtures.swift Support/TestFixtures/DocumentFixtures.swift Support/ModelFixtures.swift Support/WorkspaceTests/main.swift Support/WorkspaceTests/AudioTests.swift
+		Support/TestFixtures/MediaFixtures.swift Support/TestFixtures/DocumentFixtures.swift Support/TestFixtures/SpreadsheetFixtures.swift Support/ModelFixtures.swift Support/WorkspaceTests/main.swift Support/WorkspaceTests/AudioTests.swift
 	@CATALOG_SCROLL_TESTS=1 perl -e 'alarm 600; exec @ARGV' .build/tests/workspace
 
 # The assistant's table tools end to end: builds the app, launches it in

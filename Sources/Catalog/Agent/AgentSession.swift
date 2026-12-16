@@ -302,6 +302,15 @@ final class AgentSession {
     func requestChatList() { chatListRequest += 1 }
     func requestAgentPicker() { agentPickerRequest += 1 }
 
+    /// Scripting (`--chat-details`): which agent's work details to open
+    /// ("crowd", "assistant", or an agent's name).
+    struct WorkDetailsRequest: Equatable {
+        var target: String
+        var id = UUID()
+    }
+    private(set) var workDetailsRequest: WorkDetailsRequest?
+    func requestWorkDetails(_ target: String) { workDetailsRequest = WorkDetailsRequest(target: target) }
+
     func send(_ question: String) { store.send(question, from: self) }
     func stop() { store.stop() }
     func newConversation() { store.newConversation(); requestFocus() }

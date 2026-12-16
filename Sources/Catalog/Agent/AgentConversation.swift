@@ -34,9 +34,27 @@ final class AgentConversation: Identifiable {
         /// waits, `done` once allowed and `failed` once denied or stopped;
         /// `detail` says which.
         var permission: PermissionAsk?
+        /// Tool steps: the tool's name ("Read", "mcp__server__tool", Codex's
+        /// "command_execution") and its input as saved (`AgentHeadline.storedInput`).
+        var tool: String?
+        var input: String?
+        /// Tool steps: what the status row says while it runs ("Reading Hero.md").
+        var headline: String?
+        /// Assistant text: a working note (narration before a tool call,
+        /// shown only in the steps) rather than a message; nil while it is
+        /// held undecided, and in chats saved before the rule.
+        var narration: Bool?
+        /// The turn that added it, for the details view (nil in older chats).
+        var turn: UUID?
+        /// How long that turn ran, in seconds, once it has ended.
+        var elapsed: TimeInterval?
 
         /// An agent's reply that is, so far, `[[pass]]` or the start of it:
         /// hidden while it streams, dropped when the turn ends.
+        /// An error item's `detail` when it is a notice (an MCP server needs
+        /// signing in) rather than a turn that failed.
+        static let noticeDetail = "notice"
+
         var isPass: Bool {
             guard kind == .assistant, author != nil else { return false }
             return AgentPrompt.pass.hasPrefix(text.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -188,16 +206,35 @@ final class AgentConversation: Identifiable {
     /// they haven't read stays unread, for their next turn.
     func stop() {
         staged = false
-        for thread in [generic] + threads.values {
-            thread.pendingHuman = nil
-            thread.inbox.removeAll()
-            thread.followUp = nil
-            if thread.isRunning {
-                thread.wasInterrupted = true
-                thread.task?.cancel()
-            }
+        for thread in [generic] + threads.values { stop(thread) }
+    }
+
+    /// Stops one thread (the details popover's Stop): its turn, and what
+    /// waited for it. The row says "Stopping…" until the run has ended.
+    func stop(_ thread: AgentThread) {
+        thread.pendingHuman = nil
+        thread.inbox.removeAll()
+        thread.followUp = nil
+        guard thread.isRunning else { return }
+        thread.wasInterrupted = true
+        if let task = thread.task {
+            thread.isStopping = true
+            task.cancel()
+        } else {
+            // A staged turn (scripting) has no run to wait for.
+            finishTurn(thread, cancelled: true, directory: workspace ?? AgentSession.defaultDirectory)
         }
     }
+
+    /// Runs `thread` again after its turn failed (the failure note's Retry).
+    func retry(_ thread: AgentThread, failure: String) {
+        guard !thread.isRunning else { return }
+        thread.followUp = Self.joined(thread.followUp, "Your previous turn stopped with an error (\(failure)). Try again.")
+        schedule(thread)
+    }
+
+    /// The thread that writes `author`'s items (nil: the generic assistant).
+    func threadFor(author: UUID?) -> AgentThread { author.map(thread(for:)) ?? generic }
 
     /// The user wrote to `thread`. If it's replying, that turn is cancelled
     /// and the new one starts once it has actually finished.
@@ -313,8 +350,12 @@ final class AgentConversation: Identifiable {
         for item in items where ids.contains(item.id) && item.kind == .permission && item.status == .running && item.permission?.kind != .blocked {
             AgentPermissionBroker.shared.resume(item.id, .deny(note: nil), cancelling: true)
         }
+        // The turn's last segment is always a message.
+        decideNarration(thread, toolFollows: false)
+        let elapsed = thread.turn.map { Date().timeIntervalSince($0.started) }
         var updated = items
         for index in updated.indices where ids.contains(updated[index].id) {
+            updated[index].elapsed = elapsed
             // A blocked step's card stays answerable after the turn.
             if updated[index].status == .running && updated[index].permission?.kind != .blocked {
                 updated[index].status = .failed
@@ -361,6 +402,10 @@ final class AgentConversation: Identifiable {
     }
 
     private func append(_ item: Item, to thread: AgentThread) {
+        var item = item
+        item.turn = thread.turn?.id
+        // Whatever follows a held text segment while it's short makes it a working note.
+        if item.kind == .tool || item.kind == .permission { decideNarration(thread, toolFollows: true) }
         items.append(item)
         thread.turnItems.append(item.id)
         thread.activeItem = item.id
@@ -450,20 +495,34 @@ final class AgentConversation: Identifiable {
                 thread.history = history
             case .text(let key, let delta):
                 if let id = textItems[key] {
-                    update(id) { $0.text += delta }
+                    update(id) { $0.text += delta; Self.settleLength(&$0) }
                 } else {
-                    let item = Item(kind: .assistant, text: delta, author: author)
+                    var item = Item(kind: .assistant, text: delta, author: author)
+                    Self.settleLength(&item)
                     textItems[key] = item.id
                     append(item, to: thread)
+                    holdSegment(item.id)
                 }
             case .fullText(let key, let text):
                 if let id = textItems[key] {
-                    update(id) { $0.text = text }
+                    update(id) { $0.text = text; Self.settleLength(&$0) }
                 } else {
-                    let item = Item(kind: .assistant, text: text, author: author)
+                    var item = Item(kind: .assistant, text: text, author: author)
+                    Self.settleLength(&item)
                     textItems[key] = item.id
                     append(item, to: thread)
+                    holdSegment(item.id)
                 }
+            case .toolCall(let key, let name, let input):
+                if let id = toolItems[key] {
+                    update(id) {
+                        $0.tool = name
+                        $0.input = AgentHeadline.storedInput(input)
+                        $0.headline = AgentHeadline.headline(tool: name, input: input, servers: Self.serverNames(name)) ?? $0.headline
+                    }
+                }
+            case .reasoning(let text):
+                thread.reasoning = text
             case .toolStarted(let key, let label):
                 guard toolItems[key] == nil else { return }
                 let item = Item(kind: .tool, text: label, status: .running, author: author)
@@ -490,7 +549,7 @@ final class AgentConversation: Identifiable {
                     guard let name = MCPStore.shared.displayName(forKey: key), thread.reportedServers.insert(key).inserted else { continue }
                     append(Item(kind: .error, text: state == "needs-auth"
                         ? "\(name) needs you to sign in. Choose Sign In beside it in Settings (⌘,) → integrations."
-                        : "\(name) couldn’t connect. Check it in Settings (⌘,) → integrations.", author: author), to: thread)
+                        : "\(name) couldn’t connect. Check it in Settings (⌘,) → integrations.", detail: Item.noticeDetail, author: author), to: thread)
                 }
             case .willModify(let url):
                 NotificationCenter.default.post(name: .agentWillModifyFile, object: nil, userInfo: ["url": url])
@@ -502,6 +561,43 @@ final class AgentConversation: Identifiable {
         }
         if backend != .claudeAPI { NotificationCenter.default.post(name: .agentDidModifyFiles, object: nil, userInfo: [:]) }
         if let failure { throw AssistantError.api(failure) }
+    }
+
+    /// MCP servers' display names for a tool's headline ("Krea · Generate image").
+    private static func serverNames(_ tool: String) -> [String: String] {
+        guard tool.hasPrefix("mcp__"), let key = tool.dropFirst(5).components(separatedBy: "__").first,
+              let name = MCPStore.shared.displayName(forKey: key) else { return [:] }
+        return [key: name]
+    }
+
+    // MARK: Narration (docs/multi-agent.md, "Quiet chat")
+
+    /// How long a new text segment is held before it shows (tests shorten it).
+    @ObservationIgnored var narrationHold: TimeInterval = AgentNarration.hold
+
+    /// A held segment that grows past the limit is a message.
+    private static func settleLength(_ item: inout Item) {
+        if item.narration == nil, item.text.count >= AgentNarration.limit { item.narration = false }
+    }
+
+    /// Holds a new segment back; still undecided after the hold, it shows as a message.
+    private func holdSegment(_ id: UUID) {
+        let hold = narrationHold
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(hold))
+            guard let self, let index = items.firstIndex(where: { $0.id == id }), items[index].narration == nil else { return }
+            items[index].narration = false
+        }
+    }
+
+    /// Decides `thread`'s held segment: a note if a tool call follows it
+    /// while short, otherwise (or at the turn's end) a message.
+    private func decideNarration(_ thread: AgentThread, toolFollows: Bool) {
+        let ids = Set(thread.turnItems)
+        for index in items.indices where ids.contains(items[index].id) && items[index].kind == .assistant && items[index].narration == nil {
+            items[index].narration = toolFollows && !items[index].isPass
+                && AgentNarration.isNoteWhenToolFollows(length: items[index].text.trimmingCharacters(in: .whitespacesAndNewlines).count)
+        }
     }
 
     private static func pastTense(_ label: String) -> String {
@@ -808,10 +904,14 @@ final class AgentConversation: Identifiable {
                           items: items.map { item in
                               var status = item.status, detail = item.detail
                               if status == .running { status = .failed; detail = "Stopped" }
-                              return ChatRecord.Item(id: item.id, kind: item.kind.rawValue, text: item.text, detail: detail,
+                              // A working note is saved as kind "note", as iOS does.
+                              let note = item.kind == .assistant && item.narration == true
+                              return ChatRecord.Item(id: item.id, kind: note ? ChatRecord.noteKind : item.kind.rawValue, text: item.text, detail: detail,
                                                      status: status.rawValue, url: item.url,
                                                      media: item.media.isEmpty ? nil : item.media.map { ChatRecord.Media(url: $0.url, kind: $0.kind.rawValue) },
-                                                     author: item.author, seq: item.seq, permission: item.permission)
+                                                     author: item.author, seq: item.seq, permission: item.permission,
+                                                     turn: item.turn, tool: item.tool, input: item.input, elapsed: item.elapsed,
+                                                     headline: item.headline, narration: item.narration == false ? false : nil)
                           },
                           threads: threads, participants: participants.isEmpty ? nil : participants, workspace: workspace)
     }
@@ -825,13 +925,16 @@ final class AgentConversation: Identifiable {
         participants = record.participants ?? []
         workspace = record.workspace
         let loaded = record.items.compactMap { saved -> Item? in
-            guard let kind = Item.Kind(rawValue: saved.kind) else { return nil }
+            let note = saved.kind == ChatRecord.noteKind
+            guard let kind = note ? .assistant : Item.Kind(rawValue: saved.kind) else { return nil }
             var item = Item(id: saved.id, kind: kind, text: saved.text, detail: saved.detail,
                             status: Item.Status(rawValue: saved.status) ?? .done, url: saved.url,
                             media: (saved.media ?? []).compactMap { media in
                                 AgentMedia.Kind(rawValue: media.kind).map { AgentMedia(url: media.url, kind: $0) }
                             },
-                            author: saved.author, seq: saved.seq, permission: saved.permission)
+                            author: saved.author, seq: saved.seq, permission: saved.permission,
+                            tool: saved.tool, input: saved.input, headline: saved.headline,
+                            narration: note ? true : saved.narration, turn: saved.turn, elapsed: saved.elapsed)
             if item.status == .running {
                 item.status = .failed
                 item.detail = "Stopped"
@@ -892,6 +995,7 @@ final class AgentConversation: Identifiable {
             path.hasPrefix("http://") || path.hasPrefix("https://") ? URL(string: path)!
                 : URL(fileURLWithPath: path, relativeTo: folder).absoluteURL
         }
+        var turns: [String: UUID] = [:]
         let loaded = entries.compactMap { entry -> Item? in
             guard let kind = (entry["role"] as? String).flatMap({ kinds[$0] }), let text = entry["text"] as? String else { return nil }
             var item = Item(kind: kind, text: text, detail: entry["detail"] as? String, url: (entry["url"] as? String).map(resolve))
@@ -910,13 +1014,69 @@ final class AgentConversation: Identifiable {
                 item.permission = try? JSONDecoder.permissions.decode(PermissionAsk.self, from: data)
                 item.status = (entry["status"] as? String).flatMap(Item.Status.init(rawValue:)) ?? .running
             }
+            stageStep(&item, entry: entry, turns: &turns)
             return item
         }
         items = Self.numbered(loaded)
+        stageWorking(options["working"] as? [[String: Any]] ?? [], roster: roster, turns: &turns)
         nextSeq = (items.compactMap(\.seq).max() ?? -1) + 1
         for thread in [generic] + threads.values { thread.cursor = nextSeq }
         if let minutes = options["minutesAgo"] as? Double { lastActivity = Date().addingTimeInterval(-minutes * 60) }
         if let unread = options["unread"] as? Bool { isUnread = unread }
         if options["responding"] as? Bool == true { staged = true }
+    }
+
+    /// Scripting: an entry's step fields. `"tool"` and `"input"` name a
+    /// tool step (its headline follows), `"turn": "t1"` groups entries into
+    /// one turn (`"seconds": N` on any of them sets how long it took),
+    /// `"narration": true|false` decides a text segment, and a tool's
+    /// `"status"` may be `"running"`.
+    private func stageStep(_ item: inout Item, entry: [String: Any], turns: inout [String: UUID]) {
+        if let tool = entry["tool"] as? String {
+            let input = entry["input"] as? [String: Any] ?? [:]
+            item.tool = tool
+            item.input = AgentHeadline.storedInput(input)
+            item.headline = AgentHeadline.headline(tool: tool, input: input)
+        }
+        if item.kind == .tool, let status = (entry["status"] as? String).flatMap(Item.Status.init(rawValue:)) { item.status = status }
+        if let narration = entry["narration"] as? Bool { item.narration = narration }
+        if let name = entry["turn"] as? String {
+            let turn = turns[name] ?? UUID()
+            if let seconds = entry["seconds"] as? Double { item.elapsed = seconds }
+            turns[name] = turn
+            item.turn = turn
+        }
+    }
+
+    /// Scripting: `"working": [{"agent"?: "Name", "headline"?: "Reading Hero.md",
+    /// "steps"?: [entry…], "seconds"?: N, "stopping"?: Bool, "reasoning"?: "…"}]`
+    /// shows agents (or, without "agent", the generic assistant) at work
+    /// without a model: their turn began `seconds` ago, its steps so far
+    /// are `steps` (tool entries), and `headline` adds a running step. A
+    /// waiting card by the agent (a permission entry with status running)
+    /// takes its slot. Stop ends a staged turn at once.
+    private func stageWorking(_ working: [[String: Any]], roster: AgentRoster?, turns: inout [String: UUID]) {
+        for entry in working {
+            let agent = (entry["agent"] as? String).flatMap { roster?.agent(named: $0)?.id }
+            let thread = agent.map(thread(for:)) ?? generic
+            thread.stage(started: Date().addingTimeInterval(-(entry["seconds"] as? Double ?? 12)))
+            var steps = (entry["steps"] as? [[String: Any]] ?? []).map { step -> Item in
+                var item = Item(kind: .tool, text: step["text"] as? String ?? "", author: agent)
+                stageStep(&item, entry: step, turns: &turns)
+                if item.text.isEmpty { item.text = item.headline.map(AgentHeadline.pastTense) ?? "" }
+                return item
+            }
+            if let headline = entry["headline"] as? String {
+                steps.append(Item(kind: .tool, text: headline, status: .running, author: agent, headline: headline))
+            }
+            for step in steps { append(step, to: thread) }
+            // Cards it's waiting on join its turn.
+            for index in items.indices where items[index].author == agent && items[index].kind == .permission && items[index].status == .running {
+                items[index].turn = thread.turn?.id
+                thread.turnItems.append(items[index].id)
+            }
+            if entry["stopping"] as? Bool == true { thread.isStopping = true }
+            thread.reasoning = entry["reasoning"] as? String
+        }
     }
 }

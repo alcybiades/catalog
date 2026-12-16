@@ -219,6 +219,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         // `--notes-mcp-info <file>` (test mode): the table tools' endpoint, for scripts.
         NoteToolScripting.run(args: args) { [weak self] in self?.keyController }
+        QuietChatScripting.run(args: args) { [weak self] in self?.keyController?.agent }
         // The inbound MCP server for connected agents (off unless turned on in Settings).
         InboundMCPServer.launch(args: args)
         // `--permission-mcp-info <file>` (test mode): a permission endpoint, for scripts.
@@ -452,6 +453,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         .union(AgentPermissionScripting.valueFlags)
         .union(WorkspaceScripting.valueFlags)
         .union(SpreadsheetPane.valueFlags)
+        .union(QuietChatScripting.valueFlags)
 
     /// AppKit also delivers path-like launch arguments here, including flag
     /// values such as the --snapshot output path (which doesn't exist yet).

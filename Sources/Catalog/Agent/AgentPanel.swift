@@ -34,6 +34,8 @@ struct AgentPanel: View {
     @State private var completionIndex = 0
     /// The draft Escape dismissed completions at; they return once it changes.
     @State private var dismissedCompletion: String?
+    /// The transcript row whose work details are open.
+    @State private var workDetails: String?
 
     private var font: ReaderFont { ReaderFont(family: bodyFamily, size: 17) }
 
@@ -232,56 +234,36 @@ struct AgentPanel: View {
     // MARK: Transcript
 
     /// Changes whenever the transcript gets taller while the agents work.
-    private var transcriptGrowth: [Int] {
+    private func transcriptGrowth(_ rows: [AgentPlacedRow]) -> [Int] {
         let items = session.items
-        return [items.count, items.reduce(0) { $0 + $1.text.count }, items.filter { $0.status == .running }.count,
-                session.isResponding ? 1 : 0, session.current.runningAgents.count]
+        return [items.count, items.reduce(0) { $0 + $1.text.count }, rows.count, rows.map(\.id).hashValue]
     }
 
-    /// The items to show, each with whether it starts a run by one agent
-    /// (which gets the agent's name above it, like a group chat).
-    private var rows: [(item: AgentConversation.Item, startsGroup: Bool)] {
-        var previous: AgentConversation.Item?
-        return session.items.compactMap { item in
-            guard !item.isPass else { return nil }
-            defer { previous = item }
-            return (item, item.author != nil && (previous?.author != item.author || previous?.kind == .user))
-        }
-    }
-
-    /// Whether a thread's latest step leaves nothing visibly moving, so it shows a typing indicator.
-    private func isWaiting(_ thread: AgentThread) -> Bool {
-        guard thread.isRunning else { return false }
-        guard let id = thread.activeItem, let item = session.items.first(where: { $0.id == id }) else { return true }
-        return item.kind == .assistant ? item.isPass || item.text.isEmpty : item.status != .running
-    }
-
+    /// Messages only, then each working agent's slot (docs/multi-agent.md, "Quiet chat").
     private var transcript: some View {
         let chat = session.current
         let mentions = (chat.roster?.agents ?? []).map { ($0.id, $0.name) }
+        let rows = AgentTranscript.rows(session.items, live: chat.liveStatuses)
+        let gutter = !chat.participants.isEmpty || session.items.contains { $0.author != nil }
         return ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
-                ForEach(rows, id: \.item.id) { row in
-                    VStack(alignment: .leading, spacing: 6) {
-                        if row.startsGroup, let author = row.item.author {
-                            AuthorLabel(profile: chat.profile(author), name: chat.name(of: author))
-                        }
-                        ItemView(item: row.item, font: font, mentions: mentions, openFile: { session.openFile?($0) }, openMedia: openMedia,
-                                 resolvePermission: { [weak chat] in chat?.resolvePermission(row.item.id, $0) })
-                    }
-                    .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 8)), removal: .opacity))
-                }
-                // The generic assistant, or a staged transcript.
-                if isWaiting(chat.generic) || chat.isResponding && !chat.generic.isRunning && chat.runningAgents.isEmpty {
-                    TypingIndicator(profile: nil)
-                }
-                ForEach(chat.participants.filter { chat.threads[$0].map(isWaiting) == true }, id: \.self) { agent in
-                    TypingIndicator(profile: chat.profile(agent))
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(rows) { placed in
+                    AgentTranscriptRowView(placed: placed, chat: chat, gutter: gutter, isFirst: placed.id == rows.first?.id,
+                                           font: font, mentions: mentions, openFile: { session.openFile?($0) }, openMedia: openMedia,
+                                           details: $workDetails)
+                        .transition(placed.row.isStatus
+                            // A status row gives way at once: the message fades in where it was, never over it.
+                            ? .asymmetric(insertion: .opacity, removal: .identity)
+                            // A message takes its space at once and fades in once the rows around it
+                            // have moved (a working agent's row may slide past where it lands).
+                            : .asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.25).delay(0.14)), removal: .opacity))
                 }
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .animation(.snappy(duration: 0.2), value: rows.map(\.id))
         }
+        .onChange(of: session.workDetailsRequest) { openRequestedDetails(rows) }
         .scrollPosition($scrollPosition)
         .defaultScrollAnchor(.bottom, for: .sizeChanges)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
@@ -293,7 +275,7 @@ struct AgentPanel: View {
         } action: { _, distance in
             if userScrolling { followsOutput = distance < 40 }
         }
-        .onChange(of: transcriptGrowth) {
+        .onChange(of: transcriptGrowth(rows)) {
             guard followsOutput else { return }
             scrollPosition.scrollTo(edge: .bottom)
         }
@@ -313,6 +295,23 @@ struct AgentPanel: View {
         }
         .scrollEdgeEffectStyle(.soft, for: .all)
         .animation(.snappy, value: session.items.count)
+    }
+
+    /// Scripting (`--chat-details`): opens the details of an agent's
+    /// status row (or crowd), else of its latest message.
+    private func openRequestedDetails(_ rows: [AgentPlacedRow]) {
+        guard session.activeStyle == style, let target = session.workDetailsRequest?.target else { return }
+        let chat = session.current
+        let author = chat.liveParticipants.first { $0.name.compare(target, options: .caseInsensitive) == .orderedSame }?.id
+        let match = rows.last { placed in
+            switch placed.row {
+            case .crowd: return target == "crowd" || author != nil
+            case .status(let status): return status.agent == author
+            case .item(let item): return item.kind == .assistant && item.author == author
+            case .card: return false
+            }
+        }
+        workDetails = match?.id
     }
 
     /// At once: an animated scroll aims at a bottom that is still moving.
@@ -517,7 +516,7 @@ struct AgentPanel: View {
 
 // MARK: - Items
 
-private struct ItemView: View {
+struct ItemView: View {
     let item: AgentConversation.Item
     let font: ReaderFont
     /// The workspace's agents, whose @mentions show in bold.
@@ -526,16 +525,31 @@ private struct ItemView: View {
     let openMedia: (AgentMedia) -> Void
     /// Answers a permission card.
     var resolvePermission: (PermissionAnswer) -> Void = { _ in }
+    /// Opens what the reply's turn did ("Show Work" in its menu).
+    var showWork: (() -> Void)? = nil
 
     var body: some View {
-        if item.media.isEmpty {
+        if item.kind == .tool {
+            // A tool's pictures only: its step lives in the details.
+            AgentMediaStrip(media: item.media, open: openMedia)
+        } else if item.media.isEmpty {
             content
         } else {
             VStack(alignment: .leading, spacing: 8) {
                 content
                 AgentMediaStrip(media: item.media, open: openMedia)
-                    .padding(.leading, item.kind == .tool ? 4 : 0)
             }
+        }
+    }
+
+    @ViewBuilder
+    private var replyMenu: some View {
+        Button("Copy", systemImage: "doc.on.doc") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(item.text, forType: .string)
+        }
+        if let showWork {
+            Button("Show Work", systemImage: "list.bullet.rectangle", action: showWork)
         }
     }
 
@@ -571,12 +585,7 @@ private struct ItemView: View {
         case .assistant where MarkdownBlocks.hasTable(text):
             // Replies with Markdown tables show them as grids.
             MarkdownWithTables(markdown: text, font: font) { [mentions] in Self.styled($0, mentions: mentions) }
-                .contextMenu {
-                    Button("Copy", systemImage: "doc.on.doc") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(item.text, forType: .string)
-                    }
-                }
+                .contextMenu { replyMenu }
         case .assistant:
             Text(Self.styled(text, mentions: mentions))
                 .font(font.scaled(0.9))
@@ -586,24 +595,22 @@ private struct ItemView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .textSelection(.enabled)
-                .contextMenu {
-                    Button("Copy", systemImage: "doc.on.doc") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(item.text, forType: .string)
-                    }
-                }
+                .contextMenu { replyMenu }
         case .tool:
-            ToolRow(item: item, openFile: openFile)
+            EmptyView()
         case .permission:
             if let ask = item.permission {
                 PermissionCard(item: item, ask: ask, resolve: resolvePermission)
             } else {
-                ToolRow(item: item, openFile: openFile)
+                // A card saved without its request: what it asked, and its answer.
+                Text([item.text, item.detail].compactMap { $0 }.joined(separator: " · "))
+                    .font(WikiTheme.interface(size: 12))
+                    .foregroundStyle(WikiTheme.secondary)
             }
         case .error:
-            Label(item.text, systemImage: "exclamationmark.triangle")
-                .font(WikiTheme.interface(size: 12.5))
-                .foregroundStyle(WikiTheme.danger)
+            Text(item.text)
+                .font(WikiTheme.interface(size: 12))
+                .foregroundStyle(WikiTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -658,25 +665,8 @@ private struct ItemView: View {
     }
 }
 
-/// An agent's picture and name above its run of messages.
-private struct AuthorLabel: View {
-    let profile: AgentProfile?
-    let name: String
-
-    var body: some View {
-        HStack(spacing: 7) {
-            AgentFace(profile: profile, size: 20)
-            Text(name)
-                .font(WikiTheme.interface(size: 12, weight: .semibold))
-                .foregroundStyle(profile == nil ? WikiTheme.secondary : WikiTheme.heading)
-                .lineLimit(1)
-        }
-        .accessibilityElement(children: .combine)
-    }
-}
-
 /// An agent's avatar, or a placeholder for one removed from the workspace.
-private struct AgentFace: View {
+struct AgentFace: View {
     let profile: AgentProfile?
     let size: CGFloat
 
@@ -690,69 +680,6 @@ private struct AgentFace: View {
                 .frame(width: size, height: size)
                 .background(WikiTheme.wash.opacity(0.09), in: Circle())
         }
-    }
-}
-
-/// A file or search step: what the assistant did, and a way to open it.
-private struct ToolRow: View {
-    let item: AgentConversation.Item
-    let openFile: (URL) -> Void
-
-    private var icon: String {
-        switch item.status {
-        case .running: return "circle.dotted"
-        case .failed: return "exclamationmark.circle"
-        case .done:
-            if item.text.hasPrefix("Created") || item.text.hasPrefix("Rewrote") || item.text.hasPrefix("Edited") { return "pencil.circle" }
-            if item.text.hasPrefix("Moved") { return "arrow.right.circle" }
-            if !item.media.isEmpty { return "photo.circle" }
-            return "checkmark.circle"
-        }
-    }
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: icon)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(item.status == .failed ? WikiTheme.danger : WikiTheme.code)
-                .symbolEffect(.rotate, options: .repeating, isActive: item.status == .running)
-            Text(item.text)
-                .font(WikiTheme.interface(size: 12))
-                .foregroundStyle(WikiTheme.secondary)
-                .lineLimit(2)
-                .truncationMode(.middle)
-            Spacer(minLength: 0)
-            if let url = item.url, item.status == .done {
-                Button("Open") { openFile(url) }
-                    .buttonStyle(.plain)
-                    .font(WikiTheme.interface(size: 11.5, weight: .semibold))
-                    .foregroundStyle(WikiTheme.link)
-                    .help(url.path)
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(WikiTheme.wash.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(WikiTheme.hairline, lineWidth: 1))
-        .help(item.detail ?? item.text)
-    }
-}
-
-/// Animated dots while a reply is coming; an agent's carry its avatar.
-private struct TypingIndicator: View {
-    let profile: AgentProfile?
-
-    var body: some View {
-        HStack(spacing: 7) {
-            if let profile { AgentAvatarView(profile: profile, size: 20) }
-            Image(systemName: "ellipsis")
-                .font(.system(size: 20, weight: .semibold))
-                .foregroundStyle(WikiTheme.secondary)
-                .symbolEffect(.variableColor.iterative.dimInactiveLayers, options: .repeating)
-                .frame(height: 22)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(profile.map { "\($0.name) is thinking" } ?? "Thinking")
     }
 }
 

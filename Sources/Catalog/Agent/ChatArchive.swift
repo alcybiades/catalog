@@ -39,7 +39,24 @@ struct ChatRecord: Codable, Equatable {
         var seq: Int?
         /// A permission card's request (kind "permission").
         var permission: PermissionAsk? = nil
+        // The quiet chat (docs/multi-agent.md), with iOS's names and types
+        // (Sources/CatalogCore/Chat/ChatArchive.swift) so a chat reads on both:
+        /// The agent turn it came from.
+        var turn: UUID? = nil
+        /// Tool steps: the tool's name and its input (JSON, long strings shortened).
+        var tool: String? = nil
+        var input: String? = nil
+        /// How long its turn ran, in seconds.
+        var elapsed: Double? = nil
+        /// Mac only: a tool step's status-row headline.
+        var headline: String? = nil
+        /// Mac only: assistant text decided to be a message (false); a
+        /// working note is saved as kind "note" instead.
+        var narration: Bool? = nil
     }
+
+    /// A working note's kind on disk (iOS's name for it).
+    static let noteKind = "note"
 
     struct Media: Codable, Equatable {
         var url: URL
@@ -212,7 +229,7 @@ enum ChatSummary {
     /// The last message, as plain text on one line: "You: " before the
     /// user's own, Markdown removed, cut to `limit` characters.
     static func preview(of items: [AgentConversation.Item], limit: Int = 140) -> String {
-        guard let item = items.last(where: { ($0.kind == .user || $0.kind == .assistant) && !$0.isPass
+        guard let item = items.last(where: { ($0.kind == .user || $0.kind == .assistant) && !$0.isPass && $0.narration != true
             && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else { return "" }
         var text = plainText(item.text)
         if item.kind == .user { text = "You: " + text }
