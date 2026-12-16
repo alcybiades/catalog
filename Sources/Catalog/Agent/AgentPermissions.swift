@@ -196,6 +196,10 @@ final class AgentPermissionRun: MCPToolProvider {
     let backend: AgentBackend
     /// Whether the CLI's shell runs sandboxed (`AgentScripting`).
     let sandboxed: Bool
+    /// The run's scripting plan (scratch folder, whether the folder is writable).
+    let plan: AgentScripting.Plan?
+    /// Settings → "Agents ask before…", fixed for the run.
+    let level: PermissionLevel
     /// Shows a card and waits for its answer.
     let ask: @MainActor (PermissionAsk) async -> PermissionAnswer
     /// Grants for this chat (the thread's), read each time.
@@ -206,7 +210,8 @@ final class AgentPermissionRun: MCPToolProvider {
     private(set) var answered: Set<String> = []
     private var registered = false
 
-    init(folder: URL, agentID: UUID?, backend: AgentBackend, sandboxed: Bool,
+    init(folder: URL, agentID: UUID?, backend: AgentBackend, sandboxed: Bool, plan: AgentScripting.Plan? = nil,
+         level: PermissionLevel = AgentScripting.level,
          ask: @escaping @MainActor (PermissionAsk) async -> PermissionAnswer,
          chatGrants: @escaping @MainActor () -> [PermissionRule],
          grant: @escaping @MainActor (PermissionRule, Bool) -> Void) {
@@ -214,6 +219,8 @@ final class AgentPermissionRun: MCPToolProvider {
         self.agentID = agentID
         self.backend = backend
         self.sandboxed = sandboxed
+        self.plan = plan
+        self.level = level
         self.ask = ask
         self.chatGrants = chatGrants
         self.grant = grant
@@ -222,6 +229,36 @@ final class AgentPermissionRun: MCPToolProvider {
     /// Remembered rules plus this chat's grants.
     var rules: [PermissionRule] {
         AgentPermissionStore.shared.rules(folder: folder, agent: agentID) + chatGrants()
+    }
+
+    /// Claude Code with the sandbox at "Only risky actions": every Bash
+    /// command and file change comes to `approve` (`--permission-mode
+    /// default`, no `autoAllowBashIfSandboxed`), which allows all but the
+    /// risky ones. Otherwise the CLI pre-approves as before.
+    var quiet: Bool {
+        guard case .claudeCode = backend else { return false }
+        return level == .risky && sandboxed
+    }
+
+    /// What the policy knows about this run (docs/agent-permissions.md).
+    var scope: PermissionScope {
+        let rules = rules
+        var hosts = domains
+        if backend.isCodex {
+            // Codex's sandbox has the network on or off, not per host.
+            hosts = hosts.isEmpty ? [] : ["*"]
+        } else if level == .risky {
+            hosts = PermissionRules.defaultHosts + hosts
+        }
+        return PermissionScope(root: folder, scratch: plan?.scratch, rootWritable: !(plan?.denyWorkingDirectory ?? false),
+                               granted: rules.filter { $0.kind == .folder }, sandboxed: sandboxed && !backend.isCodex, level: level,
+                               protected: AgentScripting.protectedPaths, hosts: hosts)
+    }
+
+    /// The command-line half: endpoint, grants, and how quiet the run is.
+    func launch(_ server: MCPResolvedServer) -> AgentPermissionLaunch {
+        AgentPermissionLaunch(server: server, writeFolders: writeFolders, domains: domains, quiet: quiet,
+                              readFolders: rules.filter { $0.kind == .folder }.map(\.value), scope: scope)
     }
 
     /// Folders the CLI should get with write access from the start (`--add-dir`).
@@ -323,7 +360,10 @@ final class AgentPermissionRun: MCPToolProvider {
            let name = MCPStore.shared.displayName(forKey: server) {
             names[server] = name
         }
-        let request = PermissionRules.ask(tool: tool, input: input, root: folder, serverNames: names)
+        // The policy: inside the folder, sandboxed, nothing risky → no card.
+        guard let request = PermissionRules.decide(tool: tool, input: input, scope: scope, serverNames: names) else {
+            return PermissionRules.reply(.allowOnce)
+        }
         let answer = await ask(request)
         if case .always(let rule) = answer {
             AgentPermissionStore.shared.add(rule, folder: folder, agent: agentID)
@@ -343,7 +383,7 @@ final class AgentPermissionRun: MCPToolProvider {
     /// `request_access`: a card, then what now applies, said honestly per backend.
     func requestAccess(_ input: [String: Any]) async -> ToolOutcome {
         let request: PermissionAsk
-        switch PermissionRules.accessAsk(input) {
+        switch PermissionRules.accessAsk(input, protected: AgentScripting.protectedPaths) {
         case .failure(let error): return .failure(error.message, summary: "Asked for access")
         case .success(let made): request = made
         }
@@ -424,10 +464,15 @@ final class AgentPermissionRun: MCPToolProvider {
 /// oldest waiting card; `state` writes `<file>.state` with the cards and the
 /// folder's remembered rules. `Support/PermissionMCPTest` drives it.
 @MainActor enum AgentPermissionScripting {
-    static let valueFlags: Set<String> = ["--permission-auto", "--permission-mcp-info"]
+    static let valueFlags: Set<String> = ["--permission-auto", "--permission-mcp-info", "--agent-ask"]
     private static var run: AgentPermissionRun?
 
     static func start(args: [String], controller: @escaping @MainActor () -> EditorWindowController?) {
+        // `--agent-ask risky|everything` (test mode): Settings → "Agents ask before…".
+        if AppState.isTesting, let index = args.firstIndex(of: "--agent-ask"), args.indices.contains(index + 1),
+           let level = PermissionLevel(rawValue: args[index + 1]) {
+            AgentScripting.level = level
+        }
         guard AppState.isTesting, let index = args.firstIndex(of: "--permission-mcp-info"), args.indices.contains(index + 1) else { return }
         let info = URL(fileURLWithPath: args[index + 1])
         Task { @MainActor in
@@ -447,19 +492,21 @@ final class AgentPermissionRun: MCPToolProvider {
         try? FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
         let plan: AgentScripting.Plan? = AgentScripting.isEnabled ? AgentScripting.Plan(scratch: scratch, denyWorkingDirectory: false) : nil
         let backend = AgentBackend.claudeCode(model: "haiku")
-        let run = conversation.permissionRun(for: thread, folder: directory, backend: backend, sandboxed: plan != nil)
+        let run = conversation.permissionRun(for: thread, folder: directory, backend: backend, sandboxed: plan != nil, plan: plan)
         self.run = run
         do {
             let server = try await run.server()
-            let launch = AgentPermissionLaunch(server: server, writeFolders: run.writeFolders, domains: run.domains)
-            let prompt = AgentCLIPrompt.instructions + "\n\n" + AgentPrompt.accessInstructions(backend)
+            let launch = run.launch(server)
+            let prompt = [AgentCLIPrompt.instructions, AgentScripting.instructions(plan, backend: backend), AgentPrompt.accessInstructions(backend)]
+                .filter { !$0.isEmpty }.joined(separator: "\n\n")
             let claude = ClaudeCodeRunner.arguments(model: "haiku", sessionID: nil, extraDirectory: nil, systemPrompt: prompt, mcp: .empty,
                                                     scripting: plan, directory: directory, permissions: launch)
             let codex = CodexRunner.arguments(model: "gpt-5", sessionID: nil, directory: directory, extraDirectory: nil, mcp: .empty,
                                               scripting: plan, permissions: launch)
             let json: [String: Any] = [
                 "url": server.server.url, "port": Int(AgentToolServer.shared.port ?? 0), "token": AgentToolServer.shared.token,
-                "directory": directory.path, "scratch": scratch.path,
+                "directory": directory.path, "scratch": scratch.path, "level": AgentScripting.level.rawValue,
+                "store": AgentScripting.protectedPaths[0],
                 "promptTool": AgentPermissionRun.promptTool, "accessTool": AgentPermissionRun.accessTool,
                 "claude": ["arguments": claude.arguments, "environment": claude.environment],
                 "codex": ["arguments": codex.arguments, "environment": codex.environment],
@@ -495,7 +542,8 @@ final class AgentPermissionRun: MCPToolProvider {
                      "always": item.permission?.suggestion?.label ?? NSNull()]
                 }
                 let rules = run.map { AgentPermissionStore.shared.rules(folder: $0.folder, agent: nil).map(\.label) } ?? []
-                let json: [String: Any] = ["cards": cards, "rules": rules, "waiting": AgentPermissionBroker.shared.pendingCount]
+                let json: [String: Any] = ["cards": cards, "rules": rules, "waiting": AgentPermissionBroker.shared.pendingCount,
+                                           "level": AgentScripting.level.rawValue, "store": AgentScripting.protectedPaths[0]]
                 if let data = try? JSONSerialization.data(withJSONObject: json, options: [.sortedKeys, .prettyPrinted]) {
                     try? data.write(to: state, options: .atomic)
                 }
@@ -515,10 +563,12 @@ final class AgentToolAccess {
     func allow(_ url: URL, write: Bool, tool: String, input: [String: Any]) async -> Bool {
         let rules = run.rules
         if rules.contains(where: { $0.kind == .folder && (!write || $0.write) && PermissionRules.contains($0.value, url) }) { return true }
-        var ask = PermissionRules.ask(tool: write ? "Write" : "Read", input: ["file_path": url.path], root: run.folder)
+        // The same policy as the CLIs': reading outside is fine unless it's a private place.
+        let scope = run.scope
+        guard var ask = PermissionRules.decide(tool: write ? "Write" : "Read", input: ["file_path": url.path], scope: scope) else { return true }
         ask.tool = tool
         ask.full = PermissionRules.pretty(input)
-        ask.reason = "It’s outside the working directory (\(run.folder.path)). Tool: \(tool)."
+        if !scope.quiet || write { ask.reason = "It’s outside the working directory (\(run.folder.path))." }
         let answer = await run.ask(ask)
         if case .always(let rule) = answer { AgentPermissionStore.shared.add(rule, folder: run.folder, agent: run.agentID) }
         return answer.allows
@@ -541,4 +591,10 @@ struct AgentPermissionLaunch {
     var writeFolders: [String]
     /// Hosts the sandboxed shell may reach.
     var domains: [String]
+    /// "Only risky actions" with the sandbox: `approve` decides (see `AgentPermissionRun.quiet`).
+    var quiet = false
+    /// Granted folders (read or read-write), readable even inside private places.
+    var readFolders: [String] = []
+    /// The run's policy, for filtering blocked output.
+    var scope: PermissionScope?
 }

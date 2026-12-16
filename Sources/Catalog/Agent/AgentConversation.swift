@@ -434,7 +434,7 @@ final class AgentConversation: Identifiable {
         if AgentWindowTools.supports(backend) { request.windowTools = context.windowTools }
         request.scripting = scripting
         // Approval cards and request_access, for this run only.
-        let permissions = permissionRun(for: thread, folder: context.workingDirectory, backend: backend, sandboxed: scripting != nil)
+        let permissions = permissionRun(for: thread, folder: context.workingDirectory, backend: backend, sandboxed: scripting != nil, plan: scripting)
         request.permissions = permissions
         defer { permissions.close() }
         var textItems: [String: UUID] = [:]
@@ -524,8 +524,9 @@ final class AgentConversation: Identifiable {
     }
 
     /// One run's permission endpoint, showing its questions in this chat as `thread`'s.
-    func permissionRun(for thread: AgentThread, folder: URL, backend: AgentBackend, sandboxed: Bool) -> AgentPermissionRun {
-        AgentPermissionRun(folder: folder, agentID: thread.agentID, backend: backend, sandboxed: sandboxed,
+    func permissionRun(for thread: AgentThread, folder: URL, backend: AgentBackend, sandboxed: Bool,
+                       plan: AgentScripting.Plan? = nil) -> AgentPermissionRun {
+        AgentPermissionRun(folder: folder, agentID: thread.agentID, backend: backend, sandboxed: sandboxed, plan: plan,
                            ask: { [weak self, weak thread] ask in
                                guard let self, let thread else { return .deny(note: nil) }
                                return await self.askPermission(ask, thread: thread)

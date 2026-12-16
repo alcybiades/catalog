@@ -62,7 +62,7 @@ struct DefaultAgentTurnRunner: AgentTurnRunner {
         var permissions: AgentPermissionLaunch?
         if let run = request.permissions, request.backend.isCLI {
             do {
-                permissions = AgentPermissionLaunch(server: try await run.server(), writeFolders: run.writeFolders, domains: run.domains)
+                permissions = run.launch(try await run.server())
             } catch {
                 onEvent(.failure("Catalog’s permission prompts couldn’t start: \(error.localizedDescription)"))
             }

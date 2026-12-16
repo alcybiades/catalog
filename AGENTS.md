@@ -179,7 +179,7 @@
   <folder>` writes just the note). `make test-agent-sandbox` proves the
   scripting sandbox with real haiku runs (needs a signed-in `claude`; a few
   cents). `--settings` (with `--snapshot`) captures the Settings window,
-  which has the "Let the agent run scripts inside the workspace" toggle
+  which has the "ask before" control (docs/agent-permissions.md)
   (`.build/tests/table-mcp-test --settings-shot path.png --theme dark`).
   `--snapshot` captures come out blank while the screen is locked.
 - Connected agents (the inbound MCP server, `docs/mcp-server.md`): `make test-inbound-mcp`; test flags `--inbound-mcp-fixture`, `--inbound-mcp-info`, `--connected-agents[-reveal|-shot]`.

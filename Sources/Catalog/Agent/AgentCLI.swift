@@ -141,7 +141,8 @@ enum ClaudeCodeRunner {
                         // A command the sandbox stopped: offer to allow it and retry.
                         if failed, name == "Bash" {
                             let command = tools[id]?.input["command"] as? String
-                            for ask in PermissionRules.blocked(inOutput: AgentPermissionText.text(block["content"]), command: command) {
+                            for ask in PermissionRules.blocked(inOutput: AgentPermissionText.text(block["content"]), command: command,
+                                                               scope: permissions?.scope) {
                                 await onEvent(.blocked(ask))
                             }
                         }
@@ -200,8 +201,12 @@ enum ClaudeCodeRunner {
                           directory: URL? = nil, permissions: AgentPermissionLaunch? = nil) -> (arguments: [String], environment: [String: String]) {
         // Without the permission handler, tools that would prompt are denied unless allowed here.
         var allowed = ["WebSearch", "WebFetch"]
+        // "Only risky actions" with the sandbox: every file change and command
+        // reaches Catalog's handler (which allows all but the risky ones), so
+        // Claude Code mustn't pre-approve edits or commands itself.
+        let quiet = scripting != nil && permissions?.quiet == true
         var arguments = ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-                         "--permission-mode", "acceptEdits", "--model", model]
+                         "--permission-mode", quiet ? "default" : "acceptEdits", "--model", model]
         var environment: [String: String] = [:]
         var mcp = mcp
         if let permissions {
@@ -218,7 +223,8 @@ enum ClaudeCodeRunner {
         if permissions != nil { arguments += ["--permission-prompt-tool", AgentPermissionRun.promptTool] }
         if let scripting {
             arguments += ["--settings", AgentScripting.claudeSettings(scripting, directory: directory ?? scripting.scratch,
-                                                                      domains: permissions?.domains ?? []),
+                                                                      domains: permissions?.domains ?? [], quiet: quiet,
+                                                                      readable: permissions?.readFolders ?? []),
                           "--add-dir", scripting.scratch.path]
         }
         for folder in permissions?.writeFolders ?? [] { arguments += ["--add-dir", folder] }
@@ -302,7 +308,7 @@ enum CodexRunner {
                     if let id = event["thread_id"] as? String { await onEvent(.session(id)) }
                 case "item.started", "item.updated", "item.completed":
                     guard let item = event["item"] as? [String: Any], let id = item["id"] as? String else { continue }
-                    await handle(item: item, id: id, completed: event["type"] as? String == "item.completed",
+                    await handle(item: item, id: id, scope: permissions?.scope, completed: event["type"] as? String == "item.completed",
                                  directory: directory, mcpNames: names, onEvent: onEvent)
                 case "turn.failed", "error":
                     let raw = (event["error"] as? [String: Any])?["message"] as? String ?? event["message"] as? String ?? "Codex ran into an error."
@@ -370,7 +376,7 @@ enum CodexRunner {
     }
 
     @MainActor
-    private static func handle(item: [String: Any], id: String, completed: Bool, directory: URL,
+    private static func handle(item: [String: Any], id: String, scope: PermissionScope? = nil, completed: Bool, directory: URL,
                                mcpNames: [String: String] = [:], onEvent: @MainActor (AgentStreamEvent) -> Void) {
         switch item["type"] as? String {
         case "agent_message":
@@ -379,7 +385,7 @@ enum CodexRunner {
                 // `--json` doesn't list every command Codex ran; a refused
                 // write it reports in its reply still gets a card.
                 if completed {
-                    for ask in PermissionRules.blocked(inOutput: text) where ask.tool == "folder" { onEvent(.blocked(ask)) }
+                    for ask in PermissionRules.blocked(inOutput: text, scope: scope) where ask.tool == "folder" { onEvent(.blocked(ask)) }
                 }
             }
         case "command_execution":
@@ -391,7 +397,7 @@ enum CodexRunner {
                 let failed = exit != 0 || item["status"] as? String == "failed"
                 // Codex can't ask: what its sandbox stopped becomes a card.
                 if failed {
-                    for ask in PermissionRules.blocked(inOutput: item["aggregated_output"] as? String ?? "", command: command) { onEvent(.blocked(ask)) }
+                    for ask in PermissionRules.blocked(inOutput: item["aggregated_output"] as? String ?? "", command: command, scope: scope) { onEvent(.blocked(ask)) }
                 }
                 onEvent(.toolFinished(key: id, failed: failed, changedFiles: true))
             } else {
