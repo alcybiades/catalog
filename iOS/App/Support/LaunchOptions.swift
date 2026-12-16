@@ -18,6 +18,9 @@ import CatalogCore
 ///     -attach <relative path> attach this folder file to the pushed chat's draft
 ///     -agents                 push the folder's agents list
 ///     -agent <name>|new       push an agent's editor (or New Agent)
+///     -stage <scene>          (with -fixtures) a staged quiet-chat scene (QuietStage); -stage-details <agent> opens
+///                             its details, -stage-large at the large detent, -stage-stop <s> presses Stop after s seconds
+///     -focus-composer         raise the keyboard in the pushed chat
 struct LaunchOptions {
     var testMode = false
     var fixtures = false
@@ -34,6 +37,11 @@ struct LaunchOptions {
     var attach: String?
     var showAgents = false
     var agentEditor: String?
+    var stage: String?
+    var stageDetails: String?
+    var stageLarge = false
+    var stageStop: Double?
+    var focusComposer = false
 
     static let current = LaunchOptions(arguments: ProcessInfo.processInfo.arguments)
 
@@ -59,6 +67,11 @@ struct LaunchOptions {
         attach = value("-attach")
         showAgents = arguments.contains("-agents")
         agentEditor = value("-agent")
+        stage = value("-stage")
+        stageDetails = value("-stage-details")
+        stageLarge = arguments.contains("-stage-large")
+        stageStop = value("-stage-stop").flatMap(Double.init)
+        focusComposer = arguments.contains("-focus-composer")
     }
 
     /// A per-launch temporary folder for test-mode state.

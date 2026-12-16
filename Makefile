@@ -127,7 +127,7 @@ test-workspaces: app
 
 # Proves the scripting sandbox's confinement with real Claude Code runs
 # (costs a few cents; needs a signed-in `claude`). See docs/agent-tables.md.
-test-agent-sandbox:
+test-agent-sandbox: app
 	@Support/TableMCPTest/sandbox-proof.sh
 
 benchmark-gallery:

@@ -6,11 +6,12 @@ import CryptoKit
 // `PermissionAsk` shown as a card, answered Allow once / Always allow (a
 // narrow `PermissionRule`) / Deny with a note, and saved on the chat item
 // (`ChatRecord.Item.permission`, kind "permission"). The phone's tools are
-// all in process and scoped to the picked folder, so the policy is small:
-// ordinary reads and writes in the folder are pre-approved; deleting,
-// moving, and writing where an agent isn't expected to (another agent's
-// folder, hidden folders) ask first. Nothing is ever denied silently: a
-// refusal reaches the model as a tool error saying the user declined.
+// all in process and scoped to the picked folder (`FileScope` refuses
+// anything outside it, so nothing can reach out), so the policy is the
+// owner's: an agent working in the folder the person picked never asks to
+// read, search, create, edit, move or rename files there; only deleting a
+// file asks. Nothing is ever denied silently: a refusal reaches the model
+// as a tool error saying the user declined.
 
 /// A remembered "Always allow", for one agent (or the plain assistant) in
 /// one folder. The phone uses `folder` (a path relative to the picked
@@ -134,8 +135,9 @@ public typealias AgentApprover = @Sendable (PermissionAsk) async -> PermissionAn
 
 /// Which of the phone's tool calls need the user's approval.
 public enum AgentPermissionPolicy {
-    /// The card for `name` with `input`, or nil when the call is pre-approved.
-    /// `agentFolder` is the asking agent's own folder (relative), if any.
+    /// The card for `name` with `input`, or nil when the call is pre-approved
+    /// (everything but deleting). `agentFolder` is the asking agent's own
+    /// folder (relative), if any; kept for transports that pass it.
     public static func ask(tool name: String, input: [String: Any], scope: FileScope, agentFolder: String?) -> PermissionAsk? {
         func relative(_ key: String) -> String? {
             guard let raw = input[key] as? String, let url = try? scope.resolve(raw, allowRoot: false) else { return nil }
@@ -150,26 +152,6 @@ public enum AgentPermissionPolicy {
             return PermissionAsk(tool: name, title: "Delete a file", subject: path,
                                  reason: "Agents never delete without asking. It goes to Recently Deleted, where you can restore it.",
                                  full: full, suggestion: folderRule(parentOf: path), paths: [path])
-        case "move_file":
-            guard let from = relative("from"), let to = relative("to") else { return nil }
-            let fromParent = parent(of: from), toParent = parent(of: to)
-            let rename = fromParent == toParent
-            return PermissionAsk(tool: name, title: rename ? "Rename a file" : "Move a file", subject: "\(from) → \(to)",
-                                 reason: "Moving or renaming changes where you (and links in your notes) find it.",
-                                 full: full, suggestion: rename ? folderRule(parentOf: from) : nil, paths: [from, to])
-        case "write_file", "edit_file", "create_folder":
-            guard let path = relative("path") else { return nil }
-            if let other = otherAgentFolder(path, own: agentFolder) {
-                return PermissionAsk(tool: name, title: "Change another agent's files", subject: path,
-                                     reason: "\(other.split(separator: "/").last.map(String.init) ?? other)'s folder holds its profile and memories; only that agent changes it on its own.",
-                                     full: full, suggestion: PermissionRule(kind: .folder, value: other, write: true), paths: [path])
-            }
-            if path.split(separator: "/").contains(where: { $0.hasPrefix(".") }) {
-                return PermissionAsk(tool: name, title: "Change a hidden file", subject: path,
-                                     reason: "Hidden files usually hold settings for apps, not notes.",
-                                     full: full, suggestion: folderRule(parentOf: path), paths: [path])
-            }
-            return nil
         default:
             return nil
         }
@@ -200,15 +182,6 @@ public enum AgentPermissionPolicy {
     static func folderRule(parentOf path: String) -> PermissionRule? {
         let folder = parent(of: path)
         return folder == "." ? nil : PermissionRule(kind: .folder, value: folder, write: true)
-    }
-
-    /// `agent-memories/<name>` when `path` is inside an agent's folder that isn't `own`.
-    static func otherAgentFolder(_ path: String, own: String?) -> String? {
-        let parts = path.split(separator: "/").map(String.init)
-        guard parts.count >= 2, parts[0] == AgentProfiles.folderName else { return nil }
-        let folder = parts[0] + "/" + parts[1]
-        if let own, own.compare(folder, options: .caseInsensitive) == .orderedSame { return nil }
-        return folder
     }
 }
 

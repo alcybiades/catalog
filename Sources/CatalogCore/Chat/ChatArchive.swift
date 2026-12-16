@@ -6,7 +6,9 @@ import Foundation
 // `model` (which Claude model the chat uses), which the Mac's decoder ignores.
 // Later iOS additions, all optional and ignored by the Mac: `pinned` and
 // `title` (chat list), `Item.change` (an agent's file change, for diff and
-// undo), `Thread.suspended` (a turn iOS cut off). `Item.permission` is the
+// undo), `Thread.suspended` (a turn iOS cut off), and for the quiet chat
+// `Item.turn` / `tool` / `input` / `elapsed` and the item kind "note" (a
+// working note: narration that folds into a turn's steps). `Item.permission` is the
 // Mac's own field from its permission cards (PR #80).
 // Not copied: `ChatArchive.standard` (Mac app paths), the CLI session
 // helpers, and `ChatSummary.preview(of:)` (it takes the Mac's
@@ -58,7 +60,7 @@ public struct ChatRecord: Codable, Equatable, Sendable {
 
     public struct Item: Codable, Equatable, Identifiable, Sendable {
         public var id: UUID
-        /// "user", "assistant", "tool", "error" or "permission".
+        /// "user", "assistant", "tool", "error" or "permission"; iOS adds "note".
         public var kind: String
         public var text: String
         public var detail: String?
@@ -74,9 +76,17 @@ public struct ChatRecord: Codable, Equatable, Sendable {
         public var permission: PermissionAsk?
         /// iOS: what a tool call changed (kind "tool").
         public var change: FileChange?
+        /// iOS: the agent turn it came from (its steps belong to that turn's details).
+        public var turn: UUID?
+        /// iOS: a tool call's tool name and exact input (pretty JSON), for the details view.
+        public var tool: String?
+        public var input: String?
+        /// iOS: how long its turn ran, in seconds.
+        public var elapsed: Double?
 
         public init(id: UUID = UUID(), kind: String, text: String, detail: String? = nil, status: String = "done", url: URL? = nil,
-                    media: [Media]? = nil, author: UUID? = nil, seq: Int? = nil, permission: PermissionAsk? = nil, change: FileChange? = nil) {
+                    media: [Media]? = nil, author: UUID? = nil, seq: Int? = nil, permission: PermissionAsk? = nil, change: FileChange? = nil,
+                    turn: UUID? = nil, tool: String? = nil, input: String? = nil, elapsed: Double? = nil) {
             self.id = id
             self.kind = kind
             self.text = text
@@ -88,6 +98,10 @@ public struct ChatRecord: Codable, Equatable, Sendable {
             self.seq = seq
             self.permission = permission
             self.change = change
+            self.turn = turn
+            self.tool = tool
+            self.input = input
+            self.elapsed = elapsed
         }
     }
 

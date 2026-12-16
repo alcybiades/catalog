@@ -31,11 +31,11 @@ the pure parts in CatalogCore (`AgentRouting.swift`: `AgentMentions`,
   Mac's sections: role, memory, profile, team, etiquette), its own model
   (`agent.json` `model`, else the chat's), and its own folder as
   `agentFolder` (which it may change without asking).
-- UI: in a group each run of an agent's messages carries its avatar and
-  name; several typing indicators can show at once; the composer's
-  placeholder says who you're writing to; typing `@` suggests the chat's
-  agents, then (after two letters) files in the folder. The avatar button
-  opens chat details: add or remove agents, the model, pin.
+- UI: the quiet chat (below): Messages-style runs with avatars, one small
+  status indicator per working agent; the composer's placeholder says who
+  you're writing to; typing `@` suggests the chat's agents, then (after two
+  letters) files in the folder. The avatar button in the bar opens chat
+  details: add or remove agents, the model, pin.
 
 ## Agent profiles
 
@@ -78,16 +78,16 @@ picker), Files… (document picker). Typing `@` also offers folder files.
   later or is pinged gets the ones it hasn't seen.
 - Saved as `ChatRecord.Item.media` (`image`, `pdf`, `document`, `file`).
 
-Files a reply names (in backticks or emphasis) that exist in the folder
-show as chips under it; those, tool rows and memory files open in the
-**Files** section (`AppModel.showInFiles`, which switches sections and
-pushes the file there).
+Files an agent read or changed open from its details sheet (and memory
+files from the agent editor) in the **Files** section
+(`AppModel.showInFiles`, which switches sections and pushes the file
+there). The transcript no longer shows file chips or tool rows.
 
 ### Changes and undo
 
 Every write, edit or move an agent makes records a `FileChange` (before and
-after text, up to 200 KB) on its tool row, saved with the chat. The chip
-("+3 −1 · Review or undo", "New file · 5 lines …") opens a line diff with
+after text, up to 200 KB) on its step, saved with the chat. The agent's
+details sheet lists the files it changed; **Review** opens a line diff with
 **Undo This Change**, which only runs while the file is still exactly as
 the agent left it (otherwise it says so). This is the phone's counterpart of
 the Mac putting an agent's edit to an open note on that note's undo stack.
@@ -95,21 +95,26 @@ the Mac putting an agent's edit to an open note on that note's undo stack.
 ## Visible permissions
 
 Same vocabulary and saved shape as the Mac (PR #80): a `PermissionAsk`
-card in the transcript, in the asking agent's run, with the exact path,
-why, "Show request", and **Allow Once / Always Allow / Deny…** (with an
-optional note the agent receives). Answered cards keep their outcome
-("Allowed once", "Always allowed: Changes in notes/", "Denied · “…”",
-"Stopped") and are saved as `kind: "permission"` items.
+saved as a `kind: "permission"` item, answered Allow once / Always allow /
+Deny (with an optional note the agent receives).
 
-What asks (`AgentPermissionPolicy`, CatalogCore), everything else in the
-folder staying pre-approved:
+The owner's policy (`AgentPermissionPolicy`, CatalogCore): an agent working
+inside the folder the person picked never asks to read, search, create,
+edit, move or rename files there, including hidden files and other agents'
+folders. **Only deleting a file asks.** Nothing on the phone reaches outside
+the folder (`FileScope` refuses it in the tool itself), so there is no other
+card.
 
 | Call | Card | "Always" offered |
 | --- | --- | --- |
-| `delete_file` (new tool; to Recently Deleted) | Delete a file | the file's folder (never the folder's top level) |
-| `move_file` | Rename a file / Move a file | the folder, for renames within it |
-| write, edit or create in another agent's `agent-memories/<name>/` (or any agent folder, for the generic assistant) | Change another agent's files | that agent's folder |
-| write, edit or create under a hidden path (`.obsidian/…`) | Change a hidden file | the file's folder |
+| `delete_file` (to Recently Deleted) | "Delete Budget.csv?" | the file's folder (never the folder's top level) |
+
+The card is calm and compact, in the asking agent's run beside its avatar
+(its status indicator hides while it waits): the question, one line on
+where the file goes, **Delete** / **Don't Allow**, and a ⋯ menu with
+"Always Allow: Changes in notes/", "Don't Allow, with a Note…" and "Show
+Request" (the exact JSON). Answered, it shrinks to one dim line ("Delete
+Budget.csv · Allowed once").
 
 There is no web tool on the phone, so nothing network-related asks. The gate
 is in `AgentFileTools.run`, so every transport (and the scripted one) goes
@@ -146,6 +151,111 @@ stored relative to the picked folder.
 - Not built: a Live Activity, and `BGContinuedProcessingTask` for turns
   longer than the background time (a possible next step: it needs a
   user-visible progress UI).
+
+## Quiet chat
+
+Agent chats (group chats, one-agent chats, the generic assistant) show
+only messages, like a Messages group chat where bots get on with the work.
+The product decision is the quiet-chat spec plus the owner's steer: it
+should feel like iMessage.
+
+**Transcript.** The person's messages are bubbles on the right. Each
+agent's run of messages sits in left bubbles beside its avatar (at the
+run's foot, as in Messages), with its name small above the run in a group.
+Tight spacing inside a run, more between authors; insertions spring in
+(plain fades under Reduce Motion). Never inline: tool calls, commands,
+code the agent ran, tool output, reasoning, file chips, work footers.
+Inline: messages, the delete card, quiet failure notes ("Lorekeeper
+couldn't finish: Claude is overloaded right now. Try again shortly." with
+Retry), and the "interrupted, tap to continue" row.
+
+**Status indicator.** Each working agent has one small indicator in the
+slot its next message will land in: a typing bubble with three breathing
+dots beside its avatar, and next to it a short dim caption once there is
+something worth saying ("Reading Kyoto Trip.md…", "Searching the
+folder…"), with a soft shimmer. One line, fixed height, truncated in the
+tail; no box, border or card. It shows the moment the person sends (the
+turn starts synchronously), hides while the agent streams a message (the
+message is the indicator then) or waits on a card, and continues under the
+agent's own message without repeating its name. Captions are held at
+least 0.8 s (`HeadlineHold`) and cross-fade; the same step gaining its
+input refines in place. When the message arrives it takes the indicator's
+place in the same run, so the run (name, avatar) stays put and only the
+bubble fades in: the run's identity is its turn id, shared by the
+indicator and the message. A turn with nothing to say (`[[pass]]`, or only
+work) just fades out. Three or more agents working collapse into one crowd
+indicator: a small avatar cluster, the dots, "3 agents are working…" over a
+line following whoever changed last, each line held at least 3 s
+(`CrowdLine`). VoiceOver reads the indicator as one element ("Lorekeeper is
+reading Kyoto Trip.md"), and announces changes at most every 10 s
+(`AnnouncementThrottle`).
+
+**Details on demand.** Tapping an indicator, or an agent's avatar (or
+"Show Work" in the avatar's long-press menu), opens a half-height sheet
+(`AgentWorkSheet`, medium and large detents): the avatar, name and a live
+m:ss clock with the current caption and **Stop** for that agent only
+(`ChatSession.stop(_ thread:)`), or for a finished run a one-line summary
+("Edited Hero.md and Notes.md · 48s", `WorkSummary`); **Files changed**
+(Review opens the diff with Undo; Open shows the file); and **Steps** (one
+checkmarked line per step, newest last, Open for a file it touched, the
+exact tool name and input behind a per-step chevron, working notes in
+italics). The crowd indicator opens a list of the working agents, each
+leading to its sheet. The Messages API backend streams no reasoning, so the
+sheet has none.
+
+**What counts as a message** (`NarrationRule`). A text segment is held
+(not shown) until it is decided: a segment under 200 characters followed
+straight away by a tool call is a working note (`kind: "note"`, saved, in
+the steps; other agents never see it in the chat log); a segment that
+reaches 200 characters, or has been held 1 s, or ends the turn, is a
+message and streams in. A turn may post several messages. The prompts
+(`AgentPrompts.host`, every chat) now say: everything you write is posted
+to the chat for everyone; work silently, don't announce or narrate steps;
+post results, decisions and questions, briefly; name files in italics, no
+code unless asked. Group-chat rules (`[[pass]]`, @mention only when
+needed) are unchanged.
+
+**Turns and old chats.** Every item a turn produces carries its `turn` id,
+and the turn's items get `elapsed` when it ends; tool steps also carry
+`tool` and `input` (pretty JSON). All are optional `ChatRecord.Item`
+fields. `QuietTranscript.layout` (CatalogCore) decides what shows and
+attaches each finished turn's steps to its last message (a turn that said
+nothing lends its work to the agent's next message, else its previous one,
+so nothing it changed becomes unreachable). Chats saved before turns
+existed are grouped by run: an agent's steps since the person last wrote
+belong to its next message (messages with the same log number are one
+turn), so they load into the new look with their tool rows behind the
+avatar. A turn the person interrupts before it said anything keeps its id
+(the indicator stays, back to dots), and so does Retry after a failure.
+
+**Stopping.** Stop shows "Stopping…" until the run has ended. On the phone
+tools run in process and cancelling ends the stream at once, so this
+normally lasts a frame; it matters for a remote transport.
+
+**CatalogCore (`Agent/QuietChat.swift`)**, UI-free so the Mac can adopt
+it: `ActivityHeadline` (captions for the phone's tools, Claude Code's and
+Codex's, Catalog's Mac tools such as `editor_*`, `open_file` and the
+Wikipedia tools, `mcp__server__tool` as "Server · Tool…", humanised
+snake_case otherwise; `Bash` uses its own `description` turned into a
+participle, else "Running a command…"; `TodoWrite` is thinking: dots),
+`NarrationRule`, `HeadlineHold`, `CrowdLine`, `AnnouncementThrottle`,
+`QuietTranscript`, `WorkSummary`, `QuietFailure`. Transports report a
+call's name and input with `AgentEvent.toolCall` (the API transport sends
+it with an empty input when the block starts, then with the parsed input).
+Tests: `iOS/Tests/QuietChatTests.swift`.
+
+**Staged scenes** (test mode, with `-fixtures`; `QuietStage`): `-stage
+working|flow|two|crowd|continue|card|failure|stopping` adds a third fixture
+agent (Cartographer), opens a "Kyoto" chat for the scene, sends its prompt
+and answers through a `ScriptedTransport` whose pauses and slow tools
+(`.pause`, `.slowTool`) hold each state; `-stage-details <agent>|work|crowd`
+opens the details sheet (`work`: the last reply's, once the chat is quiet),
+`-stage-large` at the large detent, `-stage-stop <s>` presses Stop;
+`-focus-composer` raises the keyboard. For example:
+
+```sh
+xcrun simctl launch <udid> app.catalog.ios -test-mode -fixtures -stage crowd -theme dark-glass
+```
 
 ## Chat list
 
@@ -188,4 +298,5 @@ against `ScriptedTransport` and recorded streams.
 ## Test flags
 
 See the table in `docs/ios.md` (`-send`, `-draft`, `-attach`, `-agents`,
-`-agent`, `-chat <n>`) and the `-stub-agent` scenario there.
+`-agent`, `-chat <n>`) and the `-stub-agent` scenario there, and the quiet
+chat's `-stage` scenes above.

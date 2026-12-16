@@ -49,7 +49,12 @@ final class AppModel {
         if options.fixtures {
             let root = Fixtures.makeFolder(in: LaunchOptions.testRoot)
             folder.useWithoutBookmark(root)
-            chats.stage(Fixtures.chats(workspace: root))
+            var staged = Fixtures.chats(workspace: root)
+            if let scene = options.stage {
+                QuietStage.addCartographer(to: root)
+                staged.append(QuietStage.chat(scene, workspace: root))
+            }
+            chats.stage(staged)
         } else if !options.testMode {
             folder.restore()
             chats.load()
@@ -71,6 +76,7 @@ final class AppModel {
     /// The agent backend: the Messages API with the user's key, or the
     /// scripted stand-in in test mode.
     var transport: AgentTransport {
+        if let scene = options.stage { return QuietStage.transport(scene) }
         if options.stubAgent { return ScriptedTransport.demoRouter }
         return ClaudeAPITransport(apiKey: apiKey.provider)
     }

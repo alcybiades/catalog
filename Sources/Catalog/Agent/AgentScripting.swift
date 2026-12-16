@@ -18,11 +18,30 @@ import Foundation
 /// and `/tmp` and `$TMPDIR` excluded; the scratch folder is a writable root.
 enum AgentScripting {
     static let preferenceKey = "AgentScriptsInWorkspace"
+    static let levelKey = "AgentAskLevel"
 
-    /// The Settings toggle, on unless the user turned it off.
+    /// The sandbox: on unless the user turned it off (the old "Let the agent
+    /// run scripts inside the workspace" checkbox). An untouched setting is
+    /// on; an explicit off is respected, and Settings says agents then ask
+    /// more often (`sandboxTurnedOff`).
     static var isEnabled: Bool {
         get { AppState.defaults.object(forKey: preferenceKey) as? Bool ?? true }
         set { AppState.defaults.set(newValue, forKey: preferenceKey) }
+    }
+
+    /// The user turned the sandbox off (it's on unless they did).
+    static var sandboxTurnedOff: Bool { AppState.defaults.object(forKey: preferenceKey) as? Bool == false }
+
+    /// Settings → "Agents ask before…": only risky actions unless the user chose more.
+    static var level: PermissionLevel {
+        get { AppState.defaults.string(forKey: levelKey).flatMap(PermissionLevel.init(rawValue:)) ?? .risky }
+        set { AppState.defaults.set(newValue.rawValue, forKey: levelKey) }
+    }
+
+    /// Catalog's permission store: never auto-allowed, never granted, never
+    /// readable by the sandboxed shell.
+    static var protectedPaths: [String] {
+        [AppState.supportDirectory.appendingPathComponent("AgentPermissions", isDirectory: true).path]
     }
 
     /// One run's scripting: its scratch folder, and whether the working
@@ -70,17 +89,30 @@ enum AgentScripting {
 
     /// Claude Code's `--settings` JSON for a run in `directory`; `domains`
     /// are hosts the user let this agent reach (`AgentPermissionRun`).
-    static func claudeSettings(_ plan: Plan, directory: URL, domains: [String] = []) -> String {
+    /// `quiet` ("Only risky actions"): Bash isn't auto-approved by Claude
+    /// Code but by Catalog's `approve` handler (which sees every command and
+    /// stops only the risky ones), and the default hosts are reachable.
+    /// Private places can't be read by the sandboxed shell at all, except
+    /// developer tools' settings and folders the user granted (`readable`).
+    static func claudeSettings(_ plan: Plan, directory: URL, domains: [String] = [], quiet: Bool = false,
+                               readable: [String] = [], home: URL = URL(fileURLWithPath: NSHomeDirectory())) -> String {
+        var allowed = quiet ? PermissionRules.defaultHosts : []
+        for domain in domains where !allowed.contains(domain) { allowed.append(domain) }
         var sandbox: [String: Any] = [
             "enabled": true,
             "failIfUnavailable": true,
-            "autoAllowBashIfSandboxed": true,
+            "autoAllowBashIfSandboxed": !quiet,
             "allowUnsandboxedCommands": false,
-            "network": ["strictAllowlist": true, "allowedDomains": domains],
+            "network": ["strictAllowlist": true, "allowedDomains": allowed],
+        ]
+        var filesystem: [String: Any] = [
+            "denyRead": PermissionRules.sensitivePaths(home: home) + protectedPaths,
+            "allowRead": PermissionRules.readableInSensitive(home: home) + readable,
         ]
         if plan.denyWorkingDirectory {
-            sandbox["filesystem"] = ["denyWrite": [directory.standardizedFileURL.path]]
+            filesystem["denyWrite"] = [directory.standardizedFileURL.path]
         }
+        sandbox["filesystem"] = filesystem
         let data = (try? JSONSerialization.data(withJSONObject: ["sandbox": sandbox], options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data()
         return String(decoding: data, as: UTF8.self)
     }
@@ -104,10 +136,20 @@ enum AgentScripting {
     }
 
     /// What the system prompt says about scripting.
-    static func instructions(_ plan: Plan?, backend: AgentBackend) -> String {
+    static func instructions(_ plan: Plan?, backend: AgentBackend, level: PermissionLevel = level) -> String {
         guard backend.isCLI, let plan else { return "" }
         let scope = plan.denyWorkingDirectory ? "only in your scratch folder (\(plan.scratch.path))"
             : "in the working directory and your scratch folder (\(plan.scratch.path))"
+        if case .claudeCode = backend, level == .risky {
+            return """
+            Sandboxed shell: run whatever shell commands and scripts the work needs without asking (exploring, python3, sed, \
+            loops, builds, tests, git on this machine); they can write \(scope) and nowhere else. Put temporary files in the \
+            scratch folder. The network reaches package registries and code hosts (npm, PyPI, crates.io, GitHub…); other hosts \
+            are blocked until the user allows them. A few risky actions wait for the user: deleting the whole folder, its .git \
+            or most of its files, git clean -f, force-pushing, sudo, and commands that act outside the sandbox (open, \
+            osascript…). For tables, prefer the table tools.
+            """
+        }
         return """
         Sandboxed scripting: shell commands and scripts (python3 -I, sed -i '', awk, perl -pi, sort…) run without approval, \
         writing \(scope); they can't write elsewhere or reach the network. Use them for bulk text transformations the table \

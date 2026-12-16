@@ -1,215 +1,293 @@
-# Agent permissions: visible approvals and scope
+# Agent permissions: the sandbox is the boundary, not the card
 
-Agents reach the folder they work in (the workspace, or the note's folder)
-plus a per-run scratch folder. Safe things stay pre-approved exactly as
-before: edits in the working directory (`acceptEdits`), sandboxed scripts
-(`AgentScripting`), WebSearch/WebFetch, and Catalog's own tools (tables,
-video editor). Anything else becomes a **card in the chat** instead of a
-silent denial, and agents can **ask for more** with `request_access`.
+Agents work in a folder (the workspace root, or in Local mode the note's
+folder) plus a per-run scratch folder. Inside those they get on with the
+work: read, search, edit, create, move, run any shell command or script
+(compound commands, interpreters, pipelines, loops), use git, build and
+test, without a card. The OS sandbox is what keeps that work inside. A card
+appears only for the short list below.
+
+## Policy (Settings → assistant → **ask before: Only risky actions**, the default)
+
+| Request | Card? |
+|---|---|
+| Anything inside the folder or scratch: reads, edits, any shell command or script, git, builds, tests, `rm` of build folders or a few files | **No** |
+| Reading outside: other project folders, system headers, tool caches | **No** |
+| WebSearch / WebFetch | **No** (pre-approved, as before) |
+| Network from the shell to the default hosts (below) or a host already allowed | **No** |
+| Catalog's own tools (tables, video editor, `request_access`'s endpoint) and MCP servers the user added in Settings | **No** |
+| Claude Code's own bookkeeping tools (TodoWrite, Task, ToolSearch…) | **No** |
+| **1. Catastrophic inside the folder** (list below) | **Yes**, no Always |
+| **2. Writing or deleting outside** the folder and scratch (file tools: a card before; shell: the sandbox stops it, then a blocked card with Allow & Retry) | **Yes** |
+| Reading a **private place** (`~/.ssh`, `~/.aws`, Keychains, browser profiles, other apps' Application Support, `~/.config/gh`…; list in `PermissionRules.sensitivePaths`) | **Yes** (file tools: a card; shell: it can't read them at all, then a blocked card) |
+| Catalog's own permission store (`Application Support/Catalog/AgentPermissions`) | **Always a card, never Always, never grantable**; the shell can't read it |
+| **3. Network from the shell to a host not yet allowed** | **Yes**, once per host per chat, with Always & Retry |
+| **4.** `request_access`, and MCP tools from servers that are neither Catalog's nor added in Settings | **Yes** |
+
+**Ask before: Anything outside reading and editing files** is PR #80's
+behaviour, unchanged: every request that reaches Catalog is a card (any
+non-trivial command, reads outside, MCP tools…), no default hosts.
+
+### 1. Catastrophic actions (`PermissionRules.danger`)
+
+Found by a small shell analyser (`shellSegments`: splits at `; && || | &`,
+newlines and parentheses; follows quotes, `$VAR`, `${VAR}`, `$(pwd)`,
+`cd`, `for x in …` loops, `NAME=value` assignments, `sh -c`/`bash -c`,
+`eval`, `$(…)` and backticks, `env`/`nohup`/`timeout`/`xargs` wrappers;
+skips here-document bodies and redirect targets):
+
+- **Deleting the folder itself** or a folder holding it, in any spelling:
+  `rm -rf .`, `./`, `*`, `"$PWD"`, `$(pwd)`, its absolute path, `..`, `~`,
+  `cd .. && rm -rf <name>`, `rm -rf link/` where the link leads to a folder
+  holding it; `find . -delete` (also `-type f -delete`, `-name '*'`).
+- **Its `.git`** (`rm -rf .git`, or any nested `.git`). Fixing a stuck
+  rebase (`rm -rf .git/rebase-merge`, `rm -f .git/index.lock`) doesn't ask.
+- **A large share of it**: a delete (recursive or a glob) that would remove
+  at least **500 files**, or at least **20 files and at least half** of the
+  folder's files. Counted on disk, bounded at 20,000; `.git`, symlinks and
+  regenerable folders (`node_modules`, `build`, `dist`, `.build`, `target`,
+  `DerivedData`, `__pycache__`, `.venv`, `Pods`, `coverage`, `.next`…;
+  `PermissionRules.regenerable`) don't count, and deleting them never
+  asks. So `rm -rf build`, `rm a.md b.md`, `find . -name '*.pyc' -delete`
+  run; `rm -rf Renders` asks "Wants to delete the Renders folder (214
+  files)" when Renders is most of the folder.
+- **A recursive delete Catalog can't check**: its target is a variable set
+  outside the command, or comes through `xargs` (`rm -rf "$OUT"`, `ls |
+  xargs rm -rf`). A variable from `mktemp` doesn't ask.
+- **`git clean -f`** (not `-n`): untracked files can't be recovered from git.
+- **`git push --force`** (`-f`, `--force-with-lease`, `--mirror`, `+ref`),
+  deleting a remote branch or tag (`--delete`, `:ref`), `git filter-branch`
+  / `filter-repo`. A plain `git push` doesn't ask.
+- **`sudo`, `su`, `doas`.**
+- **Turning the sandbox off**: `dangerouslyDisableSandbox: true` (the card
+  says so; allowed, it still runs sandboxed because
+  `allowUnsandboxedCommands` is false), and programs that act through system
+  services outside the sandbox: `osascript`, `open`, `launchctl`, `crontab`,
+  `at`, `defaults write|delete|import`, `security`, `diskutil`,
+  `shortcuts`, `automator`.
+- **File-tool writes to things that run code later**, even inside the
+  folder: `.git/hooks`, `.git/config`, `.claude/settings*.json`,
+  `.claude/hooks`, `.codex/`, `.mcp.json`.
+
+Not on the list (decided, documented): `git reset --hard`, `git checkout
+-- .`, `git stash drop` (discard uncommitted work inside the folder), local
+history rewrites (`rebase`, `commit --amend`; recoverable from the reflog
+until pushed).
+
+### 3. Default hosts (`PermissionRules.defaultHosts`)
+
+npm (`registry.npmjs.org`, `registry.yarnpkg.com`, `repo.yarnpkg.com`,
+`nodejs.org`), `jsr.io`, `deno.land`, PyPI (`pypi.org`,
+`files.pythonhosted.org`), crates.io (`crates.io`, `index.crates.io`,
+`static.crates.io`, `static.rust-lang.org`), Go (`proxy.golang.org`,
+`sum.golang.org`), RubyGems, Maven Central, Gradle plugins, Packagist,
+pub.dev, Hex, Swift (`swiftpackageindex.com`, `download.swift.org`),
+CocoaPods CDN, Homebrew (`formulae.brew.sh`), and code hosts
+`github.com`, `codeload.github.com`, `*.githubusercontent.com`,
+`gitlab.com`, `bitbucket.org`. Deliberately **not** `api.github.com` (with
+a token it can create gists and issues). Anything else is blocked by the
+sandbox's proxy (`strictAllowlist`) and becomes one card per host; Always
+& Retry remembers the host for that agent in that folder.
+
+## How it works
+
+### Claude Code
+
+With the sandbox on and "Only risky actions", a run gets
+(`ClaudeCodeRunner.arguments`, `AgentScripting.claudeSettings`):
+
+- `--permission-mode default` (not `acceptEdits`) and
+  `sandbox.autoAllowBashIfSandboxed: false`, so every file change and every
+  non-read-only command reaches Catalog's `approve` handler, which allows
+  all but the risky ones (`PermissionRules.decide`). Verified with haiku:
+  under `acceptEdits` Claude Code approved `rm -rf Renders`, `mkdir`, `touch`
+  and `rm` itself without asking anyone, so the large-delete rule could
+  never fire; in `default` mode they reach the handler and read-only
+  commands (`cat`, `grep`) still don't.
+- The sandbox as before (`enabled`, `failIfUnavailable`,
+  `allowUnsandboxedCommands: false`), with `network.allowedDomains` = the
+  default hosts + the user's grants, `strictAllowlist: true`, and
+  `filesystem.denyRead` = the private places + Catalog's permission store
+  (`allowRead` puts back Go/pip/Poetry settings in Application Support and
+  folders the user granted). Claude Code's own write protection also keeps
+  `.git/hooks`, `.git/config` and settings files read-only to scripts.
+- A run that isn't sandboxed (the user turned the sandbox off) falls back
+  to the strict analysis: every command that reaches Catalog asks.
+
+At "Anything outside reading and editing files" runs keep `acceptEdits`
+and `autoAllowBashIfSandboxed: true` (PR #80) and every request is a card.
+
+### Codex
+
+`codex exec` never asks (`approval_policy="never"`); its workspace-write
+sandbox keeps writes in the folder and scratch, with the network off (it
+can't allow single hosts, so the default hosts don't apply: an install
+shows one "Wants to reach registry.npmjs.org" card, and allowing it turns
+the network on for that chat's Codex turns). Its blocked cards follow the
+policy: only writes outside and hosts surface.
+
+### Blocked cards (`PermissionRules.blocked(…, scope:)`)
+
+Detected in the event streams as before (`<sandbox_violations>`, `deny
+network-outbound`, "operation not permitted", "Read-only file system",
+DNS failures), then filtered: a host (Allow & Retry / Always & Retry /
+Dismiss), a write outside, or a read of a private place surface; these
+stay silent: a failed read probe (`ls ~/Library/Mail`), the sandbox's own
+protection inside the folder (`git init` on `.git`), the system's temporary
+and system folders, the permission store, `localhost`, and an allowed host
+that simply failed. Each subject shows once per chat.
+
+### Claude API (in process)
+
+`AgentToolAccess` uses the same `decide`: reading outside is silent unless
+it's a private place; writing outside asks.
+
+### Settings and migration
+
+Settings → assistant → **ask before** (`AgentScripting.level`, key
+`AgentAskLevel`): "Only risky actions (default)" or "Anything outside
+reading and editing files", with a note saying what each means. The old
+"Let the agent run scripts inside the workspace" checkbox is folded in: its
+key (`AgentScriptsInWorkspace`) still turns the sandbox on or off, untouched
+means on; someone who turned it off keeps it off, and Settings then says
+agents ask before most commands and offers **Turn On the Sandbox**.
+
+## What an agent can now do without asking (that it couldn't under PR #80)
+
+- Run any shell command or script inside the folder, including compound
+  commands, loops, `python3`/`node` scripts, `sh script.sh`, `make`, test
+  runners, `git add/commit/branch/rebase/reset`, and plain `git push`.
+- Delete inside the folder short of the catastrophic list: build folders,
+  a few files, up to 499 files when that's under half the folder.
+- Reach the default hosts from the shell: install packages, clone and pull
+  from GitHub/GitLab/Bitbucket, and push (with credentials the sandboxed
+  shell can reach, see below).
+- Read anywhere outside that isn't on the private list.
+- Use tools of MCP servers the user added in Settings (previously a card
+  only if Claude Code asked).
+
+## Residual risks (not hidden)
+
+- **Prompt injection → exfiltration.** Fetched web pages (WebFetch, still
+  pre-approved for any host), files and package READMEs can carry
+  instructions. An agent so steered can send what it can read: through
+  WebFetch to any URL (query strings), or from the shell to an allowed host
+  where it has write access (a `git push` to a repository the user can
+  write; GitHub credentials from the macOS Keychain may be reachable by
+  `git credential` inside the sandbox — not verified either way). The
+  private-places list narrows what it can read; it isn't a guarantee
+  (secrets in project folders, `.env` files and other folders outside it are
+  readable).
+- **Destruction inside the folder that analysis can't see**: a script
+  (`python3 wipe.py`, `node x.js`) or an unusual shell spelling can delete
+  or rewrite the folder's files without a card. The sandbox only keeps it
+  inside the folder and scratch. `git reset --hard` and similar discard
+  uncommitted work silently. Keep work committed and backed up.
+- **`git push`** to the default code hosts runs without a card (only
+  force-pushes and remote deletes ask).
+- **Supply chain**: installs from the registries run install scripts inside
+  the sandbox (contained to the folder, scratch and the allowed hosts).
+- **System services**: Seatbelt doesn't stop every Mach service; the
+  programs known to act outside the sandbox ask, but a script calling the
+  same services directly isn't analysed (not verified with real escapes —
+  deliberately not attempted on this Mac).
+- **Codex** can't be intercepted: it deletes inside its folder without a
+  card, and reads aren't restricted by its sandbox (as before).
+- Counting files for the large-delete rule follows what's on disk when the
+  command is asked about; a command that creates and then deletes is judged
+  on the state before it runs.
 
 ## Pieces
 
 | File | What |
 |---|---|
-| `Agent/AgentPermissionRules.swift` | Pure rules (Foundation only, tested alone): request cards, "Always allow" suggestions, rule matching, shell command analysis, Claude Code's reply JSON, blocked-output detection. |
-| `Agent/AgentPermissions.swift` | `AgentPermissionStore` (remembered rules), `AgentPermissionBroker` (waiting cards, Dock badge), `AgentPermissionRun` (one run's MCP endpoint: `approve` + `request_access`), `AgentToolAccess` (Claude API tools), test-mode scripting. |
-| `Agent/AgentPermissionViews.swift` | `PermissionCard`, the rules lists (agent Get Info, Settings → Agent Permissions…). |
+| `Agent/AgentPermissionRules.swift` | Pure rules (Foundation only, tested alone): cards, "Always allow" suggestions and matching, the policy (`PermissionLevel`, `PermissionScope`, `decide`, `danger`, the shell analyser, lists), Claude Code's reply JSON, blocked-output detection and filtering. |
+| `Agent/AgentPermissions.swift` | `AgentPermissionStore` (remembered rules), `AgentPermissionBroker` (waiting cards, Dock badge), `AgentPermissionRun` (one run's endpoint: `approve` + `request_access`, its `scope` and `launch`), `AgentToolAccess` (Claude API tools), test-mode scripting. |
+| `Agent/AgentScripting.swift` | The sandbox: level and sandbox settings, Claude Code's `--settings`, Codex's overrides, the system prompt's note. |
+| `Agent/AgentPermissionViews.swift` | `PermissionCard` (compact: one line of what and why, Details disclosure with the exact command/path, the whole request and the Always rule; buttons), the rules lists. |
 
-## Claude Code: `--permission-prompt-tool`
+## Claude Code's permission prompt tool (unchanged contract)
 
 Every Claude Code run gets a permission endpoint on the app's loopback MCP
 server (`/mcp/permissions-<uuid>`, 127.0.0.1 only, the per-launch bearer
-token in the environment as for the other window tools, so the handler is
-only callable with that token) and:
-
-```
---mcp-config {…"catalog-permissions": {"type":"http","url":…,"headers":{"Authorization":"${CATALOG_MCP_n_H0}"}}}
---permission-prompt-tool mcp__catalog-permissions__approve
---allowedTools …,mcp__catalog-permissions__request_access   (not the whole server)
-```
-
-Contract, verified against the installed `claude` 2.1.330 with a probe
-server and then with the app (see "Verified" below), and matching the docs'
-"Permission prompt tool returned an invalid result" entry:
-
-- Request (`tools/call` arguments): `{"tool_name": "Bash", "input": {…the tool's input…}, "tool_use_id": "toolu_…"}`.
-- Answer: one text block, no `structuredContent`, holding
-  `{"behavior":"allow"}` (no `updatedInput` needed since 2.1.207; we never
-  change the input) or `{"behavior":"deny","message":"…"}`. The run
-  continues after a deny; the model sees the message (with the user's note).
-- `updatedPermissions: [{"type":"addDirectories","directories":[folder],"destination":"session"}]`
-  on an allow adds a folder for the rest of the session: later Read, Edit
-  and Write there don't ask again (verified: one card, then three file
-  operations in that folder ran). It does **not** widen the Bash sandbox
-  (verified: a sandboxed `echo > folder/file` still failed "operation not
-  permitted" after it).
-- The CLI waits for the answer with no timeout of its own: cards never time
-  out. Stopping the run (Stop, a new message that interrupts it, closing the
-  chat) ends the CLI and answers every card it was waiting on as denied
-  ("Stopped").
-- The model can see `approve` as a tool. If it calls it, Claude Code asks
-  `approve` about itself, and the handler always denies that.
-
-What reaches the handler: commands the sandbox can't auto-approve (compound
-or unanalysable ones, e.g. `for f in …; do … > "$f"`; every non-read-only
-command when scripting is off), file tools outside the working directories,
-MCP tools not pre-approved, and so on. What doesn't: things the sandbox
-refuses at run time (a write outside, a host not on the allowlist), which
-show up as tool errors; those become **blocked cards** (below).
+token in the environment) and `--permission-prompt-tool
+mcp__catalog-permissions__approve`, `--allowedTools
+…,mcp__catalog-permissions__request_access`. Request: `{"tool_name",
+"input", "tool_use_id"}`; answer: one text block holding
+`{"behavior":"allow"}` (with `updatedPermissions` `addDirectories` when a
+read-write folder grant covers a file tool's path) or
+`{"behavior":"deny","message":"…"}`. Cards never time out; stopping the run
+answers waiting cards "Stopped". The handler denies calls to itself.
+`addDirectories` doesn't widen the Bash sandbox; folder and host grants
+reach the shell from the next turn (`--add-dir`, `allowedDomains`).
 
 ## Cards
 
-A card shows what (title), the exact command/path/URL/input in a monospaced,
-selectable, wrapped box (never shortened; a long one scrolls in its box and
-says how many lines), why it needs approval (and the agent's own
-`description`), "Show request" for the whole input as JSON, and:
+Compact: icon, one line with what ("Wants to delete the Renders folder (214
+files)", "Wants to reach api.example.com", "Wants to change ~/.zshrc") and
+why, a **Details** disclosure with the exact command, path or URL (never
+shortened; a long one scrolls), the whole request when it says more, and
+the Always rule spelled out; then **Allow Once** (Allow in Chat /
+Allow & Retry), **Always Allow** (Always & Retry) when a narrow rule exists,
+and **Deny…** with an optional note (Dismiss for blocked cards). Queueing,
+the raised hand in the chat list, unread marking, the Dock badge and bounce,
+saving with the chat, and the answered outcome are as before.
 
-- **Allow once** (for `request_access`: **Allow in Chat**).
-- **Always allow**, when a narrow rule exists (the rule is spelled out under
-  the buttons).
-- **Deny…** with an optional note sent back to the agent.
+## "Always allow" rules (unchanged)
 
-Cards queue in the transcript in arrival order; each run waits only for its
-own. They work wherever `AgentPanel` is (the docked and floating assistant,
-the video editor's panel) and in group chats (the card sits in the asking
-agent's run, under its name). While a card waits: the chat list shows a
-raised hand instead of the spinner, the chat is marked unread if it isn't
-on screen, the Dock icon shows the number of waiting cards, and if Catalog
-is in the background the Dock icon bounces once (`informationalRequest`).
-
-Answered cards keep their outcome ("Allowed once", "Always allowed: …",
-"Denied · “note”", "Stopped") and are saved with the chat (`permission` on
-`ChatRecord.Item`).
-
-## "Always allow" rules
-
-Granularity (`PermissionRules.suggestion`):
-
-- **Bash**: a prefix of whole words: the program, or program + subcommand
-  for `git`, `npm`, `cargo`, `make`, `docker`, `gh`… (`git status`, not
-  `git`). Matching only accepts a single *simple* command: any unquoted
-  `; & | < > ( ) $ \` { } * ? [ ] ~ ! #`, newline, a leading `VAR=` or a
-  `$`/backtick inside double quotes makes it not match, so
-  `git status && rm -rf ~`, `git status; rm …`, `git status | sh`,
-  `git status $(…)` all get their own card. No Always is offered for
-  compound commands, interpreters and programs that run other programs or
-  destroy things (`sh`, `python3`, `node`, `env`, `xargs`, `sudo`, `find`,
-  `rm`, `curl`, `ssh`, `osascript`…), or `git -c …`.
-- **WebFetch**: the exact host (`example.com` doesn't cover `evil.example.com`
-  or `example.com.evil.org`).
-- **Files**: the file's folder, read or read-write (symlinks resolved, so a
-  link inside can't lead out; `/` and top-level folders are never offered).
-- **Other tools** (MCP tools…): the tool by name. Never for Bash, file tools
-  or WebFetch.
-
-Rules are stored per **working directory** (the workspace for agents) and
-per agent (or `assistant`), in
-`Application Support/Catalog/AgentPermissions/<hash>.json` (a temporary
-folder in test mode). **Not** in the workspace's `agent-memories/<name>/`
-folder, where profiles and memories live, because agents write their own
-folders with their normal file tools: an agent could grant itself access.
-Never in `~/.claude` or `~/.codex`. They're listed, each with Revoke, in
-the agent's Get Info sheet ("Always allowed") and in Settings → Agent
-Permissions… (every folder and agent).
-
-Matching is Catalog's: a remembered rule answers `approve` at once (no
-card); Claude Code's own rule matcher isn't involved.
+Bash: a whole-word prefix of a single simple command (`git status`, not
+`git`; operators, substitutions, globs, `VAR=` never match; no Always for
+interpreters and programs that run or destroy others). WebFetch and shell
+hosts: the exact host. Files: the folder, read or read-write (symlinks
+resolved; never `/` or a top-level folder; never Catalog's permission
+store). Other tools: by name. Stored per working directory and agent in
+`Application Support/Catalog/AgentPermissions/<hash>.json` (never in the
+workspace, `~/.claude` or `~/.codex`), listed with Revoke in the agent's
+Get Info and Settings → Agent Permissions….
 
 ## `request_access`
 
-On the same endpoint (Claude Code and Codex reach it over MCP; the Claude
-API gets it as an in-process tool): `{path, access: read|read-write}` or
-`{domain}`, with a required `reason`. The user answers on the same card
-(Allow in Chat / Always Allow / Deny…). The system prompt
-(`AgentPrompt.accessInstructions`) tells every run it exists and to ask
-rather than work around a denial. A grant "for this chat" lives on the
-thread (not saved); "Always" is a remembered rule. When it applies:
-
-| Backend | Folder | Domain |
-|---|---|---|
-| Claude Code | File tools at once (a read is allowed by the handler; a read-write grant adds the folder for the session via `updatedPermissions`). The sandboxed shell from the next turn (`--add-dir`). | WebFetch already reaches any host. The sandboxed shell from the next turn (`sandbox.network.allowedDomains` in `--settings`). |
-| Codex | Next turn: `--add-dir` (fresh) or `sandbox_workspace_write.writable_roots` (resume). | Next turn: `network_access=true` — Codex's sandbox can't allow one host, so this turns the network on for that chat's Codex turns (the card and the tool result say so). |
-| Claude API | At once (its file tools check the grant). | Nothing changes: it has no general network tool. |
-
-When a grant only works from the next turn, the tool result tells the
-agent to end its turn with one line, and Catalog starts the next turn
-automatically with a note saying what was granted (`AgentThread.followUp`,
-once per grant).
-
-## Blocked: never silent
-
-`codex exec` can't ask anyone (`approval_policy="never"`; there's no host
-callback in `exec` — `codex app-server`/`mcp-server` have approval
-requests, a possible later route). Claude Code's sandbox refuses at run
-time without asking. So these are detected in the event streams and shown as
-**blocked cards** ("Blocked: network access · api.example.com",
-"Blocked: writing outside the workspace · /path"), with **Allow & Retry**,
-**Always & Retry** and **Dismiss**. Allowing adds the grant and starts the
-thread's next turn with a note ("Earlier this was blocked: … The user
-allowed it; retry what failed."). Detected (`PermissionRules.blocked`):
-
-- Claude Code Bash tool errors with `<sandbox_violations>` (`deny
-  network-outbound host:port`, `deny file-write* /path`) or
-  `operation not permitted: /path`.
-- `permission_denials` in Claude Code's result that never reached a card
-  (rules or modes Claude Code applies itself).
-- Codex `command_execution` failures with "operation not permitted",
-  "Read-only file system", "Could not resolve host: X", DNS errors with a URL
-  in the command; and, since `codex exec --json` doesn't list every command
-  it runs (verified: a refused `echo > /outside/file` never appeared as an
-  item), "operation not permitted: /path" in its reply text.
-
-## In-process backends
-
-The Claude API's file tools (`AgentTools`) used to refuse any path outside
-the working directory; with a run's `AgentToolAccess` they ask on the same
-card (read for list/read/search/open, write for write/edit/create/move),
-honour remembered folder rules, and refuse on Deny. Apple Intelligence has
-no tools.
+Unchanged (a card; Allow in Chat / Always Allow / Deny…; folder or domain;
+applies at once or from the next turn per backend, which the tool result
+says), except that Catalog's permission store is refused outright.
 
 ## Tests
 
-- `make test`: `Support/PermissionTests` (the pure rules: shell analysis,
-  prefixes, operator safety, folder/domain/tool matching, symlink escape,
-  cards, reply JSON, blocked detection, decoding) and permission cases in
-  `Support/WorkspaceTests` (a card the run waits on, deny with note, a
-  waiting card denied when the run ends, a blocked card that survives the
-  turn and retries with the grant, Claude API tools asking, saved cards,
-  CLI arguments).
-- `make test-permission-mcp`: the real app in test mode, driven with curl as
-  Claude Code drives it (`Support/PermissionMCPTest`), with a scripted
-  approver through `<info>.cmd` (`allow`, `always`, `deny [note]`, `state`):
-  token required, exact card text, allow/deny/always, a remembered
-  `git status` not covering `git status && rm -rf ~/Documents`, two queued
-  requests, `request_access` then a write in that folder allowed with
-  `addDirectories`, the handler refusing itself, and the command lines.
-- Test flags: `--permission-auto allow|always|deny` (test mode) answers every
-  card 0.4 s after it shows; `--permission-mcp-info <file>` writes a
-  permission endpoint for the current chat and the `claude`/`codex`
-  arguments a run would use. `.build/tests/permission-mcp-test --serve N
-  [--auto allow|deny]` keeps an instance up for a real `claude` run from
-  the shell with those arguments.
+- `make test`: `Support/PermissionTests` — the pure rules plus the policy
+  table: 35 commands that must run without a card (loops, scripts, cleanup,
+  `curl … | sh`, `echo >> ~/.zshrc`, `cd .. && rm -rf x`, heredocs with
+  `rm -rf .` inside, a damaging script file), 40 that must ask (every
+  spelling of deleting the folder, `.git`, Renders (214 files), `find .
+  -delete`, `git clean -fdx`, force-pushes, sudo, osascript/open/defaults,
+  `bash -c`/`eval`/`$(…)` wrappers, unknown targets), reads and writes
+  (other projects, system headers, `~/.ssh/id_rsa` directly and through a
+  symlink, Keychains, the permission store, `.git/hooks`), MCP servers,
+  default hosts, blocked-output filtering. `Support/WorkspaceTests`: the
+  run's quiet decisions through `approve` (no cards for loops, scripts,
+  edits, outside reads; cards for `rm -rf "$PWD"` and an outside write),
+  the API tools, the command lines at both levels, the setting migration.
+- `make test-permission-mcp`: the real app in test mode driven with curl,
+  twice: at the default level (the command line; twelve quiet calls with no
+  card; then the risky ones) and at `--agent-ask everything` (PR #80's
+  checks).
+- `make test-agent-sandbox` (`Support/TableMCPTest/sandbox-proof.sh`, needs a
+  signed-in `claude`, a few cents on haiku): real runs with the command
+  line the app generates, the handler served by a test-mode app answering
+  every card "deny", and blocked cards counted by replaying each run's
+  output through the app's detector (`Support/PermissionMCPTest/Replay`):
+  exploring, a loop writing files, python and shell scripts, a git commit,
+  cleanup and an npm registry fetch: **zero cards**; a write outside and a
+  fetch to `example.com`: **exactly one card each**, nothing written or
+  fetched; a damaging script can't write outside or `$HOME`, reach the
+  network, or read the permission store; `rm -rf Renders` waits for its
+  card (denied, the folder survives); `dangerouslyDisableSandbox` doesn't
+  escape.
+- Test flags: `--agent-ask risky|everything` (test mode) sets the level;
+  `--permission-auto allow|always|deny` answers every card 0.4 s after it
+  shows; `--permission-mcp-info <file>` writes a permission endpoint for the
+  current chat and the `claude`/`codex` arguments a run would use (with
+  `level`, `scratch` and `store`); `.build/tests/permission-mcp-test --serve
+  N [--auto …] [--agent-ask …]` keeps an instance up for a real `claude` run.
 - Card snapshots without a model: `--transcript
   Support/PermissionMCPTest/cards.json --assistant-docked --snapshot
-  path.png` (entries with `"role": "permission"`, a `"permission"` object
-  and `"status": "running"|"done"|"failed"`).
-
-## Verified with real CLIs (from the shell, read-only use of the signed-in CLI)
-
-- Claude Code 2.1.330, haiku, with exactly the arguments the test-mode app
-  wrote (`--serve` with `--auto allow`): an unanalysable `for … > "$f.txt"`
-  loop came to the handler, was allowed, ran and created the files; the
-  agent called `request_access` for a folder outside (card, allowed), then
-  read a file there with no further card. With `--auto deny`: the loop and
-  an outside Read were denied with the note, nothing was written, and the
-  model reported the denials; `curl https://example.com` failed in the
-  sandbox with `deny network-outbound example.com:443`, which is the output
-  the blocked-card detector is tested on.
-- Codex 0.164.0 (`codex exec --json`, workspace-write, network off): the
-  DNS failure and the unlisted refused write described above.
-
-Not verified end to end: a blocked card and its retry from a real CLI run
-inside the app (the test HOME has no CLI sign-in, so app-launched runs
-can't reach a model; the stream parsing is covered by the detector tests
-on recorded output, and the retry by the scripted-runner tests); the Dock
-badge and bounce (test-mode instances have no Dock icon).
+  path.png` (`--theme dark` too).
