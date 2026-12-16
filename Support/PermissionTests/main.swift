@@ -329,6 +329,19 @@ check("blocked (policy): git's protected files inside the folder stay silent",
       PermissionRules.blocked(inOutput: "\(root.path)/.git: Operation not permitted", command: "git init -q .", scope: scope).isEmpty)
 check("blocked (policy): a failed read probe stays silent",
       PermissionRules.blocked(inOutput: "ls: \(otherProject.path)/x: Operation not permitted", command: "ls \(otherProject.path)/x", scope: scope).isEmpty)
+let violationsOnly = "<sandbox_violations>\ndeny network-outbound example.com:443 (host is not on the allow list)\n</sandbox_violations>"
+let piped = PermissionRules.blocked(inToolResult: violationsOnly, failed: false, command: "curl -s https://example.com | head -5", scope: scope)
+check("blocked (tool result): a command that exits 0 still reports its sandbox violations", piped.count == 1 && piped[0].subject == "example.com"
+      && piped[0].full.contains("curl -s https://example.com | head -5"))
+check("blocked (tool result): a successful result without violations is never read",
+      PermissionRules.blocked(inToolResult: "Could not resolve host: example.com (from a log file it printed)", failed: false,
+                              command: "cat build.log", scope: scope).isEmpty)
+let pyError = "Traceback (most recent call last):\nPermissionError: [Errno 1] Operation not permitted: '\(otherProject.path)/raised.txt'"
+check("blocked (policy): Python's quoted PermissionError is a write card",
+      PermissionRules.blocked(inToolResult: pyError, failed: true, command: "python3 -I raised.py", scope: scope).map(\.subject) == [otherProject.path])
+check("blocked (policy): Node's EPERM is a write card",
+      PermissionRules.blocked(inOutput: "Error: EPERM: operation not permitted, open '\(otherProject.path)/x.json'", command: "node w.js", scope: scope)
+        .map(\.subject) == [otherProject.path])
 check("blocked (policy): /tmp stays silent",
       PermissionRules.blocked(inOutput: "operation not permitted: /tmp/x.txt", command: "echo > /tmp/x.txt", scope: scope).isEmpty)
 let keyBlocked = PermissionRules.blocked(inOutput: "cat: \(home.path)/.ssh/id_rsa: Operation not permitted", command: "cat ~/.ssh/id_rsa", scope: scope)

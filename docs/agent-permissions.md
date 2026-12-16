@@ -137,6 +137,18 @@ protection inside the folder (`git init` on `.git`), the system's temporary
 and system folders, the permission store, `localhost`, and an allowed host
 that simply failed. Each subject shows once per chat.
 
+Every Claude Code Bash result is read, not only failed ones
+(`PermissionRules.blocked(inToolResult:failed:…)`): a command can exit 0
+and still have been stopped, e.g. `curl -s https://host | head` (the pipe's
+exit status is `head`'s). Claude Code appends `<sandbox_violations>` to
+such a result even then, so a successful result is read for that block
+only (never for other text it printed). Verified live: before this, the
+case above raised no card at all in a real two-agent run. Refused writes
+also come back as Python's `PermissionError: … Operation not permitted:
+'/path'` and Node's `EPERM: …, open '/path'`; Claude Code reports no
+violations block for file writes, so a script that catches its own error
+and exits 0 stays silent (the agent still sees the message).
+
 ### Claude API (in process)
 
 `AgentToolAccess` uses the same `decide`: reading outside is silent unless
@@ -265,7 +277,13 @@ says), except that Catalog's permission store is refused outright.
   default hosts, blocked-output filtering. `Support/WorkspaceTests`: the
   run's quiet decisions through `approve` (no cards for loops, scripts,
   edits, outside reads; cards for `rm -rf "$PWD"` and an outside write),
-  the API tools, the command lines at both levels, the setting migration.
+  the API tools, the command lines at both levels, the setting migration;
+  and the live stream shapes (a sandboxed `curl … | head` exiting 0 with
+  `<sandbox_violations>`, a Python `PermissionError`) fed through a real
+  `CLIProcess` (`/bin/cat` of the recorded lines, its dispatch line
+  reader, chunked lines), `ClaudeCodeRunner.consume`, then the
+  conversation: one card per subject, and Allow & Retry retrying with the
+  host.
 - `make test-permission-mcp`: the real app in test mode driven with curl,
   twice: at the default level (the command line; twelve quiet calls with no
   card; then the risky ones) and at `--agent-ask everything` (PR #80's
@@ -281,7 +299,13 @@ says), except that Catalog's permission store is refused outright.
   fetched; a damaging script can't write outside or `$HOME`, reach the
   network, or read the permission store; `rm -rf Renders` waits for its
   card (denied, the folder survives); `dangerouslyDisableSandbox` doesn't
-  escape.
+  escape. The replay alone missed that a blocked command can exit 0; the
+  fix was found and checked with a live run inside a test-mode app
+  (a two-agent chat, `curl -s https://example.com | head -5`: one "Wants
+  to reach example.com" card in that agent's place, Allow & Retry, and the
+  retry fetched the page). Such live runs need a signed-in `claude` on the
+  app's PATH; the test HOME has none, so they use a wrapper that's never
+  committed.
 - Test flags: `--agent-ask risky|everything` (test mode) sets the level;
   `--permission-auto allow|always|deny` answers every card 0.4 s after it
   shows; `--permission-mcp-info <file>` writes a permission endpoint for the

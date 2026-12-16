@@ -3508,6 +3508,104 @@ MainActor.assumeIsolated {
           && codexResume.contains("sandbox_workspace_write.network_access=true"))
 }
 
+// MARK: - Blocked cards from a live Claude Code stream (docs/agent-permissions.md)
+
+// The event shapes a real `claude -p --output-format stream-json` run printed
+// (claude 2.1.330, haiku; paths replaced): a sandboxed `curl … | head` that
+// still exits 0 but carries <sandbox_violations>, and a Python script whose
+// refused write raises a quoted PermissionError. Fed through the app's own
+// path: a real CLIProcess (its dispatch line reader), ClaudeCodeRunner.consume,
+// then the conversation's cards and the retry.
+MainActor.assumeIsolated {
+    func settle(_ seconds: Double = 3, until condition: () -> Bool) {
+        let deadline = Date().addingTimeInterval(seconds)
+        repeat { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) } while !condition() && Date() < deadline
+    }
+    let folder = fixture.appendingPathComponent("Blocked Stream")
+    let outsideDir = fixture.appendingPathComponent("Blocked Outside")
+    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    try? FileManager.default.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+    func json(_ object: [String: Any]) -> String {
+        String(decoding: (try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes])) ?? Data(), as: UTF8.self)
+    }
+    func toolUse(_ id: String, _ command: String) -> String {
+        json(["type": "assistant", "message": ["id": "msg_\(id)", "content": [["type": "tool_use", "id": id, "name": "Bash",
+                                                                                 "input": ["command": command, "description": "Fetch the page"]]]]])
+    }
+    func toolResult(_ id: String, _ content: String, error: Bool) -> String {
+        json(["type": "user", "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": id, "content": content, "is_error": error]]],
+              "tool_result_meta": [["id": id, "remedy": ["kind": "sandbox_violation"], "permission_decision": ["decision": "accept", "source": "config"]]]])
+    }
+    let pythonError = "Exit code 1\nTraceback (most recent call last):\n  File \"raised.py\", line 1, in <module>\n    open(\"\(outsideDir.path)/raised.txt\",\"w\").write(\"x\")\nPermissionError: [Errno 1] Operation not permitted: '\(outsideDir.path)/raised.txt'"
+    let lines = [
+        json(["type": "system", "subtype": "init", "session_id": "s-live", "mcp_servers": []]),
+        toolUse("toolu_net", "curl -s https://example.com | head -5"),
+        toolResult("toolu_net", "<sandbox_violations>\ndeny network-outbound example.com:443 (host is not on the allow list)\n</sandbox_violations>", error: false),
+        toolUse("toolu_py", "python3 -I raised.py"),
+        toolResult("toolu_py", pythonError, error: true),
+        toolUse("toolu_ok", "ls -la | head -3"),
+        toolResult("toolu_ok", "total 8\ndrwxr-xr-x  3 user  staff  96 Dec 16 01:14 .", error: false),
+        toolUse("toolu_npm", "curl -s https://registry.npmjs.org/left-pad | head -c 40"),
+        toolResult("toolu_npm", "{\"_id\":\"left-pad\",\"_rev\":\"…\"}", error: false),
+        json(["type": "result", "subtype": "success", "is_error": false, "session_id": "s-live", "result": "done"]),
+    ]
+    let log = fixture.appendingPathComponent("live-stream.jsonl")
+    try? (lines.joined(separator: "\n") + "\n").write(to: log, atomically: true, encoding: .utf8)
+
+    // The line reader keeps lines whole however the bytes arrive (split mid-line and mid-character).
+    let splitter = CLIProcess.LineSplitter()
+    var split: [String] = []
+    let bytes = Array((lines.joined(separator: "\n") + "\né\n").utf8)
+    var offset = 0
+    for size in [1, 7, 300, 13, 2, 4096] where offset < bytes.count {
+        let end = min(bytes.count, offset + size)
+        split += splitter.append(Data(bytes[offset..<end]))
+        offset = end
+    }
+    if offset < bytes.count { split += splitter.append(Data(bytes[offset...])) }
+    if let last = splitter.finish() { split.append(last) }
+    check("live stream: the line reader keeps chunked lines whole", split == lines + ["é"])
+
+    let scope = PermissionScope(root: folder, scratch: nil, sandboxed: true, level: .risky, hosts: PermissionRules.defaultHosts)
+    var events: [AgentStreamEvent] = []
+    var finished = false
+    let process = CLIProcess(URL(fileURLWithPath: "/bin/cat"), [log.path], directory: folder, input: nil)
+    Task { @MainActor in
+        _ = try? await ClaudeCodeRunner.consume(try process.lines(), directory: folder, names: [:], scope: scope) { events.append($0) }
+        finished = true
+    }
+    settle(10) { finished }
+    let blocked = events.compactMap { event -> PermissionAsk? in if case .blocked(let ask) = event { ask } else { nil } }
+    check("live stream: a sandboxed `curl … | head` that exits 0 still raises one network card",
+          blocked.filter { $0.tool == "domain" }.map(\.subject) == ["example.com"]
+          && blocked.first { $0.tool == "domain" }?.title == "Wants to reach example.com"
+          && blocked.first { $0.tool == "domain" }?.suggestion == PermissionRule(kind: .domain, value: "example.com"))
+    check("live stream: a script's quoted PermissionError raises one write card for its folder",
+          blocked.filter { $0.tool == "folder" }.map(\.subject) == [outsideDir.standardizedFileURL.path])
+    check("live stream: an allowed host and an ordinary result raise nothing", blocked.count == 2)
+
+    // Through the conversation: one card per subject (repeats fold), and allowing retries with the host.
+    let runner = ScriptedRunner()
+    let chat = AgentConversation(backend: .claudeCode(model: "haiku"))
+    chat.runner = runner
+    chat.send("Fetch example.com", context: AgentContext(kind: .home, title: "Home", workingDirectory: folder))
+    settle { runner.turns.count == 1 }
+    guard let turn = runner.turns.first else { check("live stream: the run started", false); return }
+    for ask in blocked + blocked { turn.push(.event(.blocked(ask))) }
+    turn.push(.finish)
+    settle { !chat.isResponding }
+    let cards = chat.items.filter { $0.kind == .permission && $0.permission?.kind == .blocked }
+    check("live stream: exactly one card per blocked subject, waiting after the turn",
+          cards.count == 2 && cards.allSatisfy { $0.status == .running })
+    if let network = cards.first(where: { $0.permission?.tool == "domain" }) { chat.resolvePermission(network.id, .allowOnce) }
+    settle { runner.turns.count == 2 }
+    check("live stream: Allow & Retry runs the turn again with the host allowed",
+          runner.turns.count == 2 && runner.turns[1].request.permissions?.domains.contains("example.com") == true
+          && runner.turns[1].request.prompt.contains("retry what failed"))
+    runner.turns.last?.push(.finish)
+    settle { !chat.isResponding }
+}
+
 // MARK: - Local mode and workspaces (docs/workspaces.md)
 
 try MainActor.assumeIsolated {

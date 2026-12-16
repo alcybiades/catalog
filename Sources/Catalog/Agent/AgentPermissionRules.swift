@@ -444,7 +444,10 @@ enum PermissionRules {
         if scope != nil {
             for path in matches(#"deny file-read[^ ]* (/[^\n\r"'`]+)"#, in: text) { paths.append((path, false)) }
         }
-        for pattern in [#"[Oo]peration not permitted: (/[^\n\r"'`]+)"#, #"(/[^\n\r:"'`]+): [Oo]peration not permitted"#] {
+        // Shells and tools print the path bare; Python and Node quote it
+        // (`PermissionError: [Errno 1] Operation not permitted: '/path'`, `EPERM: …, open '/path'`).
+        for pattern in [#"[Oo]peration not permitted: (/[^\n\r"'`]+)"#, #"(/[^\n\r:"'`]+): [Oo]peration not permitted"#,
+                        #"[Oo]peration not permitted: ['"](/[^'"\n\r]+)['"]"#, #"EPERM: operation not permitted, \w+ '(/[^'\n\r]+)'"#] {
             for path in matches(pattern, in: text) { paths.append((path, nil)) }
         }
         for (path, evidence) in paths {
@@ -486,6 +489,22 @@ enum PermissionRules {
                 return nil
             }
             if ask.full == output, let command { ask.full = "Command:\n\(command)\n\nOutput:\n\(output)" }
+            return ask
+        }
+    }
+
+    /// The blocked cards in one Claude Code Bash result. A failed command's
+    /// whole output is read; a command that still exited 0 is read only for
+    /// the `<sandbox_violations>` block Claude Code appends, which it does
+    /// even then: `curl -s https://host | head` and a script that catches its
+    /// own PermissionError both exit 0 (verified with claude 2.1.330).
+    static func blocked(inToolResult output: String, failed: Bool, command: String?, scope: PermissionScope?) -> [PermissionAsk] {
+        if failed { return blocked(inOutput: output, command: command, scope: scope) }
+        guard let start = output.range(of: "<sandbox_violations>"),
+              let end = output.range(of: "</sandbox_violations>", range: start.upperBound..<output.endIndex) else { return [] }
+        return blocked(inOutput: String(output[start.lowerBound..<end.upperBound]), command: command, scope: scope).map { ask in
+            var ask = ask
+            ask.full = command.map { "Command:\n\($0)\n\nOutput:\n\(output)" } ?? output
             return ask
         }
     }

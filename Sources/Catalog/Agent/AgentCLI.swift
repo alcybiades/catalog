@@ -77,145 +77,10 @@ enum ClaudeCodeRunner {
         // An API key in the environment would bill the API instead of the subscription.
         let process = CLIProcess(claude, arguments, directory: directory, input: prompt, removing: ["ANTHROPIC_API_KEY"],
                                  adding: environment)
-        let names = mcp.displayNames
-        var tools: [String: (name: String, input: [String: Any])] = [:]
-        var streamedMessages = Set<String>()
-        var currentMessage = ""
-        var thinking = ""
-        /// Tool inputs as they stream, by content block: for early headlines.
-        var partialInputs: [Int: (id: String, name: String, json: String, sent: [String: Any])] = [:]
-        var gotResult = false
+        let gotResult: Bool
         do {
-            for try await line in try process.lines() {
-                try Task.checkCancellation()
-                guard let data = line.data(using: .utf8),
-                      let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
-                // Subagents' own traffic stays out of the transcript.
-                if event["parent_tool_use_id"] is String { continue }
-                switch event["type"] as? String {
-                case "system":
-                    if let id = event["session_id"] as? String, event["subtype"] as? String == "init" {
-                        await onEvent(.session(id))
-                        let servers = event["mcp_servers"] as? [[String: Any]] ?? []
-                        let states = Dictionary(servers.compactMap { server -> (String, String)? in
-                            guard let name = server["name"] as? String, let status = server["status"] as? String else { return nil }
-                            return (name, status)
-                        }, uniquingKeysWith: { first, _ in first })
-                        if !states.isEmpty { await onEvent(.mcpStatus(states)) }
-                    }
-                case "stream_event":
-                    guard let inner = event["event"] as? [String: Any] else { continue }
-                    switch inner["type"] as? String {
-                    case "message_start":
-                        currentMessage = (inner["message"] as? [String: Any])?["id"] as? String ?? UUID().uuidString
-                    case "content_block_start":
-                        let block = inner["content_block"] as? [String: Any] ?? [:]
-                        let index = inner["index"] as? Int ?? 0
-                        if block["type"] as? String == "tool_use", let id = block["id"] as? String, let name = block["name"] as? String {
-                            tools[id] = (name, [:])
-                            partialInputs[index] = (id, name, "", [:])
-                            await onEvent(.toolStarted(key: id, label: ClaudeCodeTools.label(name, [:], directory: directory, mcpNames: names)))
-                            await onEvent(.toolCall(key: id, name: name, input: [:]))
-                        } else if block["type"] as? String == "thinking" {
-                            thinking = ""
-                        } else if block["type"] as? String == "text" {
-                            streamedMessages.insert(currentMessage)
-                            _ = index
-                        }
-                    case "content_block_delta":
-                        let delta = inner["delta"] as? [String: Any] ?? [:]
-                        if delta["type"] as? String == "text_delta", let text = delta["text"] as? String {
-                            await onEvent(.text(key: "\(currentMessage)-\(inner["index"] as? Int ?? 0)", delta: text))
-                        } else if delta["type"] as? String == "thinking_delta", let text = delta["thinking"] as? String {
-                            thinking += text
-                            await onEvent(.reasoning(thinking))
-                        } else if delta["type"] as? String == "input_json_delta", let json = delta["partial_json"] as? String,
-                                  let index = inner["index"] as? Int, var partial = partialInputs[index] {
-                            // The file or description arrives before the whole input: the headline can name it now.
-                            partial.json += json
-                            let fields = ClaudeCodeTools.headlineFields(inPartialJSON: partial.json)
-                            if fields.count > partial.sent.count {
-                                partial.sent = fields
-                                await onEvent(.toolCall(key: partial.id, name: partial.name, input: fields))
-                            }
-                            partialInputs[index] = partial
-                        }
-                    default:
-                        break
-                    }
-                case "assistant":
-                    // Complete messages: tool inputs, and text if it wasn't streamed.
-                    guard let message = event["message"] as? [String: Any],
-                          let content = message["content"] as? [[String: Any]] else { continue }
-                    let messageID = message["id"] as? String ?? UUID().uuidString
-                    for (index, block) in content.enumerated() {
-                        switch block["type"] as? String {
-                        case "tool_use":
-                            guard let id = block["id"] as? String, let name = block["name"] as? String else { continue }
-                            let input = block["input"] as? [String: Any] ?? [:]
-                            if tools[id] == nil { await onEvent(.toolStarted(key: id, label: ClaudeCodeTools.label(name, input, directory: directory, mcpNames: names))) }
-                            tools[id] = (name, input)
-                            await onEvent(.toolCall(key: id, name: name, input: input))
-                            // The input is complete before the tool runs.
-                            if ["Write", "Edit", "MultiEdit"].contains(name), let file = ClaudeCodeTools.file(name, input, directory: directory) {
-                                await onEvent(.willModify(file))
-                            }
-                            await onEvent(.toolUpdated(key: id, label: ClaudeCodeTools.label(name, input, directory: directory, mcpNames: names),
-                                                       url: ClaudeCodeTools.file(name, input, directory: directory)))
-                        case "text":
-                            if !streamedMessages.contains(messageID), let text = block["text"] as? String {
-                                await onEvent(.fullText(key: "\(messageID)-\(index)", text: text))
-                            }
-                        default:
-                            break
-                        }
-                    }
-                case "user":
-                    guard let content = (event["message"] as? [String: Any])?["content"] as? [[String: Any]] else { continue }
-                    for block in content where block["type"] as? String == "tool_result" {
-                        guard let id = block["tool_use_id"] as? String else { continue }
-                        let name = tools[id]?.name ?? ""
-                        let failed = block["is_error"] as? Bool == true
-                        // A command the sandbox stopped: offer to allow it and retry.
-                        if failed, name == "Bash" {
-                            let command = tools[id]?.input["command"] as? String
-                            for ask in PermissionRules.blocked(inOutput: AgentPermissionText.text(block["content"]), command: command,
-                                                               scope: permissions?.scope) {
-                                await onEvent(.blocked(ask))
-                            }
-                        }
-                        if name.hasPrefix("mcp__\(NoteTableTools.serverKey)__"), !failed,
-                           let summary = NoteTableTools.summary(fromResultContent: block["content"]) {
-                            await onEvent(.toolUpdated(key: id, label: summary, url: nil))
-                        }
-                        if !failed, name.hasPrefix("mcp__") {
-                            // Window tools show only the frames they return, not paths in their JSON.
-                            let content = AgentWindowTools.isWindowTool(name: name)
-                                ? AgentWindowTools.transcriptContent(block["content"]) : block["content"]
-                            let media = AgentMediaParser.references(inToolResult: content, directory: directory,
-                                                                    cache: AgentMediaLoader.directory)
-                            if !media.isEmpty { await onEvent(.toolMedia(key: id, media: media)) }
-                        }
-                        await onEvent(.toolFinished(key: id, failed: failed, changedFiles: ClaudeCodeTools.mayChangeFiles(name)))
-                    }
-                case "result":
-                    gotResult = true
-                    if let id = event["session_id"] as? String { await onEvent(.session(id)) }
-                    // Denials that never reached a card (a rule or mode Claude Code
-                    // applies itself) are still shown: never silent.
-                    let asked = await answered()
-                    for denial in event["permission_denials"] as? [[String: Any]] ?? [] {
-                        guard let tool = denial["tool_name"] as? String, !asked.contains(denial["tool_use_id"] as? String ?? "") else { continue }
-                        await onEvent(.blocked(PermissionRules.denied(tool: tool, input: denial["tool_input"] as? [String: Any] ?? [:], root: directory)))
-                    }
-                    if event["is_error"] as? Bool == true || (event["subtype"] as? String ?? "success") != "success" {
-                        let message = event["result"] as? String ?? (event["errors"] as? [String])?.joined(separator: "\n")
-                        await onEvent(.failure(message ?? "Claude Code stopped with an error."))
-                    }
-                default:
-                    break
-                }
-            }
+            gotResult = try await consume(try process.lines(), directory: directory, names: mcp.displayNames,
+                                          scope: permissions?.scope, answered: answered, onEvent: onEvent)
         } catch {
             process.terminate()
             throw error
@@ -224,6 +89,153 @@ enum ClaudeCodeRunner {
         if !gotResult, status != 0, !Task.isCancelled {
             throw AssistantError.api(Self.explain(process.errorOutput, status: status))
         }
+    }
+
+    /// Reads Claude Code's stream-json lines into transcript events; true
+    /// when a result arrived. Separate from `run` so tests can feed it the
+    /// lines a real run printed, through the same parsing.
+    static func consume<Lines: AsyncSequence>(_ lines: Lines, directory: URL, names: [String: String], scope: PermissionScope?,
+                                              answered: @MainActor () -> Set<String> = { [] },
+                                              onEvent: @MainActor (AgentStreamEvent) -> Void) async throws -> Bool where Lines.Element == String {
+        var tools: [String: (name: String, input: [String: Any])] = [:]
+        var streamedMessages = Set<String>()
+        var currentMessage = ""
+        var thinking = ""
+        /// Tool inputs as they stream, by content block: for early headlines.
+        var partialInputs: [Int: (id: String, name: String, json: String, sent: [String: Any])] = [:]
+        var gotResult = false
+        for try await line in lines {
+            try Task.checkCancellation()
+            guard let data = line.data(using: .utf8),
+                  let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+            // Subagents' own traffic stays out of the transcript.
+            if event["parent_tool_use_id"] is String { continue }
+            switch event["type"] as? String {
+            case "system":
+                if let id = event["session_id"] as? String, event["subtype"] as? String == "init" {
+                    await onEvent(.session(id))
+                    let servers = event["mcp_servers"] as? [[String: Any]] ?? []
+                    let states = Dictionary(servers.compactMap { server -> (String, String)? in
+                        guard let name = server["name"] as? String, let status = server["status"] as? String else { return nil }
+                        return (name, status)
+                    }, uniquingKeysWith: { first, _ in first })
+                    if !states.isEmpty { await onEvent(.mcpStatus(states)) }
+                }
+            case "stream_event":
+                guard let inner = event["event"] as? [String: Any] else { continue }
+                switch inner["type"] as? String {
+                case "message_start":
+                    currentMessage = (inner["message"] as? [String: Any])?["id"] as? String ?? UUID().uuidString
+                case "content_block_start":
+                    let block = inner["content_block"] as? [String: Any] ?? [:]
+                    let index = inner["index"] as? Int ?? 0
+                    if block["type"] as? String == "tool_use", let id = block["id"] as? String, let name = block["name"] as? String {
+                        tools[id] = (name, [:])
+                        partialInputs[index] = (id, name, "", [:])
+                        await onEvent(.toolStarted(key: id, label: ClaudeCodeTools.label(name, [:], directory: directory, mcpNames: names)))
+                        await onEvent(.toolCall(key: id, name: name, input: [:]))
+                    } else if block["type"] as? String == "thinking" {
+                        thinking = ""
+                    } else if block["type"] as? String == "text" {
+                        streamedMessages.insert(currentMessage)
+                        _ = index
+                    }
+                case "content_block_delta":
+                    let delta = inner["delta"] as? [String: Any] ?? [:]
+                    if delta["type"] as? String == "text_delta", let text = delta["text"] as? String {
+                        await onEvent(.text(key: "\(currentMessage)-\(inner["index"] as? Int ?? 0)", delta: text))
+                    } else if delta["type"] as? String == "thinking_delta", let text = delta["thinking"] as? String {
+                        thinking += text
+                        await onEvent(.reasoning(thinking))
+                    } else if delta["type"] as? String == "input_json_delta", let json = delta["partial_json"] as? String,
+                              let index = inner["index"] as? Int, var partial = partialInputs[index] {
+                        // The file or description arrives before the whole input: the headline can name it now.
+                        partial.json += json
+                        let fields = ClaudeCodeTools.headlineFields(inPartialJSON: partial.json)
+                        if fields.count > partial.sent.count {
+                            partial.sent = fields
+                            await onEvent(.toolCall(key: partial.id, name: partial.name, input: fields))
+                        }
+                        partialInputs[index] = partial
+                    }
+                default:
+                    break
+                }
+            case "assistant":
+                // Complete messages: tool inputs, and text if it wasn't streamed.
+                guard let message = event["message"] as? [String: Any],
+                      let content = message["content"] as? [[String: Any]] else { continue }
+                let messageID = message["id"] as? String ?? UUID().uuidString
+                for (index, block) in content.enumerated() {
+                    switch block["type"] as? String {
+                    case "tool_use":
+                        guard let id = block["id"] as? String, let name = block["name"] as? String else { continue }
+                        let input = block["input"] as? [String: Any] ?? [:]
+                        if tools[id] == nil { await onEvent(.toolStarted(key: id, label: ClaudeCodeTools.label(name, input, directory: directory, mcpNames: names))) }
+                        tools[id] = (name, input)
+                        await onEvent(.toolCall(key: id, name: name, input: input))
+                        // The input is complete before the tool runs.
+                        if ["Write", "Edit", "MultiEdit"].contains(name), let file = ClaudeCodeTools.file(name, input, directory: directory) {
+                            await onEvent(.willModify(file))
+                        }
+                        await onEvent(.toolUpdated(key: id, label: ClaudeCodeTools.label(name, input, directory: directory, mcpNames: names),
+                                                   url: ClaudeCodeTools.file(name, input, directory: directory)))
+                    case "text":
+                        if !streamedMessages.contains(messageID), let text = block["text"] as? String {
+                            await onEvent(.fullText(key: "\(messageID)-\(index)", text: text))
+                        }
+                    default:
+                        break
+                    }
+                }
+            case "user":
+                guard let content = (event["message"] as? [String: Any])?["content"] as? [[String: Any]] else { continue }
+                for block in content where block["type"] as? String == "tool_result" {
+                    guard let id = block["tool_use_id"] as? String else { continue }
+                    let name = tools[id]?.name ?? ""
+                    let failed = block["is_error"] as? Bool == true
+                    // A command the sandbox stopped: offer to allow it and retry
+                    // (also when the command still exited 0, e.g. `curl … | head`).
+                    if name == "Bash" {
+                        let command = tools[id]?.input["command"] as? String
+                        for ask in PermissionRules.blocked(inToolResult: AgentPermissionText.text(block["content"]), failed: failed,
+                                                           command: command, scope: scope) {
+                            await onEvent(.blocked(ask))
+                        }
+                    }
+                    if name.hasPrefix("mcp__\(NoteTableTools.serverKey)__"), !failed,
+                       let summary = NoteTableTools.summary(fromResultContent: block["content"]) {
+                        await onEvent(.toolUpdated(key: id, label: summary, url: nil))
+                    }
+                    if !failed, name.hasPrefix("mcp__") {
+                        // Window tools show only the frames they return, not paths in their JSON.
+                        let content = AgentWindowTools.isWindowTool(name: name)
+                            ? AgentWindowTools.transcriptContent(block["content"]) : block["content"]
+                        let media = AgentMediaParser.references(inToolResult: content, directory: directory,
+                                                                cache: AgentMediaLoader.directory)
+                        if !media.isEmpty { await onEvent(.toolMedia(key: id, media: media)) }
+                    }
+                    await onEvent(.toolFinished(key: id, failed: failed, changedFiles: ClaudeCodeTools.mayChangeFiles(name)))
+                }
+            case "result":
+                gotResult = true
+                if let id = event["session_id"] as? String { await onEvent(.session(id)) }
+                // Denials that never reached a card (a rule or mode Claude Code
+                // applies itself) are still shown: never silent.
+                let asked = await answered()
+                for denial in event["permission_denials"] as? [[String: Any]] ?? [] {
+                    guard let tool = denial["tool_name"] as? String, !asked.contains(denial["tool_use_id"] as? String ?? "") else { continue }
+                    await onEvent(.blocked(PermissionRules.denied(tool: tool, input: denial["tool_input"] as? [String: Any] ?? [:], root: directory)))
+                }
+                if event["is_error"] as? Bool == true || (event["subtype"] as? String ?? "success") != "success" {
+                    let message = event["result"] as? String ?? (event["errors"] as? [String])?.joined(separator: "\n")
+                    await onEvent(.failure(message ?? "Claude Code stopped with an error."))
+                }
+            default:
+                break
+            }
+        }
+        return gotResult
     }
 
     /// The command line, and the environment holding MCP secrets that the
