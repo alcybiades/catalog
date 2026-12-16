@@ -238,7 +238,9 @@ chat, and are shown on demand.
 - **Crowd.** Three or more agents working share one row: their faces, the
   dots, and the line of whichever changed most recently (held ≥ 3 s).
 - **Headlines** (`AgentHeadline`, pure and tested alone): from a step's tool
-  name and input (the `toolCall` stream event): Claude Code's tools (Bash's
+  name and input (the `toolCall` stream event; Claude Code's file path or
+  description is read from the input while it streams, so "Editing Hero.md…"
+  shows before the edit's text has arrived): Claude Code's tools (Bash's
   own `description` when given), Codex's commands (named by program: reading,
   searching, tests, building…), file changes and web searches, the Claude
   API's file tools, Catalog's tools (video editor, handoff, tables and
@@ -268,9 +270,14 @@ chat, and are shown on demand.
   turn is a quiet note, "Lorekeeper couldn't finish: <first line>", with
   Retry while it is the agent's latest word (Retry runs the thread again with
   a note saying the last turn failed).
-- **Data.** Items gain optional `tool`, `input` (JSON, long strings
-  shortened), `headline`, `narration` and `turn` (`AgentTurnStamp`: id,
-  started, ended); threads gain `turn`, `isStopping` and `reasoning`.
+- **Data.** Items gain optional `turn` (the turn's id), `tool`, `input`
+  (JSON, long strings shortened) and `elapsed` (the turn's seconds, once it
+  ends), with the same names and types as iOS (`CatalogCore`'s
+  `ChatRecord`), and a working note is saved as kind `"note"` (loaded as
+  assistant text marked as a note, so the log is unchanged). Mac-only
+  extras: `headline` and `narration: false` (text decided to be a message).
+  Threads gain `turn` (`AgentTurnStamp`: id and start), `isStopping` and
+  `reasoning`.
   `AgentTurnActivity.turns(items)` derives each turn's steps, files and
   timing (older chats: each run of non-user items by one author is a turn),
   and `AgentTranscript.rows(items, live:)` the rows; both are pure.

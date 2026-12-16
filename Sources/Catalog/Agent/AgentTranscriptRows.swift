@@ -194,7 +194,7 @@ struct AgentTranscriptRowView: View {
             AgentCrowdDetails(statuses: statuses, chat: chat)
         case .item(let item), .card(let item):
             let thread = chat.threadFor(author: item.author)
-            let isLive = item.turn.map { $0.id == thread.turn?.id } ?? false
+            let isLive = item.turn != nil && item.turn == thread.turn?.id
             if let activity = isLive ? chat.liveActivity(of: thread) : chat.activity(containing: item.id) {
                 AgentWorkDetails(activity: activity, profile: item.author.flatMap(chat.profile),
                                  name: item.author.map(chat.name(of:)) ?? "Assistant", live: isLive ? thread : nil,

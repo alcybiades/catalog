@@ -2677,7 +2677,7 @@ MainActor.assumeIsolated {
     if let last = replies.last, let activity = chat.activity(containing: last.id) {
         check("activity: the turn's steps, its note included", activity.steps.map(\.title) == ["Let me check the file.", "Read Hero.md", "Edited Hero.md"])
         check("activity: the files it changed", activity.files.map(\.lastPathComponent) == ["Hero.md"])
-        check("activity: its timing", (activity.duration ?? -1) >= 0 && activity.started != nil)
+        check("activity: its timing", (activity.duration ?? -1) >= 0)
         check("activity: a step's exact input is behind its disclosure", activity.steps[2].technical?.contains("\"old_string\"") == true)
     } else {
         check("activity: found for the reply", false)
@@ -2790,12 +2790,23 @@ MainActor.assumeIsolated {
     let restored = (try? ChatArchive.decode(ChatArchive.encode(chat.record))).flatMap(AgentConversation.init(record:))
     check("save: tool names, inputs, headlines, notes and turns round-trip",
           restored?.items.map(\.tool) == chat.items.map(\.tool) && restored?.items.map(\.narration) == chat.items.map(\.narration)
-          && restored?.items.map(\.turn?.id) == chat.items.map(\.turn?.id)
-          && restored?.items.map({ $0.turn.map { Int($0.started.timeIntervalSince1970) } }) == chat.items.map({ $0.turn.map { Int($0.started.timeIntervalSince1970) } })
+          && restored?.items.map(\.turn) == chat.items.map(\.turn)
+          && restored?.items.map(\.elapsed) == chat.items.map(\.elapsed)
           && restored?.items.map(\.headline) == chat.items.map(\.headline)
           && restored?.items.contains { $0.tool == "Edit" && $0.input?.contains("old_string") == true } == true)
+    // The same field names and types as iOS (CatalogCore's ChatRecord), so a chat reads on both.
+    let json = (try? JSONSerialization.jsonObject(with: ChatArchive.encode(chat.record))) as? [String: Any]
+    let savedItems = json?["items"] as? [[String: Any]] ?? []
+    check("save: working notes are kind \"note\", turns a plain id, elapsed seconds",
+          savedItems.contains { $0["kind"] as? String == "note" && $0["text"] as? String == "Let me check the file." }
+          && savedItems.contains { ($0["turn"] as? String).flatMap(UUID.init(uuidString:)) != nil && $0["elapsed"] is Double }
+          && !savedItems.contains { $0["kind"] as? String == "note" && $0["narration"] != nil })
     check("save: a narration note isn't the chat list's preview", ChatSummary.preview(of: [Item(kind: .user, text: "Hi"),
         { var note = Item(kind: .assistant, text: "Let me look."); note.narration = true; return note }()]) == "You: Hi")
+    let streaming = ClaudeCodeTools.headlineFields(inPartialJSON: #"{"file_path": "/w/notes/Hero.md", "old_string": "the \"Ve"#)
+    check("headlines: a streaming input names its file before it's complete", streaming.count == 1
+          && AgentHeadline.headline(tool: "Edit", input: streaming) == "Editing Hero.md")
+    check("headlines: escaped strings decode", ClaudeCodeTools.headlineFields(inPartialJSON: #"{"description": "Find \"Vell\" mentions", "comm"#)["description"] as? String == "Find \"Vell\" mentions")
     check("headlines: Catalog's server keys match", AgentHeadline.editorServer == AgentWindowTools.windowServerKey
           && AgentHeadline.notesServer == NoteTableTools.serverKey && AgentHeadline.permissionsServer == AgentPermissionRun.serverKey)
     check("prompt: every backend is told to work quietly", AgentCLIPrompt.instructions.contains(AgentCLIPrompt.etiquette)

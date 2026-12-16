@@ -45,7 +45,9 @@ final class AgentConversation: Identifiable {
         /// held undecided, and in chats saved before the rule.
         var narration: Bool?
         /// The turn that added it, for the details view (nil in older chats).
-        var turn: AgentTurnStamp?
+        var turn: UUID?
+        /// How long that turn ran, in seconds, once it has ended.
+        var elapsed: TimeInterval?
 
         /// An agent's reply that is, so far, `[[pass]]` or the start of it:
         /// hidden while it streams, dropped when the turn ends.
@@ -350,10 +352,10 @@ final class AgentConversation: Identifiable {
         }
         // The turn's last segment is always a message.
         decideNarration(thread, toolFollows: false)
-        let ended = Date()
+        let elapsed = thread.turn.map { Date().timeIntervalSince($0.started) }
         var updated = items
         for index in updated.indices where ids.contains(updated[index].id) {
-            updated[index].turn?.ended = ended
+            updated[index].elapsed = elapsed
             // A blocked step's card stays answerable after the turn.
             if updated[index].status == .running && updated[index].permission?.kind != .blocked {
                 updated[index].status = .failed
@@ -401,7 +403,7 @@ final class AgentConversation: Identifiable {
 
     private func append(_ item: Item, to thread: AgentThread) {
         var item = item
-        item.turn = thread.turn
+        item.turn = thread.turn?.id
         // Whatever follows a held text segment while it's short makes it a working note.
         if item.kind == .tool || item.kind == .permission { decideNarration(thread, toolFollows: true) }
         items.append(item)
@@ -902,12 +904,14 @@ final class AgentConversation: Identifiable {
                           items: items.map { item in
                               var status = item.status, detail = item.detail
                               if status == .running { status = .failed; detail = "Stopped" }
-                              return ChatRecord.Item(id: item.id, kind: item.kind.rawValue, text: item.text, detail: detail,
+                              // A working note is saved as kind "note", as iOS does.
+                              let note = item.kind == .assistant && item.narration == true
+                              return ChatRecord.Item(id: item.id, kind: note ? ChatRecord.noteKind : item.kind.rawValue, text: item.text, detail: detail,
                                                      status: status.rawValue, url: item.url,
                                                      media: item.media.isEmpty ? nil : item.media.map { ChatRecord.Media(url: $0.url, kind: $0.kind.rawValue) },
                                                      author: item.author, seq: item.seq, permission: item.permission,
-                                                     tool: item.tool, input: item.input, headline: item.headline,
-                                                     narration: item.narration, turn: item.turn)
+                                                     turn: item.turn, tool: item.tool, input: item.input, elapsed: item.elapsed,
+                                                     headline: item.headline, narration: item.narration == false ? false : nil)
                           },
                           threads: threads, participants: participants.isEmpty ? nil : participants, workspace: workspace)
     }
@@ -921,7 +925,8 @@ final class AgentConversation: Identifiable {
         participants = record.participants ?? []
         workspace = record.workspace
         let loaded = record.items.compactMap { saved -> Item? in
-            guard let kind = Item.Kind(rawValue: saved.kind) else { return nil }
+            let note = saved.kind == ChatRecord.noteKind
+            guard let kind = note ? .assistant : Item.Kind(rawValue: saved.kind) else { return nil }
             var item = Item(id: saved.id, kind: kind, text: saved.text, detail: saved.detail,
                             status: Item.Status(rawValue: saved.status) ?? .done, url: saved.url,
                             media: (saved.media ?? []).compactMap { media in
@@ -929,7 +934,7 @@ final class AgentConversation: Identifiable {
                             },
                             author: saved.author, seq: saved.seq, permission: saved.permission,
                             tool: saved.tool, input: saved.input, headline: saved.headline,
-                            narration: saved.narration, turn: saved.turn)
+                            narration: note ? true : saved.narration, turn: saved.turn, elapsed: saved.elapsed)
             if item.status == .running {
                 item.status = .failed
                 item.detail = "Stopped"
@@ -990,7 +995,7 @@ final class AgentConversation: Identifiable {
             path.hasPrefix("http://") || path.hasPrefix("https://") ? URL(string: path)!
                 : URL(fileURLWithPath: path, relativeTo: folder).absoluteURL
         }
-        var turns: [String: AgentTurnStamp] = [:]
+        var turns: [String: UUID] = [:]
         let loaded = entries.compactMap { entry -> Item? in
             guard let kind = (entry["role"] as? String).flatMap({ kinds[$0] }), let text = entry["text"] as? String else { return nil }
             var item = Item(kind: kind, text: text, detail: entry["detail"] as? String, url: (entry["url"] as? String).map(resolve))
@@ -1026,7 +1031,7 @@ final class AgentConversation: Identifiable {
     /// one turn (`"seconds": N` on any of them sets how long it took),
     /// `"narration": true|false` decides a text segment, and a tool's
     /// `"status"` may be `"running"`.
-    private func stageStep(_ item: inout Item, entry: [String: Any], turns: inout [String: AgentTurnStamp]) {
+    private func stageStep(_ item: inout Item, entry: [String: Any], turns: inout [String: UUID]) {
         if let tool = entry["tool"] as? String {
             let input = entry["input"] as? [String: Any] ?? [:]
             item.tool = tool
@@ -1036,10 +1041,10 @@ final class AgentConversation: Identifiable {
         if item.kind == .tool, let status = (entry["status"] as? String).flatMap(Item.Status.init(rawValue:)) { item.status = status }
         if let narration = entry["narration"] as? Bool { item.narration = narration }
         if let name = entry["turn"] as? String {
-            var stamp = turns[name] ?? AgentTurnStamp(id: UUID(), started: Date().addingTimeInterval(-600))
-            if let seconds = entry["seconds"] as? Double { stamp.ended = stamp.started.addingTimeInterval(seconds) }
-            turns[name] = stamp
-            item.turn = stamp
+            let turn = turns[name] ?? UUID()
+            if let seconds = entry["seconds"] as? Double { item.elapsed = seconds }
+            turns[name] = turn
+            item.turn = turn
         }
     }
 
@@ -1050,7 +1055,7 @@ final class AgentConversation: Identifiable {
     /// are `steps` (tool entries), and `headline` adds a running step. A
     /// waiting card by the agent (a permission entry with status running)
     /// takes its slot. Stop ends a staged turn at once.
-    private func stageWorking(_ working: [[String: Any]], roster: AgentRoster?, turns: inout [String: AgentTurnStamp]) {
+    private func stageWorking(_ working: [[String: Any]], roster: AgentRoster?, turns: inout [String: UUID]) {
         for entry in working {
             let agent = (entry["agent"] as? String).flatMap { roster?.agent(named: $0)?.id }
             let thread = agent.map(thread(for:)) ?? generic
@@ -1067,7 +1072,7 @@ final class AgentConversation: Identifiable {
             for step in steps { append(step, to: thread) }
             // Cards it's waiting on join its turn.
             for index in items.indices where items[index].author == agent && items[index].kind == .permission && items[index].status == .running {
-                items[index].turn = thread.turn
+                items[index].turn = thread.turn?.id
                 thread.turnItems.append(items[index].id)
             }
             if entry["stopping"] as? Bool == true { thread.isStopping = true }

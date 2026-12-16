@@ -139,7 +139,8 @@ struct AgentStatusCaption: View {
             if let shown {
                 Text(shown)
                     .font(WikiTheme.interface(size: 11.5))
-                    .foregroundStyle(WikiTheme.dim)
+                    // Dim is too faint over glass; secondary, a touch lighter, still reads as minor.
+                    .foregroundStyle(WikiTheme.secondary.opacity(0.8))
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .id(shown)

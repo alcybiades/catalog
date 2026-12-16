@@ -1,11 +1,11 @@
 import Foundation
 
-/// The turn an item belongs to: its id, when it began (the moment the user
-/// sent) and ended. Saved with each item it added (`ChatRecord.Item.turn`).
-struct AgentTurnStamp: Codable, Equatable, Hashable, Sendable {
+/// A running turn: its id (stamped on each item it adds, `Item.turn`) and
+/// when it began (the moment the user sent). When it ends, its items get
+/// `elapsed`.
+struct AgentTurnStamp: Equatable, Hashable, Sendable {
     var id: UUID
     var started: Date
-    var ended: Date?
 }
 
 /// One step of a turn, for the details view: a tool call, or a working
@@ -31,35 +31,29 @@ struct AgentTurnActivity: Identifiable, Equatable {
     /// The turn's stamp id, or (older chats) its first item's id.
     var id: UUID
     var author: UUID?
-    var started: Date?
-    var ended: Date?
+    /// When it began: known while it runs (set from the thread).
+    var started: Date? = nil
+    /// How long it ran, once it has ended.
+    var duration: TimeInterval?
     var steps: [AgentStep]
     /// Files the turn wrote or edited, in order, once each.
     var files: [URL]
     /// Every item of the turn, in order.
     var itemIDs: [UUID]
 
-    var duration: TimeInterval? { started.flatMap { start in ended.map { $0.timeIntervalSince(start) } } }
-
     /// Groups a transcript's agent items into turns. Items carry their
-    /// turn's stamp; older ones without it group as each run of non-user
+    /// turn's id; older ones without it group as each run of non-user
     /// items by one author (the generic assistant is a run too).
     static func turns(_ items: [AgentConversation.Item]) -> [AgentTurnActivity] {
         var order: [UUID] = []
         var groups: [UUID: [AgentConversation.Item]] = [:]
-        var stamps: [UUID: AgentTurnStamp] = [:]
         var run: UUID?
         var runAuthor: UUID??
         for item in items {
             guard item.kind != .user else { run = nil; runAuthor = nil; continue }
             let key: UUID
-            if let stamp = item.turn {
-                key = stamp.id
-                stamps[key] = stamps[key].map { existing in
-                    var merged = existing
-                    if let ended = stamp.ended, merged.ended.map({ ended > $0 }) ?? true { merged.ended = ended }
-                    return merged
-                } ?? stamp
+            if let turn = item.turn {
+                key = turn
                 run = nil
                 runAuthor = nil
             } else if let current = run, runAuthor == .some(item.author) {
@@ -74,7 +68,7 @@ struct AgentTurnActivity: Identifiable, Equatable {
         }
         return order.map { key in
             let members = groups[key]!
-            return AgentTurnActivity(id: key, author: members.first?.author, started: stamps[key]?.started, ended: stamps[key]?.ended,
+            return AgentTurnActivity(id: key, author: members.first?.author, duration: members.compactMap(\.elapsed).max(),
                                      steps: steps(members), files: files(members), itemIDs: members.map(\.id))
         }
     }
@@ -166,6 +160,14 @@ enum AgentTranscriptRow: Identifiable, Equatable {
         }
     }
 
+    /// A working agent's row (or the crowd's), not a message.
+    var isStatus: Bool {
+        switch self {
+        case .status, .crowd: true
+        case .item, .card: false
+        }
+    }
+
     /// Who the row belongs to, for grouping runs: "user", an agent id,
     /// "assistant", or "crowd".
     var speaker: String {
@@ -214,7 +216,7 @@ enum AgentTranscript {
                 rows.append(.item(item))
             case .assistant:
                 guard !item.isPass, !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-                let isLive = item.turn.map { liveTurns.contains($0.id) } ?? false
+                let isLive = item.turn.map(liveTurns.contains) ?? false
                 // Held: not yet shown, and maybe never (a working note).
                 if item.narration == nil, isLive { continue }
                 if AgentTurnActivity.isNote(item, next: nextInTurn(items, after: index)) { continue }
@@ -257,8 +259,8 @@ enum AgentTranscript {
     static func nextInTurn(_ items: [AgentConversation.Item], after index: Int) -> AgentConversation.Item? {
         let item = items[index]
         for later in items[(index + 1)...] {
-            if let stamp = item.turn {
-                if later.turn?.id == stamp.id { return later }
+            if let turn = item.turn {
+                if later.turn == turn { return later }
                 continue
             }
             return later.kind == .user || later.author != item.author ? nil : later
@@ -303,7 +305,7 @@ extension AgentConversation {
     private func status(of thread: AgentThread) -> AgentLiveStatus {
         var status = AgentLiveStatus(agent: thread.agentID, turn: thread.turn, stopping: thread.isStopping)
         let turnID = thread.turn?.id
-        let own = items.filter { turnID != nil && $0.turn?.id == turnID }
+        let own = items.filter { turnID != nil && $0.turn == turnID }
         status.cards = items.filter { $0.author == thread.agentID && $0.kind == .permission && $0.status == .running
             && $0.permission != nil && $0.permission?.kind != .blocked }.map(\.id)
         // Interrupted by the user: back to dots until the new turn starts.
@@ -327,8 +329,10 @@ extension AgentConversation {
     /// `thread`'s running turn so far.
     func liveActivity(of thread: AgentThread) -> AgentTurnActivity? {
         guard let turn = thread.turn else { return nil }
-        return AgentTurnActivity.turns(items).first { $0.id == turn.id }
-            ?? AgentTurnActivity(id: turn.id, author: thread.agentID, started: turn.started, steps: [], files: [], itemIDs: [])
+        var activity = AgentTurnActivity.turns(items).first { $0.id == turn.id }
+            ?? AgentTurnActivity(id: turn.id, author: thread.agentID, steps: [], files: [], itemIDs: [])
+        activity.started = turn.started
+        return activity
     }
 
     /// The latest finished turn by `author` (nil: the generic assistant) with any steps.

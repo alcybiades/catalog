@@ -39,16 +39,24 @@ struct ChatRecord: Codable, Equatable {
         var seq: Int?
         /// A permission card's request (kind "permission").
         var permission: PermissionAsk? = nil
-        /// Tool steps: the tool's name, its input (JSON, long strings
-        /// shortened) and the status row's headline.
+        // The quiet chat (docs/multi-agent.md), with iOS's names and types
+        // (Sources/CatalogCore/Chat/ChatArchive.swift) so a chat reads on both:
+        /// The agent turn it came from.
+        var turn: UUID? = nil
+        /// Tool steps: the tool's name and its input (JSON, long strings shortened).
         var tool: String? = nil
         var input: String? = nil
+        /// How long its turn ran, in seconds.
+        var elapsed: Double? = nil
+        /// Mac only: a tool step's status-row headline.
         var headline: String? = nil
-        /// Assistant text: a working note (true) or a message (false).
+        /// Mac only: assistant text decided to be a message (false); a
+        /// working note is saved as kind "note" instead.
         var narration: Bool? = nil
-        /// The turn that added it: its id, start and end.
-        var turn: AgentTurnStamp? = nil
     }
+
+    /// A working note's kind on disk (iOS's name for it).
+    static let noteKind = "note"
 
     struct Media: Codable, Equatable {
         var url: URL

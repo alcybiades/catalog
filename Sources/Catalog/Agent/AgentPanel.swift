@@ -251,12 +251,17 @@ struct AgentPanel: View {
                     AgentTranscriptRowView(placed: placed, chat: chat, gutter: gutter, isFirst: placed.id == rows.first?.id,
                                            font: font, mentions: mentions, openFile: { session.openFile?($0) }, openMedia: openMedia,
                                            details: $workDetails)
-                        .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 6)), removal: .opacity))
+                        .transition(placed.row.isStatus
+                            // A status row gives way at once: the message fades in where it was, never over it.
+                            ? .asymmetric(insertion: .opacity, removal: .identity)
+                            // A message takes its space at once and fades in once the rows around it
+                            // have moved (a working agent's row may slide past where it lands).
+                            : .asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.25).delay(0.14)), removal: .opacity))
                 }
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .animation(.snappy(duration: 0.3), value: rows.map(\.id))
+            .animation(.snappy(duration: 0.2), value: rows.map(\.id))
         }
         .onChange(of: session.workDetailsRequest) { openRequestedDetails(rows) }
         .scrollPosition($scrollPosition)

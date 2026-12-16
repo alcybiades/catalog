@@ -52,7 +52,7 @@ enum AgentCLIPrompt {
     static let etiquette = """
     Everything you write is posted to the chat as a message. Work silently: don't announce what you're about to do \
     ("Let me check…", "Now I'll…") or narrate your steps; the chat already shows what you're doing. Write when you have \
-    a result, a decision, or a question, and keep it brief.
+    a result, a decision, or a question, and keep it brief. Name files plainly (Hero.md), not as paths or code.
     """
 }
 
@@ -82,6 +82,8 @@ enum ClaudeCodeRunner {
         var streamedMessages = Set<String>()
         var currentMessage = ""
         var thinking = ""
+        /// Tool inputs as they stream, by content block: for early headlines.
+        var partialInputs: [Int: (id: String, name: String, json: String, sent: [String: Any])] = [:]
         var gotResult = false
         do {
             for try await line in try process.lines() {
@@ -111,6 +113,7 @@ enum ClaudeCodeRunner {
                         let index = inner["index"] as? Int ?? 0
                         if block["type"] as? String == "tool_use", let id = block["id"] as? String, let name = block["name"] as? String {
                             tools[id] = (name, [:])
+                            partialInputs[index] = (id, name, "", [:])
                             await onEvent(.toolStarted(key: id, label: ClaudeCodeTools.label(name, [:], directory: directory, mcpNames: names)))
                             await onEvent(.toolCall(key: id, name: name, input: [:]))
                         } else if block["type"] as? String == "thinking" {
@@ -126,6 +129,16 @@ enum ClaudeCodeRunner {
                         } else if delta["type"] as? String == "thinking_delta", let text = delta["thinking"] as? String {
                             thinking += text
                             await onEvent(.reasoning(thinking))
+                        } else if delta["type"] as? String == "input_json_delta", let json = delta["partial_json"] as? String,
+                                  let index = inner["index"] as? Int, var partial = partialInputs[index] {
+                            // The file or description arrives before the whole input: the headline can name it now.
+                            partial.json += json
+                            let fields = ClaudeCodeTools.headlineFields(inPartialJSON: partial.json)
+                            if fields.count > partial.sent.count {
+                                partial.sent = fields
+                                await onEvent(.toolCall(key: partial.id, name: partial.name, input: fields))
+                            }
+                            partialInputs[index] = partial
                         }
                     default:
                         break
@@ -299,6 +312,23 @@ enum ClaudeCodeTools {
     static func file(_ name: String, _ input: [String: Any], directory: URL) -> URL? {
         guard ["Read", "Write", "Edit", "MultiEdit"].contains(name), let path = input["file_path"] as? String else { return nil }
         return AgentCLIPaths.url(path, root: directory)
+    }
+
+    /// The string fields a headline uses that are already complete in a
+    /// tool input still streaming as JSON (`{"file_path": "a/Hero.md", "old_str…`).
+    static func headlineFields(inPartialJSON json: String) -> [String: Any] {
+        let pattern = #""(file_path|path|notebook_path|description|url|command|pattern|query|title|skill)"\s*:\s*"((?:[^"\\]|\\.)*)""#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [:] }
+        var fields: [String: Any] = [:]
+        for match in regex.matches(in: json, range: NSRange(json.startIndex..., in: json)) {
+            guard let key = Range(match.range(at: 1), in: json), let value = Range(match.range(at: 2), in: json) else { continue }
+            // Unescape through JSON itself.
+            let literal = "\"" + json[value] + "\""
+            if let decoded = try? JSONSerialization.jsonObject(with: Data(literal.utf8), options: .fragmentsAllowed) as? String {
+                fields[String(json[key])] = decoded
+            }
+        }
+        return fields
     }
 
     static func mayChangeFiles(_ name: String) -> Bool {
