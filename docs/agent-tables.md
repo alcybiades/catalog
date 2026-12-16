@@ -142,21 +142,28 @@ key, use a bulk selector for many tables, and never retype tables.
 
 ## Sandboxed scripting (`AgentScripting`)
 
-Settings → assistant → **Let the agent run scripts inside the workspace**
-(on by default). Off: runs are exactly as before (Claude Code's headless
-runs can't approve Bash; Codex keeps its usual sandbox).
+The sandbox is on unless the user turned off the old "Let the agent run
+scripts inside the workspace" setting (now folded into Settings → assistant
+→ **ask before**; see `docs/agent-permissions.md` for the permission
+policy built on it, the default hosts and the private paths the shell can't
+read). Off: runs are as before this sandbox (Claude Code's headless runs
+ask about every non-read-only command; Codex keeps its usual sandbox).
 
 On, per run (never in the user's `~/.claude` or `~/.codex` config):
 
 - **Claude Code** gets `--settings` with
   `{"sandbox": {"enabled": true, "failIfUnavailable": true,
   "autoAllowBashIfSandboxed": true, "allowUnsandboxedCommands": false,
-  "network": {"strictAllowlist": true, "allowedDomains": []}}}` and
+  "network": {"strictAllowlist": true, "allowedDomains": []},
+  "filesystem": {"denyRead": [private places], "allowRead": […]}}}` and
   `--add-dir <scratch>`. Bash then runs in Claude Code's macOS Seatbelt
   sandbox without prompts; `dangerouslyDisableSandbox` is ignored; the run
   fails rather than runs unsandboxed if the sandbox can't start; the network
   proxy denies every host. Scripts may write the working directory and the
-  `--add-dir` folders.
+  `--add-dir` folders. At "ask before: Only risky actions" (the default)
+  `autoAllowBashIfSandboxed` is false and the mode `default`, so Catalog's
+  permission handler approves commands instead (all but the risky ones),
+  and `allowedDomains` holds the default registries and code hosts.
 - **Codex** keeps `--sandbox workspace-write` and adds
   `-c approval_policy="never"`, `sandbox_workspace_write.network_access=false`,
   `exclude_slash_tmp=true`, `exclude_tmpdir_env_var=true`, and the scratch
@@ -169,11 +176,8 @@ On, per run (never in the user's `~/.claude` or `~/.codex` config):
   (a temporary folder in test mode), created for each run and removed after.
 
 `make test-agent-sandbox` (`Support/TableMCPTest/sandbox-proof.sh`) proves it
-with real haiku runs and checks the disk: python, sed and a scratch script
-edit the workspace with no denials; writes to a sibling folder and to `$HOME`
-fail with "operation not permitted"; curl and urllib fail at the sandbox's
-proxy ("host is not on the allow list"); a scratch-only run can't write its
-working directory; `dangerouslyDisableSandbox` doesn't escape.
+with real haiku runs through Catalog's permission handler and checks the
+disk and the cards (see `docs/agent-permissions.md` → Tests).
 
 **Caveats** (verified or documented, not fixed):
 
@@ -183,9 +187,9 @@ working directory; `dangerouslyDisableSandbox` doesn't escape.
 - The sandbox covers Bash. Claude Code's Edit/Write tools stay governed by
   `acceptEdits` and the working directories, and WebFetch/WebSearch still
   reach the network, as before.
-- Some Bash commands Claude Code can't analyse statically (a variable in a
-  redirect target, e.g. `for f in …; do … > "$f"`) are still refused in
-  headless runs.
+- Commands Claude Code can't analyse statically (a variable in a redirect
+  target, e.g. `for f in …; do … > "$f"`) go to Catalog's permission
+  handler, which allows them at "Only risky actions".
 - Codex untitled runs keep the working directory writable (Codex has no
   deny list); Codex's `--json` stream doesn't show every command it ran.
 

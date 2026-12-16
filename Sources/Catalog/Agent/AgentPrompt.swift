@@ -92,7 +92,7 @@ extension AgentPrompt {
         ask with request_access, or tell the user what you need.
         """
         if case .claudeCode = backend {
-            text += " Other actions that need approval (a shell command that can't run sandboxed, a fetch, a file outside your folders) pause while the user sees them in the chat; a denial comes back with the user's note."
+            text += " Other actions that need approval (a risky command, a change outside your folders) pause while the user sees them in the chat; a denial comes back with the user's note."
         }
         return text
     }

@@ -14,6 +14,7 @@ final class SettingsWindowController: NSObject {
     private var keyField: NSSecureTextField?
     private var keyButton: NSButton?
     private var scriptingToggle: NSButton?
+    private var askNote: NSTextField?
     private var keyStatus: NSTextField?
     private var themePopup: NSPopUpButton?
     /// Color assignments to repeat when the theme changes.
@@ -340,26 +341,39 @@ final class SettingsWindowController: NSObject {
         keyStatus = status
         interfaceLabels.append((status, 11))
 
-        // Sandboxed scripting for Claude Code and Codex (see AgentScripting).
-        let scripts = NSButton(checkboxWithTitle: "Let the agent run scripts inside the workspace", target: self,
-                               action: #selector(scriptingToggled(_:)))
-        scripts.font = Theme.interfaceFont(size: 12)
-        scripts.state = AgentScripting.isEnabled ? .on : .off
-        scripts.setAccessibilityIdentifier("agent-scripting")
-        scriptingToggle = scripts
-        let scriptsNote = NSTextField(wrappingLabelWithString: "Claude and Codex can run commands such as python3 or sed without asking, sandboxed: they can change files only in the open folder (or the note’s folder) and a scratch folder, and can’t reach the network.")
+        // "Agents ask before…" (docs/agent-permissions.md): how often agents
+        // ask; the sandbox (AgentScripting) is what lets them not ask.
+        let askPopup = NSPopUpButton()
+        askPopup.autoenablesItems = false
+        askPopup.addItems(withTitles: ["Only risky actions (default)", "Anything outside reading and editing files"])
+        askPopup.selectItem(at: AgentScripting.level == .risky ? 0 : 1)
+        askPopup.target = self
+        askPopup.action = #selector(askLevelSelected(_:))
+        askPopup.setAccessibilityLabel("Agents ask before")
+        askPopup.setAccessibilityIdentifier("agent-ask-level")
+        let askRow = popupRow(label: "ask before", popup: askPopup)
+        let scriptsNote = NSTextField(wrappingLabelWithString: "")
         scriptsNote.font = Theme.interfaceFont(size: 11)
         themed { scriptsNote.textColor = Theme.secondary }
         scriptsNote.translatesAutoresizingMaskIntoConstraints = false
         scriptsNote.widthAnchor.constraint(equalToConstant: 405).isActive = true
         interfaceLabels.append((scriptsNote, 11))
+        askNote = scriptsNote
+        // The old "Let the agent run scripts inside the workspace" checkbox,
+        // folded in: only someone who turned it off sees it, as a way back.
+        let sandboxOff = NSButton(title: "Turn On the Sandbox", target: self, action: #selector(scriptingToggled(_:)))
+        sandboxOff.font = Theme.interfaceFont(size: 12)
+        sandboxOff.bezelStyle = .push
+        sandboxOff.setAccessibilityIdentifier("agent-scripting")
+        scriptingToggle = sandboxOff
+        refreshAskNote()
 
         // What agents were always allowed, per folder (see AgentPermissionStore).
         let permissions = NSButton(title: "Agent Permissions…", target: self, action: #selector(showAgentPermissions(_:)))
         permissions.font = Theme.interfaceFont(size: 12)
         permissions.bezelStyle = .push
 
-        let stack = NSStackView(views: [row, status, scripts, scriptsNote, permissions])
+        let stack = NSStackView(views: [row, status, askRow, scriptsNote, sandboxOff, permissions])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 6
@@ -369,7 +383,24 @@ final class SettingsWindowController: NSObject {
     }
 
     @objc private func scriptingToggled(_ sender: NSButton) {
-        AgentScripting.isEnabled = sender.state == .on
+        AgentScripting.isEnabled = true
+        refreshAskNote()
+    }
+
+    @objc private func askLevelSelected(_ sender: NSPopUpButton) {
+        AgentScripting.level = sender.indexOfSelectedItem == 1 ? .everything : .risky
+        refreshAskNote()
+    }
+
+    private func refreshAskNote() {
+        var text = AgentScripting.level == .risky
+            ? "Claude and Codex work freely in their folder (or the note’s folder) and a scratch folder: reading, editing, running scripts, builds and git, sandboxed. They ask before deleting most of the folder, changing files outside it, reading private places such as ~/.ssh, reaching a new host, or using a tool you didn’t add."
+            : "Agents ask before any command that isn’t read-only, before reading outside their folder, and before reaching the network. Sandboxed scripts such as python3 or sed still run without asking."
+        if AgentScripting.sandboxTurnedOff {
+            text += " The sandbox is off (you turned off agents’ scripts earlier), so agents ask before most commands."
+        }
+        askNote?.stringValue = text
+        scriptingToggle?.isHidden = !AgentScripting.sandboxTurnedOff
     }
 
     @objc private func showAgentPermissions(_ sender: NSButton) { MainActor.assumeIsolated { AgentPermissionsWindow.show() } }

@@ -4,10 +4,12 @@ import SwiftUI
 // The permission card in the transcript, and the lists of remembered rules
 // (an agent's Get Info sheet, Settings → Agent Permissions…).
 
-/// A request in the chat: what, exactly; why; and Allow once, Always allow,
-/// Deny (with an optional note). Once answered it keeps the outcome. The
-/// request's text is never shortened: a long one scrolls in its box, and
-/// "Show request" reveals everything the agent sent.
+/// A request in the chat, calm and compact: one line saying what and why
+/// ("Wants to delete the Renders folder (214 files) · That’s most of the
+/// files…"), the exact command or path behind "Details", and Allow once,
+/// Always allow, Deny (with an optional note). Once answered it shrinks to
+/// its title and outcome. The request's text is never shortened: a long one
+/// scrolls in its box, and Details also shows everything the agent sent.
 struct PermissionCard: View {
     let item: AgentConversation.Item
     let ask: PermissionAsk
@@ -29,55 +31,76 @@ struct PermissionCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 7) {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
                 Image(systemName: icon)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(ask.kind == .blocked ? WikiTheme.danger : WikiTheme.link)
-                Text(ask.title)
-                    .font(WikiTheme.interface(size: 12.5, weight: .semibold))
-                    .foregroundStyle(WikiTheme.heading)
-                    .fixedSize(horizontal: false, vertical: true)
+                headline
                 Spacer(minLength: 0)
-                if pending, ask.kind != .blocked {
-                    Text("Waiting for you")
-                        .font(WikiTheme.interface(size: 10.5, weight: .medium))
-                        .foregroundStyle(WikiTheme.secondary)
-                }
+                disclosure
             }
-            subject
-            if !ask.reason.isEmpty {
-                Text(ask.reason)
-                    .font(WikiTheme.interface(size: 11.5))
-                    .foregroundStyle(WikiTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-            }
-            if ask.full != ask.subject {
-                Button(expanded ? "Hide request" : "Show request") { expanded.toggle() }
-                    .buttonStyle(.plain)
-                    .font(WikiTheme.interface(size: 11, weight: .semibold))
-                    .foregroundStyle(WikiTheme.link)
-                if expanded { codeBox(ask.full, maxHeight: 260) }
-            }
+            if expanded { details }
             if pending { buttons } else { outcome }
         }
-        .padding(12)
-        .background(WikiTheme.wash.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .strokeBorder(pending ? WikiTheme.link.opacity(0.45) : WikiTheme.hairline, lineWidth: 1))
+        .padding(.horizontal, 11)
+        .padding(.vertical, 9)
+        .background(WikiTheme.wash.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .strokeBorder(pending ? WikiTheme.link.opacity(0.4) : WikiTheme.hairline, lineWidth: 1))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Permission request: \(ask.title)")
     }
 
-    /// The exact command, path or URL: wrapped, selectable, never cut.
-    private var subject: some View {
-        VStack(alignment: .leading, spacing: 3) {
+    /// What, then why, as one wrapped line.
+    private var headline: some View {
+        let title = Text(ask.title).font(WikiTheme.interface(size: 12.5, weight: .semibold)).foregroundColor(WikiTheme.heading)
+        let why = Text(pending && !ask.reason.isEmpty ? "  " + ask.reason : "")
+            .font(WikiTheme.interface(size: 11.5)).foregroundColor(WikiTheme.secondary)
+        return Text("\(title)\(why)")
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+    }
+
+    private var disclosure: some View {
+        Button {
+            expanded.toggle()
+        } label: {
+            HStack(spacing: 3) {
+                Text("Details")
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .rotationEffect(.degrees(expanded ? 90 : 0))
+            }
+        }
+        .buttonStyle(.plain)
+        .font(WikiTheme.interface(size: 11, weight: .medium))
+        .foregroundStyle(WikiTheme.secondary)
+        .accessibilityLabel(expanded ? "Hide details" : "Show details")
+    }
+
+    /// The exact command, path or URL (wrapped, selectable, never cut), the
+    /// whole request when it says more, and the Always rule spelled out.
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            if !pending, !ask.reason.isEmpty {
+                Text(ask.reason)
+                    .font(WikiTheme.interface(size: 11.5))
+                    .foregroundStyle(WikiTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             codeBox(ask.subject, maxHeight: 180)
             if lines > 8 {
                 Text("\(lines) lines · scroll to read all of it")
                     .font(WikiTheme.interface(size: 10.5))
                     .foregroundStyle(WikiTheme.dim)
+            }
+            if ask.full != ask.subject { codeBox(ask.full, maxHeight: 220) }
+            if pending, let rule = ask.suggestion {
+                Text("Always allow: \(rule.label), for this agent in this folder.")
+                    .font(WikiTheme.interface(size: 10.5))
+                    .foregroundStyle(WikiTheme.dim)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -123,12 +146,6 @@ struct PermissionCard: View {
             }
             .font(WikiTheme.interface(size: 12))
             .lineLimit(1)
-            if let rule = ask.suggestion {
-                Text("Always allow: \(rule.label), for this agent in this folder.")
-                    .font(WikiTheme.interface(size: 10.5))
-                    .foregroundStyle(WikiTheme.dim)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
         }
     }
 
@@ -233,7 +250,7 @@ struct AgentPermissionsSettingsView: View {
         let files = store.all()
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text("What you chose Always Allow for, per folder and agent. Agents can always reach their folder and a scratch folder; anything else asks in the chat. Revoking applies from the next request.")
+                Text("What you chose Always Allow for, per folder and agent. Agents work freely in their folder and a scratch folder; what Settings → “ask before” covers asks in the chat. Revoking applies from the next request.")
                     .font(WikiTheme.interface(size: 12))
                     .foregroundStyle(WikiTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
