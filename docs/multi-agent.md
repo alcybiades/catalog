@@ -230,7 +230,9 @@ chat, and are shown on demand.
   only the dots until there's something worth saying. Fixed height, no box.
   It appears the moment the user sends; a new headline waits until the last
   has shown 0.8 s, then cross-fades (a plain fade with Reduce Motion). Only
-  the dots move (no shimmer): continuous redraws starve a busy main thread. While the agent's message streams in, the row
+  the dots move, as Core Animation layer animations run by the render
+  server, so a working agent costs the main thread nothing (SwiftUI or
+  symbol-effect animations redraw on it every frame; no shimmer). While the agent's message streams in, the row
   gives way to it; when the turn ends with nothing to say it fades. "Stopping…"
   until a stopped run has really ended; an interrupted agent keeps its row,
   back to dots. VoiceOver reads it as one sentence ("Lorekeeper is reading

@@ -94,18 +94,78 @@ struct AgentCrowdRow: View {
 
 /// The typing indicator: three dots that pulse, like Messages, in a soft
 /// bubble no stronger than the transcript's own washes.
+///
+/// The pulse is Core Animation's, run by the render server: a SwiftUI or
+/// symbol-effect animation redraws on the main thread every frame, and an
+/// agent can work for minutes (in a window off screen each redraw also
+/// waits on the render server, which starved the chat's own events).
 struct AgentTypingDots: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Image(systemName: "ellipsis")
-            .font(.system(size: 12, weight: .bold))
-            .foregroundStyle(WikiTheme.secondary)
-            .symbolEffect(.variableColor.iterative.dimInactiveLayers.nonReversing, options: .repeating, isActive: !reduceMotion)
+        PulsingDots(color: NSColor(WikiTheme.secondary), animated: !reduceMotion)
             .frame(width: 34, height: 20)
             .background(WikiTheme.wash.opacity(0.07), in: Capsule())
             .accessibilityHidden(true)
     }
+}
+
+/// Three dots whose opacity pulses in turn, as layer animations.
+private struct PulsingDots: NSViewRepresentable {
+    let color: NSColor
+    let animated: Bool
+
+    final class DotsView: NSView {
+        let dots = (0..<3).map { _ in CALayer() }
+        override var isFlipped: Bool { true }
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            dots.forEach { layer?.addSublayer($0) }
+        }
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func layout() {
+            super.layout()
+            let size: CGFloat = 4.5, gap: CGFloat = 3.5
+            let width = size * 3 + gap * 2
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for (index, dot) in dots.enumerated() {
+                dot.frame = CGRect(x: (bounds.width - width) / 2 + CGFloat(index) * (size + gap), y: (bounds.height - size) / 2,
+                                   width: size, height: size)
+                dot.cornerRadius = size / 2
+            }
+            CATransaction.commit()
+        }
+
+        func configure(color: NSColor, animated: Bool) {
+            let cg = color.usingColorSpace(.sRGB)?.cgColor ?? color.cgColor
+            for (index, dot) in dots.enumerated() {
+                dot.backgroundColor = cg
+                guard animated else {
+                    dot.removeAllAnimations()
+                    dot.opacity = 0.55
+                    continue
+                }
+                guard dot.animation(forKey: "pulse") == nil else { continue }
+                dot.opacity = 0.3
+                let pulse = CAKeyframeAnimation(keyPath: "opacity")
+                pulse.values = [0.3, 1, 0.3, 0.3]
+                pulse.keyTimes = [0, 0.22, 0.5, 1]
+                pulse.duration = 1.2
+                pulse.repeatCount = .infinity
+                pulse.beginTime = CACurrentMediaTime() + Double(index) * 0.18
+                pulse.isRemovedOnCompletion = false
+                dot.add(pulse, forKey: "pulse")
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> DotsView { DotsView(frame: .zero) }
+
+    func updateNSView(_ view: DotsView, context: Context) { view.configure(color: color, animated: animated) }
 }
 
 /// The status caption: small and dim, one line, the tail truncated. A new

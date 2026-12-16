@@ -219,7 +219,16 @@ enum AgentHeadline {
         var words = first.split(separator: " ").map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\"'")) }
         while let word = words.first, word.contains("="), !word.hasPrefix("-"), !word.hasPrefix("/") { words.removeFirst() }
         if words.first == "sudo" || words.first == "env" || words.first == "time" { words.removeFirst() }
-        return words.filter { !$0.isEmpty }
+        // Redirections aren't arguments: `cat a.md 2>/dev/null` reads a.md.
+        var kept: [String] = []
+        var skipNext = false
+        for word in words where !word.isEmpty {
+            if skipNext { skipNext = false; continue }
+            if [">", ">>", "<", "2>", "2>>", "&>", "1>"].contains(word) { skipNext = true; continue }
+            if word.contains(">") || word.contains("<") { continue }
+            kept.append(word)
+        }
+        return kept
     }
 
     // MARK: Words

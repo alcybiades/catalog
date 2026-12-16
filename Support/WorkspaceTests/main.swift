@@ -2803,6 +2803,25 @@ MainActor.assumeIsolated {
           && !savedItems.contains { $0["kind"] as? String == "note" && $0["narration"] != nil })
     check("save: a narration note isn't the chat list's preview", ChatSummary.preview(of: [Item(kind: .user, text: "Hi"),
         { var note = Item(kind: .assistant, text: "Let me look."); note.narration = true; return note }()]) == "You: Hi")
+    // A silent CLI (one waiting on a permission card) must not hold up another's output.
+    let silent = CLIProcess(URL(fileURLWithPath: "/bin/sh"), ["-c", "sleep 4"], directory: nil, input: nil)
+    let talkative = CLIProcess(URL(fileURLWithPath: "/bin/sh"), ["-c", "echo one; echo two; printf three"], directory: nil, input: nil)
+    @MainActor final class Heard { var lines: [String] = []; var silentDone = false }
+    let heard = Heard()
+    if let quiet = try? silent.lines(), let loud = try? talkative.lines() {
+        let start = Date()
+        Task { @MainActor in for try await _ in quiet {}; heard.silentDone = true }
+        Task { @MainActor in for try await line in loud { heard.lines.append(line) } }
+        settle(3) { heard.lines.count == 3 }
+        check("cli: one agent's output isn't held up by another's silent CLI", heard.lines == ["one", "two", "three"]
+              && !heard.silentDone && Date().timeIntervalSince(start) < 2.5)
+        silent.terminate()
+    } else {
+        check("cli: processes start", false)
+    }
+    let splitter = CLIProcess.LineSplitter()
+    check("cli: lines split across reads", splitter.append(Data("{\"a\":1}\r\n{\"b\"".utf8)) == ["{\"a\":1}"]
+          && splitter.append(Data(":2}\n".utf8)) == ["{\"b\":2}"] && splitter.finish() == nil)
     let streaming = ClaudeCodeTools.headlineFields(inPartialJSON: #"{"file_path": "/w/notes/Hero.md", "old_string": "the \"Ve"#)
     check("headlines: a streaming input names its file before it's complete", streaming.count == 1
           && AgentHeadline.headline(tool: "Edit", input: streaming) == "Editing Hero.md")

@@ -270,28 +270,69 @@ final class CLIProcess: @unchecked Sendable {
         }
         stderr.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
-            guard let self, !data.isEmpty else { return }
+            // End of file (the process exited): stop watching. Left in place,
+            // the handler is called again at once, forever, at full CPU.
+            guard !data.isEmpty, let self else {
+                handle.readabilityHandler = nil
+                return
+            }
             self.lock.lock(); self.errorData.append(data); self.lock.unlock()
         }
     }
 
     /// Lines of stdout until the process exits.
+    ///
+    /// Read as the pipe becomes readable (dispatch), never with a blocking
+    /// read: `FileHandle.bytes` parks a Swift-concurrency thread in `read()`
+    /// while the CLI is silent (say, waiting on a permission card), and with
+    /// few such threads every other agent's output then waited behind it.
     func lines() throws -> AsyncThrowingStream<String, Error> {
         try process.run()
         let handle = stdout.fileHandleForReading
         return AsyncThrowingStream { continuation in
-            let task = Task.detached {
-                do {
-                    for try await line in handle.bytes.lines { continuation.yield(line) }
+            let splitter = LineSplitter()
+            handle.readabilityHandler = { handle in
+                let data = handle.availableData
+                guard !data.isEmpty else {
+                    // End of file: the process closed its output.
+                    handle.readabilityHandler = nil
+                    if let last = splitter.finish() { continuation.yield(last) }
                     continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
+                    return
                 }
+                for line in splitter.append(data) { continuation.yield(line) }
             }
             continuation.onTermination = { [weak self] _ in
-                task.cancel()
+                handle.readabilityHandler = nil
                 if self?.process.isRunning == true { self?.process.terminate() }
             }
+        }
+    }
+
+    /// Splits bytes into lines (UTF-8, "\n" or "\r\n"), keeping a partial last line.
+    final class LineSplitter: @unchecked Sendable {
+        private var buffer = Data()
+        private let lock = NSLock()
+
+        func append(_ data: Data) -> [String] {
+            lock.lock(); defer { lock.unlock() }
+            buffer.append(data)
+            var lines: [String] = []
+            while let newline = buffer.firstIndex(of: 0x0A) {
+                var line = buffer[buffer.startIndex..<newline]
+                if line.last == 0x0D { line = line.dropLast() }
+                lines.append(String(decoding: line, as: UTF8.self))
+                buffer.removeSubrange(buffer.startIndex...newline)
+            }
+            return lines
+        }
+
+        func finish() -> String? {
+            lock.lock(); defer { lock.unlock() }
+            defer { buffer.removeAll() }
+            var line = buffer
+            if line.last == 0x0D { line = line.dropLast() }
+            return line.isEmpty ? nil : String(decoding: line, as: UTF8.self)
         }
     }
 

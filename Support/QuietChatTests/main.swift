@@ -29,6 +29,8 @@ expect("claude code: a description already a participle", headline("Bash", ["com
 expect("claude code: Bash without a description: tests", headline("Bash", ["command": "cd app && npm test -- --watch=false"]), "Running tests")
 expect("claude code: Bash without a description: anything else", headline("Bash", ["command": "printf hi | tr a-z A-Z"]), "Running a command")
 expect("claude code: Bash reading a file", headline("Bash", ["command": "sed -n '1,80p' Sources/App/Main.swift"]), "Reading Main.swift")
+expect("claude code: redirections aren't the file", headline("Bash", ["command": "cat agent-memories/Scribe/MEMORY.md 2>/dev/null; echo \"---\""]), "Reading MEMORY.md")
+expect("claude code: a separate redirection target isn't either", headline("Bash", ["command": "head -20 notes/Hero.md > /tmp/out.txt"]), "Reading Hero.md")
 expect("claude code: Bash searching", headline("Bash", ["command": "rg -n \"river\" notes"]), "Searching the workspace")
 expect("claude code: Bash listing", headline("Bash", ["command": "ls -la notes"]), "Looking through notes")
 expect("claude code: Bash git", headline("Bash", ["command": "git status --short"]), "Checking changes")
