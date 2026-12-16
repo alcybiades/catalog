@@ -28,22 +28,19 @@ import CatalogCore
         #expect(ask("write_file", ["path": "agent-memories/Scout/prefers-tea.md", "content": "x"]) == nil)
         #expect(ask("write_file", ["path": "agent-memories/scout/MEMORY.md", "content": "x"]) == nil)
         #expect(ask("read_file", ["path": "agent-memories/Other/MEMORY.md"]) == nil)
-        // Asked: deleting, moving, another agent's folder, hidden files.
+        // The owner's policy: inside the picked folder nothing asks but deleting.
+        #expect(ask("move_file", ["from": "notes/a.md", "to": "notes/b.md"]) == nil)
+        #expect(ask("move_file", ["from": "notes/a.md", "to": "archive/a.md"]) == nil)
+        #expect(ask("edit_file", ["path": "agent-memories/Other/instructions.md", "old_text": "a", "new_text": "b"]) == nil)
+        #expect(ask("write_file", ["path": ".obsidian/app.json", "content": "{}"]) == nil)
+        #expect(ask("create_folder", ["path": "drafts"]) == nil)
+        #expect(ask("search_files", ["query": "x"]) == nil)
+        #expect(ask("tables_edit", ["path": "a.md"]) == nil)
         let delete = ask("delete_file", ["path": "notes/old.md"])
         #expect(delete?.title == "Delete a file")
         #expect(delete?.subject == "notes/old.md")
         #expect(delete?.suggestion == PermissionRule(kind: .folder, value: "notes", write: true))
         #expect(ask("delete_file", ["path": "old.md"])?.suggestion == nil)
-        let rename = ask("move_file", ["from": "notes/a.md", "to": "notes/b.md"])
-        #expect(rename?.title == "Rename a file")
-        #expect(rename?.paths == ["notes/a.md", "notes/b.md"])
-        #expect(ask("move_file", ["from": "notes/a.md", "to": "archive/a.md"])?.suggestion == nil)
-        let other = ask("edit_file", ["path": "agent-memories/Other/instructions.md", "old_text": "a", "new_text": "b"])
-        #expect(other?.title == "Change another agent's files")
-        #expect(other?.suggestion == PermissionRule(kind: .folder, value: "agent-memories/Other", write: true))
-        #expect(AgentPermissionPolicy.ask(tool: "write_file", input: ["path": "agent-memories/Scout/x.md", "content": ""], scope: scope,
-                                          agentFolder: nil) != nil)   // the generic assistant has no agent folder
-        #expect(ask("write_file", ["path": ".obsidian/app.json", "content": "{}"])?.title == "Change a hidden file")
         // Escapes are the tools' to refuse, not a card's.
         #expect(ask("delete_file", ["path": "../outside.md"]) == nil)
     }
@@ -55,8 +52,9 @@ import CatalogCore
         #expect(!AgentPermissionPolicy.covers([PermissionRule(kind: .folder, value: "note", write: true)], ask))   // prefix, not a folder
         #expect(!AgentPermissionPolicy.covers([PermissionRule(kind: .folder, value: "notes/old/a", write: true)], ask))
         #expect(AgentPermissionPolicy.covers([PermissionRule(kind: .tool, value: "delete_file")], ask))
-        let move = AgentPermissionPolicy.ask(tool: "move_file", input: ["from": "notes/a.md", "to": "archive/a.md"], scope: scope, agentFolder: nil)!
-        #expect(!AgentPermissionPolicy.covers([PermissionRule(kind: .folder, value: "notes", write: true)], move))   // both ends must be covered
+        let both = PermissionAsk(tool: "move_file", title: "Move", subject: "", reason: "", full: "", suggestion: nil,
+                                 paths: ["notes/a.md", "archive/a.md"])
+        #expect(!AgentPermissionPolicy.covers([PermissionRule(kind: .folder, value: "notes", write: true)], both))   // every path must be covered
     }
 
     @Test func permissionStoreIsPerFolderAndAgent() {

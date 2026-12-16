@@ -1,9 +1,13 @@
 import Foundation
+import SwiftUI
+import UIKit
 import CatalogCore
 
 /// One transcript entry as the chat screen shows it.
 struct ChatItem: Identifiable, Equatable {
-    enum Kind: String { case user, assistant, tool, error, permission }
+    /// `note`: narration an agent wrote just before a tool call (a working
+    /// note); it belongs to the turn's steps, never the transcript.
+    enum Kind: String { case user, assistant, tool, error, permission, note }
     enum Status: String { case running, done, failed }
 
     var id = UUID()
@@ -28,6 +32,16 @@ struct ChatItem: Identifiable, Equatable {
     var retryThread: String?
     /// Errors: the key is missing or was rejected (offers Settings).
     var needsKey = false
+    /// The agent turn it came from: its steps show in that turn's details.
+    var turn: UUID?
+    /// Tool calls: the tool's name and exact input (pretty JSON), for details.
+    var tool: String?
+    var input: String?
+    /// How long its turn ran (set when the turn ends).
+    var elapsed: Double?
+    /// A text segment held back before it shows, until it's known to be a
+    /// message or a working note (`NarrationRule`). Never saved as held.
+    var held = false
 
     var isPass: Bool {
         guard kind == .assistant, author != nil else { return false }
@@ -112,6 +126,26 @@ final class ChatThread {
     /// The latest item its running turn added, for the typing indicator.
     var activeItem: UUID?
     var history: [JSONValue] = []
+
+    // Quiet chat: the live status row (docs/ios-agents.md).
+    /// The running (or last) turn; its items carry it. A turn the person
+    /// interrupted before it said anything carries on under the same id.
+    var turnID: UUID?
+    var turnStarted: Date?
+    /// Stop was pressed; the row says "Stopping…" until the run has ended.
+    var stopping = false
+    /// The row's headline, held so it never strobes (nil: dots).
+    var hold = HeadlineHold()
+    var headline: String? { stopping ? "Stopping…" : hold.shown }
+    /// When the shown headline last changed (the crowd row follows the latest).
+    var headlineChanged = Date()
+    /// The tool call the headline describes (its input may still refine it).
+    @ObservationIgnored var headlineKey: String?
+    /// A text segment held back while it may still turn out to be narration.
+    @ObservationIgnored var heldSegment: UUID?
+    @ObservationIgnored var heldSince: Date?
+    /// The next turn continues this one (the person interrupted it before it said anything, or Retry).
+    @ObservationIgnored var carryTurn = false
 
     @ObservationIgnored var task: Task<Void, Never>?
     @ObservationIgnored var turnItems: [UUID] = []
@@ -205,7 +239,71 @@ final class ChatSession: Identifiable {
 
     // MARK: Reading
 
-    var visibleItems: [ChatItem] { items.filter { !$0.isPass && !($0.kind == .assistant && $0.text.isEmpty) } }
+    /// What the transcript may show: no held narration, passes or empty replies.
+    var visibleItems: [ChatItem] { items.filter { !$0.held && !$0.isPass && !($0.kind == .assistant && $0.text.isEmpty) } }
+
+    // MARK: Quiet chat
+
+    /// The transcript's rows and which message each turn's work belongs to
+    /// (`QuietTranscript`). Steps and notes never show inline.
+    func quietLayout() -> (items: [UUID: ChatItem], layout: QuietTranscript.Layout) {
+        var byID: [UUID: ChatItem] = [:]
+        var entries: [QuietTranscript.Entry] = []
+        for item in items {
+            if item.held || item.isPass || (item.kind == .assistant && item.text.isEmpty) { continue }
+            let kind: QuietTranscript.Entry.Kind = switch item.kind {
+            case .user: .user
+            case .assistant: .message
+            case .tool: .step
+            case .note: .note
+            case .permission: .permission
+            case .error: .failure
+            }
+            byID[item.id] = item
+            entries.append(.init(id: item.id, kind: kind, author: item.author, turn: item.turn, seq: item.seq))
+        }
+        return (byID, QuietTranscript.layout(entries, live: liveTurns))
+    }
+
+    /// Turns still running (their steps belong to the status row).
+    var liveTurns: Set<UUID> { Set(allThreads.filter(\.isRunning).compactMap(\.turnID)) }
+
+    /// Threads working right now, in participant order (the generic assistant first).
+    var workingThreads: [ChatThread] { allThreads.filter(\.isRunning) }
+
+    /// Whether `thread`'s status row shows: it's working, not streaming a
+    /// message (the message is the indicator then) and not waiting on a card
+    /// (the card takes its slot).
+    func showsStatus(_ thread: ChatThread) -> Bool {
+        guard thread.isRunning else { return false }
+        if waitingCard(for: thread) != nil { return false }
+        if thread.stopping { return true }
+        guard let active = thread.activeItem, let item = items.last(where: { $0.id == active }) else { return true }
+        return !(item.kind == .assistant && item.status == .running && !item.held)
+    }
+
+    /// The card `thread` is waiting on, if any.
+    func waitingCard(for thread: ChatThread) -> ChatItem? {
+        guard let turn = thread.turnID else { return nil }
+        return items.last { $0.kind == .permission && $0.status == .running && $0.turn == turn }
+    }
+
+    /// A turn's steps and working notes, in order.
+    func steps(inTurn turn: UUID) -> [ChatItem] { items.filter { $0.turn == turn && ($0.kind == .tool || $0.kind == .note) } }
+
+    /// The crowd row (three or more agents working): who its line follows.
+    private(set) var crowd = CrowdLine()
+
+    /// Stops one agent (its details sheet): the others carry on.
+    func stop(_ thread: ChatThread) {
+        thread.pendingHuman = nil
+        thread.inbox.removeAll()
+        thread.followUp = nil
+        guard thread.isRunning else { return }
+        thread.wasInterrupted = true
+        thread.stopping = true
+        cancel(thread)
+    }
 
     var isResponding: Bool { allThreads.contains(where: \.isRunning) }
     var allThreads: [ChatThread] { [generic] + participants.compactMap { threads[$0] } }
@@ -241,7 +339,7 @@ final class ChatSession: Identifiable {
     }
 
     var preview: String {
-        ChatSummary.preview(of: items.filter { !$0.isPass }.map { ChatRecord.Item(kind: $0.kind.rawValue, text: $0.text) })
+        ChatSummary.preview(of: items.filter { !$0.isPass && !$0.held }.map { ChatRecord.Item(kind: $0.kind.rawValue, text: $0.text) })
     }
 
     // MARK: Participants
@@ -284,7 +382,7 @@ final class ChatSession: Identifiable {
         if workspace == nil { workspace = context.scope.root }
         lastActivity = Date()
         isUnread = false
-        items.append(ChatItem(kind: .user, text: text, seq: takeSeq(), attachments: attachments))
+        ChatSession.animated { items.append(ChatItem(kind: .user, text: text, seq: takeSeq(), attachments: attachments)) }
         hops = 0
         for thread in targets {
             // A turn iOS cut off is superseded by the new message.
@@ -297,15 +395,7 @@ final class ChatSession: Identifiable {
 
     /// Stops every thread and drops queued mentions; what they haven't read stays unread.
     func stop() {
-        for thread in allThreads {
-            thread.pendingHuman = nil
-            thread.inbox.removeAll()
-            thread.followUp = nil
-            if thread.isRunning {
-                thread.wasInterrupted = true
-                cancel(thread)
-            }
-        }
+        for thread in allThreads { stop(thread) }
     }
 
     /// Continues a turn iOS cut off (the "tap to continue" row).
@@ -331,6 +421,8 @@ final class ChatSession: Identifiable {
         items.removeAll { $0.id == item.id }
         thread.cursor = last.cursor
         thread.history = last.history
+        // The retried run's steps fold into the same turn as the failed one's.
+        thread.carryTurn = item.turn != nil && item.turn == thread.turnID
         startTurn(thread, reason: last.reason)
     }
 
@@ -347,6 +439,9 @@ final class ChatSession: Identifiable {
         thread.pendingHuman = direct || thread.pendingHuman == true
         if thread.isRunning {
             thread.wasInterrupted = true
+            // Nothing said yet: the row stays (back to dots) and the next run is the same turn.
+            thread.carryTurn = !postedMessage(thread)
+            resetHeadline(of: thread)
             cancel(thread)
         } else {
             schedule(thread)
@@ -425,10 +520,22 @@ final class ChatSession: Identifiable {
 
         thread.lastTurn = (thread.cursor, thread.history, reason)
         thread.cursor = nextSeq
-        thread.lifecycle.start()
+        let now = Date()
+        if !thread.carryTurn || thread.turnID == nil {
+            thread.turnID = UUID()
+            thread.turnStarted = now
+        }
+        thread.carryTurn = false
+        thread.stopping = false
+        thread.heldSegment = nil
+        thread.headlineKey = nil
+        if thread.hold.shown != nil { thread.headlineChanged = now }
+        thread.hold.reset(at: now)
+        ChatSession.animated { thread.lifecycle.start() }
         thread.wasInterrupted = false
         thread.turnItems = []
         thread.activeItem = nil
+        refreshCrowd()
 
         let scope = context.scope
         let live = liveParticipants
@@ -474,8 +581,10 @@ final class ChatSession: Identifiable {
         // iOS cut it off: the "continue" row says so instead of an error.
         guard case .failed(let message, let retryable) = thread.lifecycle.state else { return }
         let needsKey = (error as? AgentError).map { $0 == .needsKey || $0 == .invalidKey } ?? false
-        append(ChatItem(kind: .error, text: message, status: .failed, author: thread.agentID,
-                        retryThread: retryable ? thread.key : nil, needsKey: needsKey), to: thread)
+        var item = ChatItem(kind: .error, text: message, status: .failed, author: thread.agentID,
+                            retryThread: retryable ? thread.key : nil, needsKey: needsKey)
+        item.turn = thread.turnID
+        append(item, to: thread)
     }
 
     private func apply(_ event: AgentEvent, thread: ChatThread, textItems: inout [String: UUID], toolItems: inout [String: UUID]) {
@@ -484,16 +593,35 @@ final class ChatSession: Identifiable {
         case .text(let key, let delta):
             if let id = textItems[key], let index = index(of: id) {
                 items[index].text += delta
+                if items[index].held { judgeHeld(thread) }
             } else {
-                let item = ChatItem(kind: .assistant, text: delta, status: .running, author: author)
+                // A new segment: the one before it wasn't followed by a tool call.
+                judgeHeld(thread, turnEnded: true)
+                var item = ChatItem(kind: .assistant, text: delta, status: .running, author: author)
+                item.turn = thread.turnID
+                item.held = true
                 textItems[key] = item.id
                 append(item, to: thread)
+                thread.heldSegment = item.id
+                thread.heldSince = Date()
+                judgeHeld(thread)
+                if thread.heldSegment != nil { tick(thread, after: NarrationRule.hold + 0.02) }
             }
         case .toolStarted(let key, let label):
+            // Text right before a tool call is narration, if it hasn't shown yet.
+            judgeHeld(thread, toolFollows: true)
             guard toolItems[key] == nil else { return }
-            let item = ChatItem(kind: .tool, text: label, status: .running, author: author)
+            var item = ChatItem(kind: .tool, text: label, status: .running, author: author)
+            item.turn = thread.turnID
             toolItems[key] = item.id
             append(item, to: thread)
+        case .toolCall(let key, let name, let input):
+            let fields = input.any as? [String: Any] ?? [:]
+            if let id = toolItems[key], let index = index(of: id) {
+                items[index].tool = name
+                if !fields.isEmpty { items[index].input = Self.pretty(fields) }
+            }
+            propose(ActivityHeadline.label(tool: name, input: fields, place: "folder"), key: key, for: thread)
         case .toolUpdated(let key, let label, let path):
             if let id = toolItems[key], let index = index(of: id) {
                 items[index].text = label
@@ -512,8 +640,117 @@ final class ChatSession: Identifiable {
         lastActivity = Date()
     }
 
+    static func pretty(_ object: [String: Any]) -> String? {
+        guard JSONSerialization.isValidJSONObject(object),
+              let data = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    /// Changes to what the transcript shows run in one animated transaction,
+    /// so the scroll view's content grows with them (no jump) when a message
+    /// takes a status indicator's place. Plain fades under Reduce Motion.
+    static func animated(_ change: () -> Void) {
+        let animation: Animation = UIAccessibility.isReduceMotionEnabled
+            ? .easeInOut(duration: 0.2) : .timingCurve(0.3, 0, 0.2, 1, duration: 0.42)
+        withAnimation(animation, change)
+    }
+
+    /// Decides a held text segment once it can be (`NarrationRule`): a
+    /// message shows; a working note joins the steps.
+    private func judgeHeld(_ thread: ChatThread, toolFollows: Bool = false, turnEnded: Bool = false) {
+        guard let id = thread.heldSegment else { return }
+        guard let index = index(of: id), items[index].held else { thread.heldSegment = nil; return }
+        let age = Date().timeIntervalSince(thread.heldSince ?? .distantPast)
+        switch NarrationRule.decide(length: items[index].text.count, age: age, toolFollows: toolFollows, turnEnded: turnEnded) {
+        case .holding:
+            return
+        case .message:
+            ChatSession.animated { items[index].held = false }
+            thread.heldSegment = nil
+            // The message is the indicator now; a later row starts from dots.
+            resetHeadline(of: thread)
+        case .note:
+            items[index].held = false
+            items[index].kind = .note
+            items[index].status = .done
+            thread.heldSegment = nil
+        }
+    }
+
+    /// Offers `headline` for `thread`'s row, held so it never strobes.
+    private func propose(_ headline: String?, key: String, for thread: ChatThread) {
+        let now = Date()
+        let before = thread.hold.shown
+        if let headline, thread.headlineKey == key, before != nil {
+            thread.hold.refine(headline)
+        } else if let next = thread.hold.propose(headline, at: now) {
+            tick(thread, after: next.timeIntervalSince(now) + 0.02)
+        }
+        thread.headlineKey = key
+        if thread.hold.shown != before {
+            thread.headlineChanged = now
+            refreshCrowd()
+        }
+    }
+
+    private func resetHeadline(of thread: ChatThread) {
+        guard thread.hold.shown != nil || thread.hold.waiting != nil else { return }
+        thread.hold.reset(at: Date())
+        thread.headlineKey = nil
+        thread.headlineChanged = Date()
+        refreshCrowd()
+    }
+
+    /// Looks again after `seconds`: a held segment may be due, or a waiting headline.
+    private func tick(_ thread: ChatThread, after seconds: TimeInterval) {
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(0, seconds)))
+            guard let self, thread.isRunning else { return }
+            self.judgeHeld(thread)
+            let before = thread.hold.shown
+            if let next = thread.hold.tick(at: Date()) {
+                self.tick(thread, after: next.timeIntervalSinceNow + 0.02)
+            }
+            if thread.hold.shown != before {
+                thread.headlineChanged = Date()
+                self.refreshCrowd()
+            }
+        }
+    }
+
+    /// Updates the crowd row's line (three or more agents working).
+    func refreshCrowd() {
+        let working = workingThreads.filter { waitingCard(for: $0) == nil }
+        guard CrowdLine.collapses(working.count) else {
+            if crowd.shown != nil { crowd = CrowdLine() }
+            return
+        }
+        let candidates = working.map { thread in
+            CrowdLine.Candidate(id: thread.key, name: thread.agentID.map { name(of: $0, in: roster) } ?? "Claude",
+                                headline: thread.headline, changed: thread.headlineChanged)
+        }
+        if let next = crowd.update(candidates, at: Date()) {
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(max(0, next.timeIntervalSinceNow) + 0.02))
+                self?.refreshCrowd()
+            }
+        }
+    }
+
+    /// Whether `thread`'s running turn has posted a message the person can see.
+    private func postedMessage(_ thread: ChatThread) -> Bool {
+        let ids = Set(thread.turnItems)
+        return items.contains { ids.contains($0.id) && $0.kind == .assistant && !$0.held && !$0.isPass && !$0.text.isEmpty }
+    }
+
     private func append(_ item: ChatItem, to thread: ChatThread) {
-        items.append(item)
+        // Held text isn't shown yet; cards and failures take the agent's slot.
+        if item.kind == .permission || item.kind == .error {
+            ChatSession.animated { items.append(item) }
+        } else {
+            items.append(item)
+        }
         thread.turnItems.append(item.id)
         thread.activeItem = item.id
     }
@@ -525,6 +762,8 @@ final class ChatSession: Identifiable {
     /// participants delivered as pings: that's the handoff. Then whatever
     /// waits for the thread runs.
     private func finishTurn(_ thread: ChatThread, cancelled: Bool) {
+        // The last segment of a turn is always a message.
+        judgeHeld(thread, turnEnded: true)
         let ids = Set(thread.turnItems)
         // Cards still waiting are answered: the run is over.
         resolveWaiting(for: ids)
@@ -546,13 +785,24 @@ final class ChatSession: Identifiable {
             let seq = takeSeq()
             for index in unnumbered { updated[index].seq = seq }
         }
-        items = updated
+        // How long the turn ran, for its details.
+        if let turn = thread.turnID, let started = thread.turnStarted {
+            let elapsed = Date().timeIntervalSince(started)
+            for index in updated.indices where updated[index].turn == turn { updated[index].elapsed = elapsed }
+        }
+        ChatSession.animated { items = updated }
         closeOutHistory(thread)
         if thread.lifecycle.isRunning {
-            if cancelled { thread.lifecycle.stopByUser() } else { thread.lifecycle.finish() }
+            ChatSession.animated {
+                if cancelled { thread.lifecycle.stopByUser() } else { thread.lifecycle.finish() }
+            }
         }
         thread.task = nil
         thread.activeItem = nil
+        thread.stopping = false
+        thread.heldSegment = nil
+        thread.hold.reset(at: Date())
+        thread.headlineKey = nil
         let text = reply.map { updated[$0].text }.joined(separator: "\n\n")
         if !cancelled, let author = thread.agentID {
             let others = liveParticipants.filter { $0.id != author }
@@ -565,6 +815,7 @@ final class ChatSession: Identifiable {
         if !text.isEmpty { onEvent?(self, .replied(author: thread.agentID, text: text)) }
         lastActivity = Date()
         schedule(thread)
+        refreshCrowd()
         onChange?(self)
     }
 
@@ -604,8 +855,10 @@ final class ChatSession: Identifiable {
     /// Shows `ask` as `threadKey`'s card and waits for the user.
     private func askPermission(_ ask: PermissionAsk, threadKey: String) async -> PermissionAnswer {
         guard let thread = thread(key: threadKey), thread.isRunning, !Task.isCancelled else { return .deny(note: nil) }
-        let item = ChatItem(kind: .permission, text: ask.title, status: .running, author: thread.agentID, permission: ask)
+        var item = ChatItem(kind: .permission, text: ask.title, status: .running, author: thread.agentID, permission: ask)
+        item.turn = thread.turnID
         append(item, to: thread)
+        refreshCrowd()
         onEvent?(self, .needsApproval(author: thread.agentID, title: ask.title))
         onChange?(self)
         return await withCheckedContinuation { continuation in
@@ -622,6 +875,7 @@ final class ChatSession: Identifiable {
             store.add(rule, folder: scope.root, agent: items[index].author)
         }
         waiting.removeValue(forKey: id)?.resume(returning: answer)
+        refreshCrowd()
         onChange?(self)
     }
 
@@ -662,7 +916,8 @@ final class ChatSession: Identifiable {
                 return ChatRecord.Item(id: item.id, kind: item.kind.rawValue, text: item.text, detail: detail, status: status,
                                        url: item.path.flatMap { path in workspace?.appendingPathComponent(path) },
                                        media: media.isEmpty ? nil : media, author: item.author, seq: item.seq,
-                                       permission: item.permission, change: item.change)
+                                       permission: item.permission, change: item.change,
+                                       turn: item.turn, tool: item.tool, input: item.input, elapsed: item.elapsed)
             },
             threads: threads, participants: participants.isEmpty ? nil : participants, workspace: workspace, model: model,
             pinned: pinned ? true : nil, title: customTitle)
@@ -683,6 +938,10 @@ final class ChatSession: Identifiable {
                                 status: ChatItem.Status(rawValue: saved.status) ?? .done,
                                 path: saved.url.flatMap { url in scope?.relativePath(of: url) }, author: saved.author, seq: saved.seq,
                                 permission: saved.permission, change: saved.change)
+            item.turn = saved.turn
+            item.tool = saved.tool
+            item.input = saved.input
+            item.elapsed = saved.elapsed
             item.attachments = (saved.media ?? []).map { media in
                 ChatAttachment(url: media.url, kind: ChatAttachment.Kind(rawValue: media.kind) ?? .file,
                                folderPath: scope.flatMap { $0.contains(media.url) ? $0.relativePath(of: media.url) : nil })

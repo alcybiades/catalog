@@ -14,6 +14,10 @@ struct ScriptedTransport: AgentTransport {
         case tool(String, String, ifFailed: String? = nil)
         /// Fails the turn with this error.
         case fail(AgentError)
+        /// Waits (the model thinking), for staged screenshots.
+        case pause(Double)
+        /// A tool call that takes `seconds` before it runs (its headline shows meanwhile).
+        case slowTool(String, String, seconds: Double)
     }
 
     var steps: [Step]
@@ -23,6 +27,8 @@ struct ScriptedTransport: AgentTransport {
     var script: (@Sendable (AgentTurnRequest) -> [Step])?
     /// Every request it was given, for tests.
     let log = RequestLog()
+    /// Staging "Stopping…": how long a cancelled run takes to end.
+    var stopDelay: Double = 0
 
     init(steps: [Step], wordDelay: Duration = .milliseconds(25)) {
         self.steps = steps
@@ -84,6 +90,7 @@ struct ScriptedTransport: AgentTransport {
         log.add(request)
         let steps = script?(request) ?? steps
         let wordDelay = wordDelay
+        let stopDelay = stopDelay
         return AsyncThrowingStream { continuation in
             let task = Task {
                 var history = request.historyWithPrompt()
@@ -104,10 +111,20 @@ struct ScriptedTransport: AgentTransport {
                     switch step {
                     case .text(let text):
                         await say(text, key: "s\(index)")
-                    case .tool(let name, let json, let ifFailed):
+                    case .pause(let seconds):
+                        try? await Task.sleep(for: .seconds(seconds))
+                    case .tool, .slowTool:
+                        let (name, json, ifFailed): (String, String, String?) = switch step {
+                        case .tool(let name, let json, let ifFailed): (name, json, ifFailed)
+                        case .slowTool(let name, let json, _): (name, json, nil)
+                        default: ("", "{}", nil)
+                        }
                         let key = "t\(index)"
                         let input = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] ?? [:]
                         continuation.yield(.toolStarted(key: key, label: AgentFileTools.describe(name, input)))
+                        continuation.yield(.toolCall(key: key, name: name, input: JSONValue(input)))
+                        if case .slowTool(_, _, let seconds) = step { try? await Task.sleep(for: .seconds(seconds)) }
+                        if Task.isCancelled { break run }
                         let outcome = await tools.run(name, input: input)
                         continuation.yield(.toolUpdated(key: key, label: outcome.summary, path: outcome.path))
                         if let change = outcome.change { continuation.yield(.toolChange(key: key, change: change)) }
@@ -122,6 +139,12 @@ struct ScriptedTransport: AgentTransport {
                     }
                 }
                 if Task.isCancelled {
+                    if stopDelay > 0 {
+                        // A run that takes a while to wind down (staging "Stopping…").
+                        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                            DispatchQueue.global().asyncAfter(deadline: .now() + stopDelay) { done.resume() }
+                        }
+                    }
                     continuation.finish(throwing: CancellationError())
                     return
                 }

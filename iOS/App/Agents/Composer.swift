@@ -11,6 +11,8 @@ final class ComposerInput {
     var selection: TextSelection?
     /// Set by the chat screen; sends the draft.
     @ObservationIgnored var onSubmit: (() -> Void)?
+    /// Bumped to put the cursor in the field (raising the keyboard).
+    var focusRequest = 0
 
     func insert(_ text: String) {
         let needsSpace = !(draft.last?.isWhitespace ?? true) && !(text.first?.isWhitespace ?? true)
@@ -80,6 +82,7 @@ struct Composer: View {
                 .font(theme.body(.body))
                 .lineLimit(1...8)
                 .focused($focused)
+                .onChange(of: input.focusRequest) { focused = true }
                 .padding(.vertical, 8)
                 .accessibilityIdentifier("composer.field")
             if isResponding && input.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

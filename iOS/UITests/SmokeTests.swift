@@ -71,9 +71,13 @@ final class SmokeTests: XCTestCase {
         field.tap()
         field.typeText("What's in my folder?")
         app.buttons["composer.send"].tap()
-        XCTAssertTrue(app.buttons["chat.tool"].waitForExistence(timeout: 10))
         let reply = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Reading List.md'")).firstMatch
         XCTAssertTrue(reply.waitForExistence(timeout: 15))
+        // Quiet chat: no tool rows inline; the work is behind the agent's avatar.
+        XCTAssertFalse(app.buttons["chat.tool"].exists)
+        app.buttons.matching(identifier: "chat.avatar.Lorekeeper").firstMatch.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["details.step"].waitForExistence(timeout: 5))
+        app.buttons["Done"].tap()
     }
 
     /// A group chat where one agent hands work to another and the result
@@ -95,7 +99,10 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["chat.author.Storyboard"].waitForExistence(timeout: 15))
         let back = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS \"Storyboard's outline\"")).firstMatch
         XCTAssertTrue(back.waitForExistence(timeout: 15))
-        XCTAssertTrue(app.buttons["chat.change"].exists)
+        // What Storyboard changed is listed behind its avatar.
+        app.buttons.matching(identifier: "chat.avatar.Storyboard").firstMatch.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["details.file"].waitForExistence(timeout: 5))
+        app.buttons["Done"].tap()
 
         // Deleting asks first.
         field.tap()

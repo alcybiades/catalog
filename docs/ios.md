@@ -45,11 +45,12 @@ xcrun simctl io <udid> screenshot shot.png
 | `-draft <text>` / `-attach <path>` | Types into the pushed chat's composer / attaches a folder file to its draft. |
 | `-send <text>` | Sends it in the pushed chat once it shows (repeatable; each waits until the chat is quiet). |
 | `-agents` / `-agent <name>\|new` | Pushes the folder's agents list / an agent's editor (or New Agent). |
+| `-stage <scene>` | With `-fixtures`: a staged quiet-chat scene (`working`, `flow`, `two`, `crowd`, `continue`, `card`, `failure`, `stopping`); `-stage-details`, `-stage-large`, `-stage-stop`, `-focus-composer`: see `docs/ios-agents.md`, "Quiet chat". |
 
 With `-stub-agent` the fixture agents act their parts (`ScriptedTransport.demoRouter`):
 `@Lorekeeper … video` makes Lorekeeper hand a clip outline to @Storyboard, who
 writes it and hands back; "tidy" makes Lorekeeper ask to delete `Budget.csv`
-(an approval card). See `docs/ios-agents.md`.
+(an approval card, the only kind left: see the policy in `docs/ios-agents.md`). See `docs/ios-agents.md`.
 
 Live Claude API calls need a key entered in Settings; tests never make them.
 
@@ -216,9 +217,10 @@ documents** (embedded Quick Look): see `docs/ios-viewers.md`.
   own thread (history, cursor, inbox), @mentions, handoffs between agents,
   the hop budget, `[[pass]]`. It saves as the Mac's `ChatRecord` JSON
   through `ChatArchive` in the app's Application Support (test mode: a temp
-  folder). Assistant bubbles render Markdown (compact); tool rows show their
-  summary, a "Review or undo" chip for file changes, and open the file
-  they touched in the Files section.
+  folder). The transcript is the quiet chat (`docs/ios-agents.md`): only
+  messages, in Messages-style bubbles with avatars, one small status
+  indicator per working agent, and each agent's steps, file changes (diff
+  and undo) and exact tool inputs in a details sheet behind its avatar.
 - **Multi-agent, profiles, attachments, approval cards, background turns,
   chat list**: see **`docs/ios-agents.md`**.
 - **Composer seam.** See "Dictation" below.
