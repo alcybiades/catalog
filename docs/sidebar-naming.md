@@ -47,10 +47,20 @@ inline edit mode in the sidebar.
 - "Rename" in a row's context menu, or Return on a selected row (Finder's
   convention; Return did nothing in the sidebar before). The root row (the
   workspace or Local folder's root) can't be renamed.
-- The rename posts the same notifications as the assistant's `move_file`
-  (`agentWillModifyFile`, then `agentDidModifyFiles` with `from` and `to`):
-  unsaved edits are saved first, and every window's tabs on the file, or on
-  files inside a renamed folder, follow the new path.
+- The rename goes through the same hooks as a drop on the sidebar
+  (`onWillTransfer`, `onItemsMoved`, `EditorWindowController+FileMoves.swift`):
+  open notes save first, and every window's tabs on the file, or on files
+  inside a renamed folder, follow the new path.
+
+## With drops (docs/sidebar-drop.md)
+
+- A drop, or its Undo or Redo, arriving while a name is being edited
+  commits the name first (`commitNameEdit`): the rename and the row's move
+  happen at once, and a drop proposed on the edited row lands in the
+  renamed folder (`currentItem`). The drop then updates the tree as usual.
+- Spring-loading doesn't open folders while a name is being edited.
+- A drop's "keep both" names (`SidebarDrop.uniqueName`) use the same Finder
+  numbering as untitled items (`SidebarNaming.uniqueName`).
 
 ## Code
 

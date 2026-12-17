@@ -702,6 +702,45 @@ typeName("moved folder", all: true)
 pressInName(#selector(NSResponder.insertNewline(_:)))
 check("a case-only rename goes through", (try? FileManager.default.contentsOfDirectory(atPath: notes.path))?.contains("moved folder") == true
       && noteTab.url?.standardizedFileURL.path.contains("/moved folder/") == true)
+// Drops meet inline naming (FolderSidebar+Drop.swift): a drop arriving
+// mid-edit commits the name first, so it lands in the renamed folder and
+// the tree stays whole.
+tree.selectRowIndexes(IndexSet(integer: tree.row(forItem: treeNode(notes))), byExtendingSelection: false)
+rootActions().first { $0.toolTip == "New Folder" }!.performClick(nil)
+let editedFolder = notes.appendingPathComponent("untitled folder")
+let staleRow = treeNode(editedFolder)  // what a drag over the edited row proposes
+typeName("Inbox")
+let droppedFile = fixture.appendingPathComponent("drop-me.txt")
+try "dropped".write(to: droppedFile, atomically: true, encoding: .utf8)
+creationSidebar.commitNameEdit()  // as acceptDrop does before resolving
+let inbox = notes.appendingPathComponent("Inbox")
+check("drop mid-edit: the name is committed, and the row moved, before the drop resolves",
+      nameEditor() == nil && FileKind.classify(inbox) == .folder && treeNode(inbox) != nil && treeNode(editedFolder) == nil)
+if case .success(let drop) = creationSidebar.resolveDrop(urls: [droppedFile], proposedItem: creationSidebar.currentItem(staleRow), allowsMove: true,
+                                                          allowsCopy: true, allowsGeneric: false, optionHeld: false) {
+    check("drop on the row whose edit it committed lands in the renamed folder", drop.destination.standardizedFileURL.path == inbox.standardizedFileURL.path)
+    creationSidebar.performDrop(drop)
+    settleSheet()
+} else { check("drop on the renamed row resolves", false) }
+check("rename then drop into it: the file moved there and its row shows, selected",
+      FileManager.default.fileExists(atPath: inbox.appendingPathComponent("drop-me.txt").path) && selectedName() == "drop-me.txt")
+tree.selectRowIndexes(IndexSet(integer: tree.row(forItem: treeNode(notes))), byExtendingSelection: false)
+rootActions().first { $0.toolTip == "New Folder" }!.performClick(nil)
+typeName("Box")
+let secondDrop = fixture.appendingPathComponent("drop-two.txt")
+try "two".write(to: secondDrop, atomically: true, encoding: .utf8)
+if case .success(let drop) = creationSidebar.resolveDrop(urls: [secondDrop], proposedItem: treeNode(notes), allowsMove: true,
+                                                          allowsCopy: true, allowsGeneric: false, optionHeld: false) {
+    creationSidebar.performDrop(drop)  // a drop (or a scripted one) while the name is still being edited
+    settleSheet()
+}
+let notesListing = (0..<tree.numberOfRows).compactMap { tree.item(atRow: $0) as? FileNode }
+    .filter { $0.url.deletingLastPathComponent().standardizedFileURL.path == notes.standardizedFileURL.path }.map(\.url.lastPathComponent)
+let notesOnDisk = Set(try FileManager.default.contentsOfDirectory(atPath: notes.path).filter { !$0.hasPrefix(".") })
+check("drop during an edit commits it and the tree matches the folder (\(notesListing))", nameEditor() == nil
+      && FileKind.classify(notes.appendingPathComponent("Box")) == .folder
+      && Set(notesListing) == notesOnDisk
+      && notesListing.contains("drop-two.txt") && !notesListing.contains("untitled folder"))
 // Leave the window as the checks below expect: the note's own tab closed, focus in the editor.
 controller.closeTab(at: controller.documents.firstIndex { $0 === noteTab }!)
 if let index = controller.documents.firstIndex(where: { $0 === tabBeforeRenames }) { controller.switchTab(to: index) }

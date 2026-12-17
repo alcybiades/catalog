@@ -30,6 +30,8 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
     var onSwitcher: ((NSView) -> Void)?
     var onRepositoryAction: ((SidebarRepositoryAction, UUID) -> Void)?
     private let outline = SidebarOutlineView()
+    /// The tree, for the drop support in FolderSidebar+Drop.swift.
+    var outlineView: NSOutlineView { outline }
     private let scroll = SidebarScrollView()
     private let toggle = SidebarIconButton()
     private let browseButton = SidebarIconButton()
@@ -45,10 +47,14 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
     private var deferredChanges: [Workspace.Change] = []
     /// What follows finished edits (opening a new file), held while another edit runs.
     private var followUps: [() -> Void] = []
+    /// Set while `commitNameEdit` ends an edit, so the tree updates at once.
+    private var endingNow = false
+    /// The last edit's item before and after (a drop's stale row maps to it).
+    private var lastRename: (old: URL, new: URL)?
     /// Top-level rows: a `FileNode` per repository found, a
     /// `MissingRepositoryItem` per one that isn't.
     private var items: [AnyObject] = []
-    private var roots: [FileNode] { items.compactMap { $0 as? FileNode } }
+    var roots: [FileNode] { items.compactMap { $0 as? FileNode } }
     private var repositories: [ObjectIdentifier: SidebarRepository] = [:]
     private var canonicalRoots: [ObjectIdentifier: String] = [:]
     /// The repository the window works in: bold, and its path in the footer.
@@ -91,7 +97,9 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
         outline.dataSource = self
         outline.delegate = self
         outline.setDraggingSourceOperationMask(.copy, forLocal: false)
-        outline.setDraggingSourceOperationMask([.copy, .generic], forLocal: true)
+        outline.setDraggingSourceOperationMask([.copy, .move, .generic], forLocal: true)
+        // Files and folders dropped on rows move (or with Option copy) there: FolderSidebar+Drop.swift.
+        outline.registerForDraggedTypes([.fileURL])
         outline.target = self
         outline.action = #selector(clicked)
         outline.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
@@ -218,7 +226,7 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
     private func isRoot(_ node: FileNode) -> Bool { roots.contains { $0 === node } }
     /// The repository root a node belongs to.
     private func root(of node: FileNode) -> FileNode? { root(of: node.url) }
-    private func root(of url: URL) -> FileNode? {
+    func root(of url: URL) -> FileNode? {
         let path = url.standardizedFileURL.pathComponents
         return roots.filter { path.starts(with: $0.url.standardizedFileURL.pathComponents) }
             .max { $0.url.pathComponents.count < $1.url.pathComponents.count }
@@ -229,6 +237,11 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
     /// Whether a `Workspace` watches the roots; ~/Documents, browsed
     /// without one, re-lists on activation instead.
     var isWatched = true
+    /// Drops (FolderSidebar+Drop.swift): called before files move, so open
+    /// notes save first, and after, so their tabs follow.
+    var onWillTransfer: (([URL]) -> Void)?
+    var onItemsMoved: (([(from: URL, to: URL)]) -> Void)?
+    let dropState = SidebarDropState()
     @objc func refresh() {
         guard !isWatched else { return }
         for root in roots { apply(Workspace.Change(root: Workspace.canonicalPath(root.url), directories: nil)) }
@@ -248,7 +261,7 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
     }
     /// Updates changed directories in place, so expansion, selection and
     /// scroll position survive.
-    private func apply(_ change: Workspace.Change) {
+    func apply(_ change: Workspace.Change) {
         // Mid-rename the tree holds still, so the edit and its text survive.
         if nameEditor.isEditing { deferredChanges.append(change); return }
         var stale: [FileNode] = []
@@ -418,7 +431,7 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
         // while it still exists to be standardized.
         let url = url.standardizedFileURL
         let target = url.deletingLastPathComponent().appendingPathComponent(name)
-        NotificationCenter.default.post(name: .agentWillModifyFile, object: nil, userInfo: ["url": url])
+        onWillTransfer?([url])
         let manager = FileManager.default
         do {
             if name.compare(url.lastPathComponent, options: .caseInsensitive) == .orderedSame {
@@ -430,9 +443,29 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
                 try manager.moveItem(at: url, to: target)
             }
         } catch { return nil }
-        NotificationCenter.default.post(name: .agentDidModifyFiles, object: nil,
-                                        userInfo: ["urls": [url, target], "from": url, "to": target])
+        onItemsMoved?([(from: url, to: target)])
         return target
+    }
+
+    /// Whether a row's name is being edited (drops hold off spring-loading).
+    var isEditingName: Bool { nameEditor.isEditing }
+
+    /// Ends a name edit before a drop (or its undo) changes the tree: the
+    /// rename, and the row's move to its sorted place, happen now.
+    func commitNameEdit() {
+        guard nameEditor.isEditing else { return }
+        endingNow = true
+        nameEditor.commit()
+        endingNow = false
+    }
+
+    /// `item` as listed now: the renamed row's node replaces its old one
+    /// (a drop resolved on the row whose edit it just committed).
+    func currentItem(_ item: Any?) -> Any? {
+        guard let node = item as? FileNode, let rename = lastRename,
+              node.url.standardizedFileURL == rename.old.standardizedFileURL else { return item }
+        let row = row(for: rename.new)
+        return row >= 0 ? outline.item(atRow: row) : item
     }
 
     /// Plays the changes held during the edit, moves a renamed row to its
@@ -440,8 +473,8 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
     private func nameEditingEnded(_ old: URL, _ new: URL, reselect: Bool, then: ((URL) -> Void)?) {
         let held = deferredChanges
         deferredChanges = []
-        // After the click (or key) that ended the edit has been handled.
-        DispatchQueue.main.async { [weak self] in
+        lastRename = (old, new)
+        let update = { [weak self] in
             guard let self else { return }
             let oldRow = self.row(for: old)
             let wasExpanded = oldRow >= 0 && self.outline.isItemExpanded(self.outline.item(atRow: oldRow))
@@ -463,11 +496,17 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
                 }
             }
             if let then { self.followUps.append { then(new) } }
-            guard !editing else { return }
-            let followUps = self.followUps
-            self.followUps = []
-            followUps.forEach { $0() }
+            // Opening a file moves focus: never from inside the edit's end.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.nameEditor.isEditing else { return }
+                let followUps = self.followUps
+                self.followUps = []
+                followUps.forEach { $0() }
+            }
         }
+        // Before a drop, now; otherwise after the click (or key) that
+        // ended the edit has been handled.
+        if endingNow { update() } else { DispatchQueue.main.async(execute: update) }
     }
 
     private func select(_ url: URL) {

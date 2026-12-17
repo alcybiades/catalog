@@ -74,6 +74,10 @@ restored session never make or change a workspace.
 
 A file already open in another window is focused there instead, as before.
 
+Files dropped on the sidebar's rows are different: they move (Option:
+copy) into that folder, in a workspace root or a Local folder alike, with
+no workspace-boundary rules (see `docs/sidebar-drop.md`).
+
 A tab whose file is inside a workspace's root other than the window's own
 (e.g. left open across a switch) stays visible but is withheld from agents
 ("a tab from another workspace"). With no workspaces this never applies.
