@@ -30,6 +30,8 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
     var onSwitcher: ((NSView) -> Void)?
     var onRepositoryAction: ((SidebarRepositoryAction, UUID) -> Void)?
     private let outline = SidebarOutlineView()
+    /// The tree, for the drop support in FolderSidebar+Drop.swift.
+    var outlineView: NSOutlineView { outline }
     private let scroll = SidebarScrollView()
     private let toggle = SidebarIconButton()
     private let browseButton = SidebarIconButton()
@@ -42,7 +44,7 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
     /// Top-level rows: a `FileNode` per repository found, a
     /// `MissingRepositoryItem` per one that isn't.
     private var items: [AnyObject] = []
-    private var roots: [FileNode] { items.compactMap { $0 as? FileNode } }
+    var roots: [FileNode] { items.compactMap { $0 as? FileNode } }
     private var repositories: [ObjectIdentifier: SidebarRepository] = [:]
     private var canonicalRoots: [ObjectIdentifier: String] = [:]
     /// The repository the window works in: bold, and its path in the footer.
@@ -85,7 +87,9 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
         outline.dataSource = self
         outline.delegate = self
         outline.setDraggingSourceOperationMask(.copy, forLocal: false)
-        outline.setDraggingSourceOperationMask([.copy, .generic], forLocal: true)
+        outline.setDraggingSourceOperationMask([.copy, .move, .generic], forLocal: true)
+        // Files and folders dropped on rows move (or with Option copy) there: FolderSidebar+Drop.swift.
+        outline.registerForDraggedTypes([.fileURL])
         outline.target = self
         outline.action = #selector(clicked)
         outline.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
@@ -209,7 +213,7 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
     private func isRoot(_ node: FileNode) -> Bool { roots.contains { $0 === node } }
     /// The repository root a node belongs to.
     private func root(of node: FileNode) -> FileNode? { root(of: node.url) }
-    private func root(of url: URL) -> FileNode? {
+    func root(of url: URL) -> FileNode? {
         let path = url.standardizedFileURL.pathComponents
         return roots.filter { path.starts(with: $0.url.standardizedFileURL.pathComponents) }
             .max { $0.url.pathComponents.count < $1.url.pathComponents.count }
@@ -220,6 +224,11 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
     /// Whether a `Workspace` watches the roots; ~/Documents, browsed
     /// without one, re-lists on activation instead.
     var isWatched = true
+    /// Drops (FolderSidebar+Drop.swift): called before files move, so open
+    /// notes save first, and after, so their tabs follow.
+    var onWillTransfer: (([URL]) -> Void)?
+    var onItemsMoved: (([(from: URL, to: URL)]) -> Void)?
+    let dropState = SidebarDropState()
     @objc func refresh() {
         guard !isWatched else { return }
         for root in roots { apply(Workspace.Change(root: Workspace.canonicalPath(root.url), directories: nil)) }
@@ -239,7 +248,7 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
     }
     /// Updates changed directories in place, so expansion, selection and
     /// scroll position survive.
-    private func apply(_ change: Workspace.Change) {
+    func apply(_ change: Workspace.Change) {
         var stale: [FileNode] = []
         for root in roots where (canonicalRoots[ObjectIdentifier(root)] ?? Workspace.canonicalPath(root.url)) == change.root {
             // Listed children are already canonical; only the root's own

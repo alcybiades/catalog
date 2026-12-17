@@ -289,6 +289,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         sidebar.onBrowse = { [weak self] in self?.setBrowsing(true) }
         sidebar.onRefresh = { [weak self] in self?.workspace?.refreshIndex() }
         sidebar.onOpen = { [weak self] url in self?.openInCurrentTab(url) }
+        connectSidebarDrops()
         divider.onResize = { [weak self] width in
             guard let self else { return }
             self.sidebarCollapsed = width < 90
@@ -958,7 +959,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         }
     }
 
-    private func flushAutosave() {
+    func flushAutosave() {
         finishLiveEdit()
         autosaveTimer?.invalidate()
         autosaveTimer = nil
