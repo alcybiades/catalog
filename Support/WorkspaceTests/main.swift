@@ -521,45 +521,121 @@ check("selected folder is creation destination", creationSidebar.creationDirecto
 creationSidebar.refresh()
 check("refresh preserves selected directory", creationSidebar.creationDirectory?.standardizedFileURL.path == notes.standardizedFileURL.path)
 func settleSheet() { RunLoop.current.run(until: Date().addingTimeInterval(0.3)) }
-func createFromButton(_ label: String, name: String, cancel: Bool = false) {
-    rootActions().first { $0.toolTip == label }!.performClick(nil)
-    guard let sheet = controller.window?.attachedSheet,
-          let field = descendants(sheet.contentView!).compactMap({ $0 as? NSTextField }).first(where: { $0.isEditable }) else {
-        check("creation presents naming sheet", false); return
-    }
-    field.stringValue = name
-    controller.window?.endSheet(sheet, returnCode: cancel ? .alertSecondButtonReturn : .alertFirstButtonReturn)
-    settleSheet()
+// New items are created at once, untitled, with the name in inline edit
+// mode (no sheet); the steps below drive the field editor as typing would.
+func nameEditor() -> NSTextView? {
+    guard let editor = controller.window?.firstResponder as? NSTextView, editor.isFieldEditor else { return nil }
+    return editor
 }
-createFromButton("New Folder", name: "Created Folder")
+func editedName() -> String? { nameEditor()?.string }
+func selectedPart() -> String? {
+    guard let editor = nameEditor() else { return nil }
+    return (editor.string as NSString).substring(with: editor.selectedRange())
+}
+func typeName(_ text: String, all: Bool = false) {
+    guard let editor = nameEditor() else { return }
+    editor.insertText(text, replacementRange: all ? NSRange(location: 0, length: (editor.string as NSString).length) : editor.selectedRange())
+}
+func pressInName(_ selector: Selector) { nameEditor()?.doCommand(by: selector); settleSheet() }
+func selectedName() -> String? { (tree.item(atRow: tree.selectedRow) as? FileNode)?.url.lastPathComponent }
+func editingCell() -> NSView? {
+    guard let editor = nameEditor() else { return nil }
+    var view: NSView? = editor
+    while let current = view, !(current is NSTableCellView) { view = current.superview }
+    return view
+}
+let notesExpandedBefore = tree.isItemExpanded(treeNode(notes))
+let scrollBefore = (tree.enclosingScrollView?.contentView.bounds.origin.y) ?? 0
+rootActions().first { $0.toolTip == "New Folder" }!.performClick(nil)
+let untitledFolder = notes.appendingPathComponent("untitled folder")
+check("new folder: made at once, untitled, with no sheet", FileKind.classify(untitledFolder) == .folder && controller.window?.attachedSheet == nil)
+check("new folder: its row is selected with the whole name in edit mode",
+      selectedName() == "untitled folder" && editedName() == "untitled folder" && selectedPart() == "untitled folder")
+check("new folder: the edit is in that row's own cell", editingCell().map { tree.row(for: $0) } == tree.selectedRow)
+check("new folder: its parent stays expanded and the list doesn't jump", notesExpandedBefore && tree.isItemExpanded(treeNode(notes))
+      && abs(((tree.enclosingScrollView?.contentView.bounds.origin.y) ?? 0) - scrollBefore) < 0.5)
+let notesRows = (0..<tree.numberOfRows).compactMap { tree.item(atRow: $0) as? FileNode }.filter { $0.url.deletingLastPathComponent().standardizedFileURL.path == notes.standardizedFileURL.path }.map(\.url.lastPathComponent)
+check("new folder: inserted in its sorted place (\(notesRows))", notesRows == (try FileManager.default.contentsOfDirectory(at: notes, includingPropertiesForKeys: nil, options: .skipsHiddenFiles))
+      .map(FileNode.init).sorted { $0.isDirectory != $1.isDirectory ? $0.isDirectory : $0.url.lastPathComponent.localizedStandardCompare($1.url.lastPathComponent) == .orderedAscending }.map(\.url.lastPathComponent))
+typeName("Created")
+// A watcher report mid-edit (something else added a folder) holds until the edit ends.
+let arrived = notes.appendingPathComponent("Arrived")
+try FileManager.default.createDirectory(at: arrived, withIntermediateDirectories: false)
+Workspace.Change(root: Workspace.canonicalPath(root), directories: [Workspace.canonicalPath(notes)]).post()
+settleSheet()
+check("a watcher change mid-edit keeps the edit and the typed text", editedName() == "Created" && treeNode(arrived) == nil)
+typeName("Nested", all: true)
+pressInName(#selector(NSResponder.insertNewline(_:)))
+check("Return on a sibling's name refuses (keeps editing, nothing renamed)", editedName() == "Nested" && FileKind.classify(untitledFolder) == .folder)
+typeName("a/b", all: true)
+pressInName(#selector(NSResponder.insertNewline(_:)))
+check("Return on a name with a slash keeps editing", editedName() == "a/b")
+typeName("Created Folder", all: true)
+pressInName(#selector(NSResponder.insertNewline(_:)))
 let createdFolder = notes.appendingPathComponent("Created Folder")
-check("folder icon creates inside selected folder and selects result", FileKind.classify(createdFolder) == .folder && creationSidebar.creationDirectory?.standardizedFileURL.path == createdFolder.standardizedFileURL.path)
-createFromButton("New Markdown", name: "First note")
+check("Return commits the name: renamed on disk, editing over", FileKind.classify(createdFolder) == .folder
+      && !FileManager.default.fileExists(atPath: untitledFolder.path) && nameEditor() == nil)
+check("the renamed row stays selected in its sorted place", selectedName() == "Created Folder"
+      && tree.row(forItem: treeNode(createdFolder)) < tree.row(forItem: treeNode(notes.appendingPathComponent("Nested"))))
+check("the change held during the edit shows once it ends", treeNode(arrived) != nil)
+check("folder icon creates inside selected folder and selects result", creationSidebar.creationDirectory?.standardizedFileURL.path == createdFolder.standardizedFileURL.path)
+let tabsBeforeNaming = controller.documents.map(\.url)
+rootActions().first { $0.toolTip == "New Markdown" }!.performClick(nil)
+let untitledNote = createdFolder.appendingPathComponent("untitled.md")
+check("new markdown: untitled.md made at once, only its base name selected", FileManager.default.fileExists(atPath: untitledNote.path)
+      && editedName() == "untitled.md" && selectedPart() == "untitled")
+check("new markdown: no tab opens while it's being named", controller.documents.map(\.url) == tabsBeforeNaming)
+typeName("First note")
+pressInName(#selector(NSResponder.insertNewline(_:)))
 let createdNote = createdFolder.appendingPathComponent("First note.md")
 check("markdown icon adds extension and opens new file", FileManager.default.fileExists(atPath: createdNote.path) && controller.currentDocument.url?.standardizedFileURL.path == createdNote.standardizedFileURL.path)
+check("new markdown: the tab opens under the final name only", !FileManager.default.fileExists(atPath: untitledNote.path)
+      && !controller.documents.contains { $0.url?.lastPathComponent == "untitled.md" })
 check("selected file targets its parent", creationSidebar.creationDirectory?.standardizedFileURL.path == createdFolder.standardizedFileURL.path)
-createFromButton("New Markdown", name: "Cancelled", cancel: true)
-check("cancel creates nothing", !FileManager.default.fileExists(atPath: createdFolder.appendingPathComponent("Cancelled.md").path))
+rootActions().first { $0.toolTip == "New Markdown" }!.performClick(nil)
+typeName("Cancelled")
+pressInName(#selector(NSResponder.cancelOperation(_:)))
+check("Escape keeps the untitled name (the file already exists) and opens it", !FileManager.default.fileExists(atPath: createdFolder.appendingPathComponent("Cancelled.md").path)
+      && FileManager.default.fileExists(atPath: untitledNote.path) && controller.currentDocument.url?.lastPathComponent == "untitled.md" && nameEditor() == nil)
+tree.selectRowIndexes(IndexSet(integer: tree.row(forItem: treeNode(untitledNote))), byExtendingSelection: false)
+rootActions().first { $0.toolTip == "New Folder" }!.performClick(nil)
+typeName("x")
+typeName("", all: true)
+pressInName(#selector(NSResponder.insertNewline(_:)))
+check("an emptied name keeps the untitled one", FileKind.classify(createdFolder.appendingPathComponent("untitled folder")) == .folder && nameEditor() == nil)
+tree.selectRowIndexes(IndexSet(integer: tree.row(forItem: treeNode(untitledNote))), byExtendingSelection: false)
+rootActions().first { $0.toolTip == "New Folder" }!.performClick(nil)
+check("a second new folder is numbered, Finder style", editedName() == "untitled folder 2"
+      && FileKind.classify(createdFolder.appendingPathComponent("untitled folder 2")) == .folder)
+// Clicking away commits; a refused name there reverts rather than trapping focus.
+typeName("untitled folder")
+controller.window?.makeFirstResponder(tree)
+settleSheet()
+check("clicking away from a refused name reverts it", nameEditor() == nil && FileKind.classify(createdFolder.appendingPathComponent("untitled folder 2")) == .folder)
 let contextPoint = tree.convert(NSPoint(x: 60, y: tree.rect(ofRow: tree.row(forItem: treeNode(notes))).midY), to: nil)
 let contextEvent = NSEvent.mouseEvent(with: .rightMouseDown, location: contextPoint, modifierFlags: [], timestamp: 0,
     windowNumber: controller.window!.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
 let creationMenu = tree.menu(for: contextEvent)!
 check("right click targets clicked directory", creationSidebar.creationDirectory?.standardizedFileURL.path == notes.standardizedFileURL.path && (creationMenu.items.first?.representedObject as? URL)?.standardizedFileURL.path == notes.standardizedFileURL.path)
-check("Files context menu offers file and folder creation", creationMenu.items.contains { $0.title == "New File…" } && creationMenu.items.contains { $0.title == "New Folder…" })
+check("Files context menu offers file and folder creation, with no dialog ellipsis", creationMenu.items.contains { $0.title == "New File" } && creationMenu.items.contains { $0.title == "New Folder" })
+check("a row's context menu offers Rename", creationMenu.items.contains { $0.title == "Rename" })
 tree.collapseItem(tree.item(atRow: 0))
 tree.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
 let rootContextPoint = tree.convert(NSPoint(x: 60, y: tree.rect(ofRow: 0).midY), to: nil)
 let rootContextEvent = NSEvent.mouseEvent(with: .rightMouseDown, location: rootContextPoint, modifierFlags: [], timestamp: 0,
     windowNumber: controller.window!.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
 let rootMenu = tree.menu(for: rootContextEvent)!
-let newFileItem = rootMenu.items.first { $0.title == "New File…" }!
+check("the root row offers no Rename", !rootMenu.items.contains { $0.title == "Rename" })
+let returnKey = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: controller.window!.windowNumber,
+                                 context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!
+controller.window?.makeFirstResponder(tree)
+tree.keyDown(with: returnKey)
+check("Return on the root row doesn't rename it", nameEditor() == nil)
+let newFileItem = rootMenu.items.first { $0.title == "New File" }!
 NSApp.sendAction(newFileItem.action!, to: newFileItem.target, from: newFileItem)
-if let sheet = controller.window?.attachedSheet,
-   let field = descendants(sheet.contentView!).compactMap({ $0 as? NSTextField }).first(where: { $0.isEditable }) {
-    field.stringValue = "From context.md"
-    controller.window?.endSheet(sheet, returnCode: .alertFirstButtonReturn)
-    settleSheet()
-}
+check("new file: plain \"untitled\", whole name selected", editedName() == "untitled" && selectedPart() == "untitled")
+typeName("From context.md")
+pressInName(#selector(NSResponder.insertNewline(_:)))
 check("context creation expands a collapsed root and reveals the file", tree.isItemExpanded(tree.item(atRow: 0)) && (tree.item(atRow: tree.selectedRow) as? FileNode)?.url.lastPathComponent == "From context.md")
 let arbitrary = try WorkspaceItemKind.file.create(named: "data.json", in: createdFolder)
 check("new file preserves arbitrary extension", arbitrary.lastPathComponent == "data.json")
@@ -572,6 +648,63 @@ for invalid in ["", " ", ".", "..", "../escape", "a/b", "a:b", ".hidden"] {
     do { _ = try WorkspaceItemKind.markdown.create(named: invalid, in: notes); check("invalid name rejected: \(invalid)", false) }
     catch { }
 }
+// Renaming existing rows: Return on a selected row (Finder), or Rename in
+// its menu. Open tabs follow the file, and files inside a renamed folder.
+let tabBeforeRenames = controller.currentDocument
+controller.open(url: createdNote, forceNewTab: true)
+let noteTab = controller.currentDocument
+tree.expandItem(treeNode(notes))
+tree.expandItem(treeNode(createdFolder))
+tree.selectRowIndexes(IndexSet(integer: tree.row(forItem: treeNode(createdNote))), byExtendingSelection: false)
+controller.window?.makeFirstResponder(tree)
+tree.keyDown(with: returnKey)
+check("Return on a file row edits its base name (\(editedName() ?? "no edit"), \(selectedPart() ?? "-"))", editedName() == "First note.md" && selectedPart() == "First note")
+typeName("Renamed note")
+pressInName(#selector(NSResponder.insertNewline(_:)))
+let renamedNote = createdFolder.appendingPathComponent("Renamed note.md")
+check("renaming a file moves it and its tab follows", FileManager.default.fileExists(atPath: renamedNote.path) && !FileManager.default.fileExists(atPath: createdNote.path)
+      && controller.documents.contains { $0.url?.standardizedFileURL.path == renamedNote.standardizedFileURL.path }
+      && !controller.documents.contains { $0.url?.standardizedFileURL.path == createdNote.standardizedFileURL.path })
+check("the renamed file stays selected", selectedName() == "Renamed note.md")
+tree.keyDown(with: returnKey)
+typeName("Renamed note.md", all: true)
+pressInName(#selector(NSResponder.insertNewline(_:)))
+check("Return with the name unchanged keeps it", FileManager.default.fileExists(atPath: renamedNote.path) && nameEditor() == nil)
+tree.keyDown(with: returnKey)
+typeName("Something else")
+pressInName(#selector(NSResponder.cancelOperation(_:)))
+check("Escape on a rename keeps the old name", FileManager.default.fileExists(atPath: renamedNote.path) && nameEditor() == nil)
+controller.switchTab(to: controller.documents.firstIndex { $0 === noteTab }!)
+controller.textView.insertText(" unsaved", replacementRange: NSRange(location: controller.textView.string.utf16.count, length: 0))
+tree.expandItem(treeNode(createdFolder))
+let folderRow = tree.row(forItem: treeNode(createdFolder))
+tree.selectRowIndexes(IndexSet(integer: folderRow), byExtendingSelection: false)
+let folderMenu = tree.menu(for: NSEvent.mouseEvent(with: .rightMouseDown, location: tree.convert(NSPoint(x: 60, y: tree.rect(ofRow: folderRow).midY), to: nil),
+    modifierFlags: [], timestamp: 0, windowNumber: controller.window!.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)!
+let renameItem = folderMenu.items.first { $0.title == "Rename" }!
+NSApp.sendAction(renameItem.action!, to: renameItem.target, from: renameItem)
+check("Rename in a folder's menu edits its whole name", editedName() == "Created Folder" && selectedPart() == "Created Folder")
+typeName("Moved Folder")
+controller.window?.makeFirstResponder(tree)  // clicking away commits
+settleSheet()
+let movedFolder = notes.appendingPathComponent("Moved Folder")
+let movedNote = movedFolder.appendingPathComponent("Renamed note.md")
+check("clicking away commits a folder rename", FileKind.classify(movedFolder) == .folder && !FileManager.default.fileExists(atPath: createdFolder.path))
+check("a tab inside a renamed folder follows it", noteTab.url?.standardizedFileURL.path == movedNote.standardizedFileURL.path)
+check("the renamed folder stays expanded", treeNode(movedFolder).map { tree.isItemExpanded($0) } == true)
+controller.switchTab(to: controller.documents.firstIndex { $0 === noteTab }!)
+check("its unsaved edits save to the new path", (try? String(contentsOf: movedNote, encoding: .utf8))?.hasSuffix(" unsaved") == true
+      && !FileManager.default.fileExists(atPath: createdNote.path))
+tree.selectRowIndexes(IndexSet(integer: tree.row(forItem: treeNode(movedFolder))), byExtendingSelection: false)
+controller.window?.makeFirstResponder(tree)
+tree.keyDown(with: returnKey)
+typeName("moved folder", all: true)
+pressInName(#selector(NSResponder.insertNewline(_:)))
+check("a case-only rename goes through", (try? FileManager.default.contentsOfDirectory(atPath: notes.path))?.contains("moved folder") == true
+      && noteTab.url?.standardizedFileURL.path.contains("/moved folder/") == true)
+// Leave the window as the checks below expect: the note's own tab closed, focus in the editor.
+controller.closeTab(at: controller.documents.firstIndex { $0 === noteTab }!)
+if let index = controller.documents.firstIndex(where: { $0 === tabBeforeRenames }) { controller.switchTab(to: index) }
 snapshot("sidebar-creation")
 let expandedWidth = creationSidebar.frame.width
 control.performClick(nil)
@@ -3742,7 +3875,7 @@ try MainActor.assumeIsolated {
     check("agents: one living in another workspace sees neither this workspace nor its tab",
           agentElsewhere.workspaceSummary == nil && agentElsewhere.fileURL == nil && agentElsewhere.kind == .other)
     let rootTitles = menuTitles(window) { tree in (0..<tree.numberOfRows).first { (tree.item(atRow: $0) as? FileNode).map { same($0.url, bible) } == true } }
-    check("workspace: the root's menu is a folder's (no repository commands)", rootTitles.contains("New Folder…")
+    check("workspace: the root's menu is a folder's (no repository commands)", rootTitles.contains("New Folder")
           && !rootTitles.contains("Rename Repository…") && !rootTitles.contains("Remove from Workspace…"))
 
     // Opening into workspaces: anything inside a root brings the window

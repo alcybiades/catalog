@@ -226,3 +226,4 @@
 - iOS app (`iOS/`, `Sources/CatalogCore`): see `docs/ios.md` (`make ios-build`, `make ios-test`, simulator-only `-test-mode` flags).
 - Local mode (the default) and workspaces, one root folder each (switcher, Quick Open, scoping, test flags
   and `make test-workspaces`): see `docs/workspaces.md`.
+- New items and renaming in the sidebar (no dialogs; `SidebarNaming`, `SidebarNameEditor`, test flags `--sidebar-new`, `--sidebar-type`, `--sidebar-commit`): see `docs/sidebar-naming.md`.

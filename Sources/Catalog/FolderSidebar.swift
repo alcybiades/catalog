@@ -39,6 +39,12 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
     /// The browsed folder's path, in the lower-left corner.
     private let pathIcon = NSImageView()
     private let pathLabel = NSTextField(labelWithString: "")
+    /// Names a new or existing row in place (`SidebarRename.swift`).
+    private let nameEditor = SidebarNameEditor()
+    /// Watcher changes that arrived mid-rename, applied once it ends.
+    private var deferredChanges: [Workspace.Change] = []
+    /// What follows finished edits (opening a new file), held while another edit runs.
+    private var followUps: [() -> Void] = []
     /// Top-level rows: a `FileNode` per repository found, a
     /// `MissingRepositoryItem` per one that isn't.
     private var items: [AnyObject] = []
@@ -105,6 +111,7 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
         addSubview(pathIcon)
         addSubview(pathLabel)
         NotificationCenter.default.addObserver(self, selector: #selector(workspaceChanged(_:)), name: Workspace.didChangeNotification, object: nil)
+        configureNameEditor()
     }
     required init?(coder: NSCoder) { fatalError() }
     override func layout() {
@@ -131,6 +138,7 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
         SidebarTransition.fadeIn([browseButton, switcher, scroll, pathIcon, pathLabel])
     }
     func applyTheme() {
+        nameEditor.commit()
         refreshControls()
         outline.reloadData()
         updateRootActions()
@@ -155,6 +163,7 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
     /// for those still listed. A repository new to the list opens expanded
     /// when it is the active one.
     func setRepositories(_ list: [SidebarRepository], active: URL?) {
+        nameEditor.commit()
         let expanded = Set((0..<outline.numberOfRows).compactMap { row -> String? in
             guard let node = outline.item(atRow: row) as? FileNode, outline.isItemExpanded(node) else { return nil }
             return node.url.standardizedFileURL.path
@@ -240,6 +249,8 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
     /// Updates changed directories in place, so expansion, selection and
     /// scroll position survive.
     private func apply(_ change: Workspace.Change) {
+        // Mid-rename the tree holds still, so the edit and its text survive.
+        if nameEditor.isEditing { deferredChanges.append(change); return }
         var stale: [FileNode] = []
         for root in roots where (canonicalRoots[ObjectIdentifier(root)] ?? Workspace.canonicalPath(root.url)) == change.root {
             // Listed children are already canonical; only the root's own
@@ -271,6 +282,7 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
         updateRootActions()
     }
     func refreshFont() {
+        nameEditor.commit()
         pathLabel.font = Theme.interfaceFont(size: 10.5)
         switcher.needsDisplay = true
         needsLayout = true
@@ -302,11 +314,17 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
             if !items.isEmpty { menu.addItem(.separator()) }
         }
         if let directory = creationDirectory {
-            for (title, action) in [("New Folder…", #selector(newFolder(_:))), ("New File…", #selector(newFile(_:)))] {
+            for (title, action) in [("New Folder", #selector(newFolder(_:))), ("New File", #selector(newFile(_:)))] {
                 let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
                 item.target = self
                 item.representedObject = directory
             }
+            menu.addItem(.separator())
+        }
+        if let node = selectedItem as? FileNode, !isRoot(node) {
+            let item = menu.addItem(withTitle: "Rename", action: #selector(renameSelected(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = node.url
             menu.addItem(.separator())
         }
         menu.addItem(withTitle: "Refresh Folder", action: #selector(reloadFolder), keyEquivalent: "").target = self
@@ -320,9 +338,9 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
         guard let command = sender.representedObject as? RepositoryCommand else { return }
         onRepositoryAction?(command.action, command.id)
     }
-    @objc private func newFolder(_ sender: Any?) { promptForItem(.folder, sender: sender) }
-    @objc private func newFile(_ sender: Any?) { promptForItem(.file, sender: sender) }
-    @objc private func newMarkdown(_ sender: Any?) { promptForItem(.markdown, sender: sender) }
+    @objc private func newFolder(_ sender: Any?) { newItem(.folder, sender: sender) }
+    @objc private func newFile(_ sender: Any?) { newItem(.file, sender: sender) }
+    @objc private func newMarkdown(_ sender: Any?) { newItem(.markdown, sender: sender) }
 
     /// A root row's own creation buttons create in that repository, unless
     /// a folder inside it is selected.
@@ -340,36 +358,115 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
         return creationDirectory
     }
 
-    private func promptForItem(_ kind: WorkspaceItemKind, sender: Any?) {
-        guard let window, let directory = directory(for: sender) else { return }
-        let alert = NSAlert()
-        alert.messageText = kind == .folder ? "New Folder" : (kind == .markdown ? "New Markdown" : "New File")
-        alert.informativeText = "Create in \(directory.lastPathComponent)"
-        alert.addButton(withTitle: "Create")
-        alert.addButton(withTitle: "Cancel")
-        let field = NSTextField(string: kind == .folder ? "Untitled Folder" : "Untitled.md")
-        field.frame = NSRect(x: 0, y: 0, width: 320, height: 24)
-        field.setAccessibilityLabel("Name")
-        alert.accessoryView = field
-        alert.window.initialFirstResponder = field
-        alert.beginSheetModal(for: window) { [weak self] response in
-            guard response == .alertFirstButtonReturn, let self else { return }
-            do {
-                let url = try kind.create(named: field.stringValue, in: directory)
-                // Reveal it now rather than after the watcher's report.
-                if let root = self.root(of: directory) {
-                    self.apply(Workspace.Change(root: Workspace.canonicalPath(root.url), directories: [Workspace.canonicalPath(directory)]))
-                }
-                self.reveal(url)
-                if kind != .folder { self.onOpen?(url) }
-            } catch {
-                let errorAlert = NSAlert(error: error)
-                errorAlert.beginSheetModal(for: window)
-            }
+    // MARK: - New items and renaming in place
+
+    private func configureNameEditor() {
+        nameEditor.home = outline
+        nameEditor.rename = { [weak self] url, name in self?.renameItem(url, to: name) }
+        nameEditor.onEnd = { [weak self] old, new, reselect, then in self?.nameEditingEnded(old, new, reselect: reselect, then: then) }
+        outline.onReturn = { [weak self] in self?.renameSelected(nil) ?? false }
+    }
+
+    /// Creates an untitled item at once (no dialog) in the target folder and
+    /// puts its name into editing, as Finder and Xcode do. A new file opens
+    /// once its name is settled.
+    func newItem(_ kind: WorkspaceItemKind, sender: Any? = nil) {
+        nameEditor.commit()
+        guard let directory = directory(for: sender) else { return }
+        let start = kind == .folder ? SidebarNaming.folderName : kind == .markdown ? SidebarNaming.markdownName : SidebarNaming.fileName
+        let name = SidebarNaming.uniqueName(start, isDirectory: kind == .folder) {
+            FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path)
         }
-        field.selectText(nil)
-        if kind != .folder, let editor = field.currentEditor() {
-            editor.selectedRange = NSRange(location: 0, length: (field.stringValue as NSString).deletingPathExtension.utf16.count)
+        let url: URL
+        do { url = try kind.create(named: name, in: directory) } catch { NSSound.beep(); return }
+        // Reveal it now rather than after the watcher's report.
+        if let root = root(of: directory) {
+            apply(Workspace.Change(root: Workspace.canonicalPath(root.url), directories: [Workspace.canonicalPath(directory)]))
+        }
+        reveal(url, expandingTarget: false)
+        let open: ((URL) -> Void)? = kind == .folder ? nil : { [weak self] in self?.onOpen?($0) }
+        if !beginRenaming(url, then: open) { open?(url) }
+    }
+
+    /// Rename (the row menu) and Return on a selected row. Never a root.
+    @discardableResult
+    @objc private func renameSelected(_ sender: Any?) -> Bool {
+        let url = (sender as? NSMenuItem)?.representedObject as? URL
+            ?? (outline.item(atRow: outline.selectedRow) as? FileNode)?.url
+        guard let url else { return false }
+        return beginRenaming(url)
+    }
+
+    private func row(for url: URL) -> Int {
+        (0..<outline.numberOfRows).first { (outline.item(atRow: $0) as? FileNode)?.url.standardizedFileURL == url.standardizedFileURL } ?? -1
+    }
+
+    @discardableResult
+    private func beginRenaming(_ url: URL, then: ((URL) -> Void)? = nil) -> Bool {
+        let row = row(for: url)
+        guard row >= 0, let node = outline.item(atRow: row) as? FileNode, !isRoot(node) else { return false }
+        outline.scrollRowToVisible(row)
+        outline.layoutSubtreeIfNeeded()
+        guard let field = (outline.view(atColumn: 0, row: row, makeIfNecessary: true) as? SidebarFileCell)?.textField else { return false }
+        return nameEditor.begin(field, url: node.url, isDirectory: node.isDirectory, then: then)
+    }
+
+    /// Renames on disk; open tabs follow through the same notification as
+    /// the assistant's moves.
+    private func renameItem(_ url: URL, to name: String) -> URL? {
+        // Spelled as tabs spell it (/var, not a listing's /private/var),
+        // while it still exists to be standardized.
+        let url = url.standardizedFileURL
+        let target = url.deletingLastPathComponent().appendingPathComponent(name)
+        NotificationCenter.default.post(name: .agentWillModifyFile, object: nil, userInfo: ["url": url])
+        let manager = FileManager.default
+        do {
+            if name.compare(url.lastPathComponent, options: .caseInsensitive) == .orderedSame {
+                // A case-only change, by way of a temporary name.
+                let step = url.deletingLastPathComponent().appendingPathComponent(".\(name)-\(UUID().uuidString)")
+                try manager.moveItem(at: url, to: step)
+                do { try manager.moveItem(at: step, to: target) } catch { try? manager.moveItem(at: step, to: url); throw error }
+            } else {
+                try manager.moveItem(at: url, to: target)
+            }
+        } catch { return nil }
+        NotificationCenter.default.post(name: .agentDidModifyFiles, object: nil,
+                                        userInfo: ["urls": [url, target], "from": url, "to": target])
+        return target
+    }
+
+    /// Plays the changes held during the edit, moves a renamed row to its
+    /// sorted place (kept expanded and selected), then runs what followed.
+    private func nameEditingEnded(_ old: URL, _ new: URL, reselect: Bool, then: ((URL) -> Void)?) {
+        let held = deferredChanges
+        deferredChanges = []
+        // After the click (or key) that ended the edit has been handled.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let oldRow = self.row(for: old)
+            let wasExpanded = oldRow >= 0 && self.outline.isItemExpanded(self.outline.item(atRow: oldRow))
+            let selected = (self.outline.item(atRow: self.outline.selectedRow) as? FileNode)?.url.standardizedFileURL
+            held.forEach(self.apply)
+            if old.standardizedFileURL != new.standardizedFileURL, let root = self.root(of: new) {
+                let parent = new.deletingLastPathComponent()
+                self.apply(Workspace.Change(root: Workspace.canonicalPath(root.url), directories: [Workspace.canonicalPath(parent)]))
+            }
+            // A newer edit (New Folder while naming a note) keeps its row
+            // and focus: what follows this one waits for it.
+            let editing = self.nameEditor.isEditing
+            let row = self.row(for: new)
+            if row >= 0, !editing {
+                if wasExpanded { self.outline.expandItem(self.outline.item(atRow: row)) }
+                if reselect || selected == nil || selected == old.standardizedFileURL {
+                    self.outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+                    self.outline.scrollRowToVisible(row)
+                }
+            }
+            if let then { self.followUps.append { then(new) } }
+            guard !editing else { return }
+            let followUps = self.followUps
+            self.followUps = []
+            followUps.forEach { $0() }
         }
     }
 
@@ -381,12 +478,13 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
             }
         }
     }
-    /// Expands the tree down to `url` and selects it.
-    func reveal(_ url: URL) {
+    /// Expands the tree down to `url` (and `url` itself, unless
+    /// `expandingTarget` is false) and selects it.
+    func reveal(_ url: URL, expandingTarget: Bool = true) {
         var row = 0
         while row < outline.numberOfRows {
             if let node = outline.item(atRow: row) as? FileNode, node.isDirectory,
-               url.standardizedFileURL.path.hasPrefix(node.url.standardizedFileURL.path + "/") || url.standardizedFileURL == node.url.standardizedFileURL {
+               url.standardizedFileURL.path.hasPrefix(node.url.standardizedFileURL.path + "/") || (expandingTarget && url.standardizedFileURL == node.url.standardizedFileURL) {
                 outline.expandItem(node)
             }
             row += 1
@@ -569,6 +667,13 @@ private final class SidebarRowView: NSTableRowView {
 
 private final class SidebarOutlineView: NSOutlineView {
     var contextMenu: (() -> NSMenu?)?
+    /// Return on a selected row renames it (Finder); false lets it through.
+    var onReturn: (() -> Bool)?
+    override func keyDown(with event: NSEvent) {
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if [36, 76].contains(event.keyCode), modifiers.isEmpty, onReturn?() == true { return }
+        super.keyDown(with: event)
+    }
     override func menu(for event: NSEvent) -> NSMenu? {
         let row = row(at: convert(event.locationInWindow, from: nil))
         if row >= 0 { selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false) }
