@@ -225,6 +225,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // `--permission-mcp-info <file>` (test mode): a permission endpoint, for scripts.
         AgentPermissionScripting.start(args: args) { [weak self] in self?.keyController }
         WorkspaceScripting.run(args, key: { [weak self] in self?.keyController }, all: { [weak self] in self?.controllers ?? [] })
+        SidebarScripting.run(args) { [weak self] in self?.keyController }
         SidebarDropScripting.run(args) { [weak self] in self?.keyController }
         if let outPath = value(after: "--snapshot") {
             let delay = Double(value(after: "--snapshot-delay") ?? "") ?? 0.8
@@ -455,6 +456,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         .union(WorkspaceScripting.valueFlags)
         .union(SpreadsheetPane.valueFlags)
         .union(QuietChatScripting.valueFlags)
+        .union(SidebarScripting.valueFlags)
         .union(SidebarDropScripting.valueFlags)
 
     /// AppKit also delivers path-like launch arguments here, including flag

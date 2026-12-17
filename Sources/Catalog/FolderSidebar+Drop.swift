@@ -74,7 +74,9 @@ extension FolderSidebar {
 
     @objc func outlineView(_ outlineView: NSOutlineView, acceptDrop info: NSDraggingInfo, item: Any?, childIndex index: Int) -> Bool {
         cancelSpringLoading()
-        guard case .success(let drop) = resolveDrop(info, proposedItem: item) else { return false }
+        // A name being edited is committed first (its row may be the target).
+        commitNameEdit()
+        guard case .success(let drop) = resolveDrop(info, proposedItem: currentItem(item)) else { return false }
         performDrop(drop)
         return true
     }
@@ -92,7 +94,8 @@ extension FolderSidebar {
     fileprivate func armSpringLoading(_ folder: FileNode) {
         guard dropState.springNode !== folder else { return }
         cancelSpringLoading()
-        guard !outlineView.isItemExpanded(folder), let delay = Self.springLoadingDelay else { return }
+        // Rows don't open under a name being edited.
+        guard !isEditingName, !outlineView.isItemExpanded(folder), let delay = Self.springLoadingDelay else { return }
         dropState.springNode = folder
         dropState.springTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -119,6 +122,7 @@ extension FolderSidebar {
     // MARK: Transfer
 
     func performDrop(_ drop: DropResolution, completion: (() -> Void)? = nil) {
+        commitNameEdit()
         let steps = SidebarDrop.plan(sources: drop.sources, destination: drop.destination)
         let operation = drop.operation
         onWillTransfer?(steps.map(\.source))
@@ -154,6 +158,7 @@ extension FolderSidebar {
     /// or sends copies to the Trash. Runs synchronously so its redo
     /// registers as a redo.
     private func undoTransfer(_ steps: [SidebarDrop.Step], operation: SidebarDropOperation) {
+        commitNameEdit()
         onWillTransfer?(steps.map(\.target))
         let outcome: SidebarTransfer.Outcome
         let undone: [SidebarDrop.Step]
@@ -174,6 +179,7 @@ extension FolderSidebar {
     }
 
     private func redoTransfer(_ steps: [SidebarDrop.Step], operation: SidebarDropOperation) {
+        commitNameEdit()
         onWillTransfer?(steps.map(\.source))
         let outcome = SidebarTransfer.perform(steps, operation: operation)
         settle(outcome, operation: operation, moves: outcome.done.map { ($0.source, $0.target) })

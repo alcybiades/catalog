@@ -71,19 +71,8 @@ enum SidebarDrop {
     /// becomes "Budget 2024 2.md", not 2025). `taken` answers whether a
     /// name is in use (compare case-insensitively: most volumes are).
     static func uniqueName(_ name: String, isDirectory: Bool, taken: (String) -> Bool) -> String {
-        guard taken(name) else { return name }
-        var base = name, ext = ""
-        if !isDirectory {
-            let stem = (name as NSString).deletingPathExtension
-            let pathExtension = (name as NSString).pathExtension
-            if !stem.isEmpty && !pathExtension.isEmpty { base = stem; ext = "." + pathExtension }
-        }
-        var number = 2
-        while true {
-            let candidate = "\(base) \(number)\(ext)"
-            if !taken(candidate) { return candidate }
-            number += 1
-        }
+        // The same Finder numbering as a new untitled item's.
+        SidebarNaming.uniqueName(name, isDirectory: isDirectory, taken: taken)
     }
 
     // MARK: Plan

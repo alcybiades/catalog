@@ -53,7 +53,9 @@ test:
 	@.build/tests/permissions
 	@xcrun swiftc -o .build/tests/quiet-chat Sources/Catalog/Agent/AgentHeadlines.swift Support/QuietChatTests/main.swift
 	@.build/tests/quiet-chat
-	@xcrun swiftc -o .build/tests/sidebar-drop Sources/Catalog/SidebarDrop.swift Support/SidebarDropTests/main.swift
+	@xcrun swiftc -o .build/tests/sidebar-naming Sources/Catalog/SidebarNaming.swift Support/SidebarNamingTests/main.swift
+	@.build/tests/sidebar-naming
+	@xcrun swiftc -o .build/tests/sidebar-drop Sources/Catalog/SidebarDrop.swift Sources/Catalog/SidebarNaming.swift Support/SidebarDropTests/main.swift
 	@.build/tests/sidebar-drop
 	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/workspace-groups Sources/Catalog/AppState.swift Sources/Catalog/WorkspaceGroups.swift \
 		Support/WorkspaceGroupTests/main.swift
