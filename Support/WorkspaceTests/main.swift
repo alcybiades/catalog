@@ -1736,10 +1736,10 @@ MainActor.assumeIsolated {
         return abs(a.redComponent - b.redComponent) < 0.02 && abs(a.greenComponent - b.greenComponent) < 0.02
             && abs(a.blueComponent - b.blueComponent) < 0.02
     }
-    let original = ThemeKind.current
+    let original = ThemeChoice.current
     var wrong: [String] = []
     for kind in ThemeKind.allCases {
-        ThemeKind.current = kind
+        ThemeChoice.current = .fixed(kind)
         pane.refreshTheme()
         let background = Theme.palette.background
         backdrop.layer?.backgroundColor = background.cgColor
@@ -1755,7 +1755,7 @@ MainActor.assumeIsolated {
     }
     check("viewer: the theme's backdrop shows around the PDF's pages in every theme" + (wrong.isEmpty ? "" : " (\(wrong))"),
           pane.page != nil && wrong.isEmpty)
-    ThemeKind.current = original
+    ThemeChoice.current = original
     pane.suspend()
     window.close()
 }
