@@ -4036,5 +4036,26 @@ try MainActor.assumeIsolated {
     window.window?.close()
 }
 
+// Settings uses the native window buttons, not a drawn ×. Built, never shown.
+do {
+    let settings = SettingsWindowController(onFontChange: {})
+    settings.loadWindow()
+    let panel = settings.window
+    let buttons = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].compactMap { panel?.standardWindowButton($0) }
+    check("settings: has the three standard window buttons, shown", buttons.count == 3 && buttons.allSatisfy { !$0.isHidden })
+    check("settings: close is enabled, zoom greyed (fixed size)",
+          panel?.standardWindowButton(.closeButton)?.isEnabled == true && panel?.standardWindowButton(.zoomButton)?.isEnabled == false
+          && panel?.styleMask.contains(.closable) == true && panel?.styleMask.contains(.resizable) == false)
+    check("settings: no custom close control in its view tree",
+          panel?.contentView.map { descendants($0).contains { $0 is HoverCloseButton } } == false)
+    if let panel, let content = panel.contentView, let close = panel.standardWindowButton(.closeButton) {
+        content.layoutSubtreeIfNeeded()
+        let buttonsBottom = close.convert(close.bounds, to: nil).minY
+        let topmost = content.subviews.filter { !$0.isHidden }.map { $0.convert($0.bounds, to: nil).maxY }.max() ?? .infinity
+        check("settings: content starts below the window buttons", topmost <= buttonsBottom)
+    }
+    panel?.close()
+}
+
 print(failures == 0 ? "ALL WORKSPACE TESTS PASS" : "\(failures) FAILURES")
 exit(failures == 0 ? 0 : 1)

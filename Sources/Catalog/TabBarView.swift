@@ -611,8 +611,8 @@ private final class TabDragGhost {
 }
 
 /// A small "×" that swallows its own clicks so they don't select the tab.
-/// Also the settings panel's close affordance; its native titlebar controls
-/// are hidden to match the editor.
+/// Also the Connected Agents window's close affordance; its native titlebar
+/// controls are hidden.
 final class HoverCloseButton: NSView {
 
     var onClick: (() -> Void)?

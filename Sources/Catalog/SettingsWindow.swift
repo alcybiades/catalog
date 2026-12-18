@@ -66,11 +66,20 @@ final class SettingsWindowController: NSObject {
     }
 
     func show() {
-        if window == nil { build() }
+        loadWindow()
         window?.makeKeyAndOrderFront(nil)
     }
 
+    /// Builds the window without showing it (also what tests inspect).
+    func loadWindow() {
+        if window == nil { build() }
+    }
+
     private func build() {
+        // A fixed-size settings window, as macOS has them: the native close
+        // button is live; minimize and zoom show greyed (no `.miniaturizable`,
+        // no `.resizable`). The transparent full-size titlebar lets the
+        // backdrop run under the buttons, as in the editor windows.
         let panel = CatalogWindow(
             contentRect: NSRect(x: 0, y: 0, width: 455, height: 890),
             styleMask: [.titled, .fullSizeContentView, .closable],
@@ -81,20 +90,7 @@ final class SettingsWindowController: NSObject {
         panel.title = "Settings"
         panel.isReleasedWhenClosed = false
 
-        let container = applyTerminalBackdrop(to: panel)
-
-        // Native titlebar controls are hidden, so draw our own × in the
-        // corner, mirroring the tab strip's.
-        let close = HoverCloseButton()
-        close.onClick = { [weak panel] in panel?.close() }
-        close.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(close)
-        NSLayoutConstraint.activate([
-            close.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
-            close.topAnchor.constraint(equalTo: container.topAnchor, constant: 14),
-            close.widthAnchor.constraint(equalToConstant: 22),
-            close.heightAnchor.constraint(equalToConstant: 22),
-        ])
+        let container = applyTerminalBackdrop(to: panel, windowButtons: true)
 
         let heading = NSTextField(labelWithString: "settings")
         heading.font = Theme.interfaceFont(size: 12)
@@ -151,7 +147,8 @@ final class SettingsWindowController: NSObject {
         NSLayoutConstraint.activate([
             column.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 24),
             column.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -24),
-            column.topAnchor.constraint(equalTo: container.topAnchor, constant: 34),
+            // Below the titlebar strip that holds the window buttons.
+            column.topAnchor.constraint(equalTo: (panel.contentLayoutGuide as? NSLayoutGuide)?.topAnchor ?? container.topAnchor),
             themeRow.widthAnchor.constraint(equalToConstant: 405),
             bodyRow.widthAnchor.constraint(equalToConstant: 405),
             interfaceRow.widthAnchor.constraint(equalToConstant: 405),
