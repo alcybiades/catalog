@@ -96,7 +96,7 @@ final class PDFPane: NSView, ThemeRefreshing, NSSearchFieldDelegate, PDFDocument
     func applyTheme() {
         // Clear, so the pages sit on the window's own themed backdrop, as
         // an image does.
-        pdfView.backgroundColor = .clear
+        pdfView.clearBackdrop()
         message.font = Theme.interfaceFont(size: 14)
         message.textColor = Theme.secondary
         lockIcon.contentTintColor = Theme.secondary
@@ -443,6 +443,30 @@ final class CatalogPDFView: PDFView {
             scroll.automaticallyAdjustsContentInsets = false
             scroll.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
         }
+        clearBackdrop()
+    }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        clearBackdrop()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// A clear `backgroundColor` isn't enough: PDFKit's own scroll view
+    /// still draws its background (an opaque system gray, near white in
+    /// light appearances), hiding the theme's backdrop around the pages.
+    /// The pages keep their own white and shadow.
+    func clearBackdrop() {
+        backgroundColor = .clear
+        for scroll in Self.scrollViews(in: self) {
+            scroll.drawsBackground = false
+            scroll.contentView.drawsBackground = false
+        }
+    }
+
+    /// Whether anything of PDFKit's still paints over the backdrop.
+    var drawsOwnBackdrop: Bool {
+        Self.scrollViews(in: self).contains { $0.drawsBackground || $0.contentView.drawsBackground }
     }
 
     private var isFocused: Bool {
