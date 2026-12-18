@@ -29,7 +29,14 @@ extension EditorTextView {
 
     /// The cell whose text `location` is in or at an edge of.
     func tableCell(at location: Int, in row: MarkdownTable.Row) -> Int? {
-        row.cells.firstIndex { location >= $0.content.location && location <= NSMaxRange($0.content) }
+        if let index = row.cells.firstIndex(where: { location >= $0.content.location && location <= NSMaxRange($0.content) }) {
+            return index
+        }
+        // Spaces just typed at a cell's end are its text while the caret is
+        // after them, so Backspace deletes them and the caret stays put.
+        guard let padding = typedCellPadding, padding.length > 0,
+              location > padding.location, location <= NSMaxRange(padding) else { return nil }
+        return row.cells.firstIndex { NSMaxRange($0.content) == padding.location }
     }
 
     private func isConcealed(_ range: NSRange) -> Bool {

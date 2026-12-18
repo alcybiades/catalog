@@ -1385,6 +1385,50 @@ check("live: the background change waits to be highlighted", !otherDoc.pendingHi
 check("live: the background change is undoable", otherDoc.undoManager.canUndo)
 live.switchTab(to: live.documents.firstIndex { $0 === otherDoc }!)
 check("live: showing the tab highlights its change", otherDoc.pendingHighlight.isEmpty && live.textView.string == "Other note, changed.\n")
+
+// Typing into a table cell at a person's pace, with autosave and the file
+// watcher firing between keystrokes and an outside change to another line
+// arriving mid-edit: the tab, the focus, the typed text and the caret hold.
+let cellNote = liveFolder.appendingPathComponent("Cells.md")
+try "# Cells\n\n| Name | Qty |\n| :--- | ---: |\n| Ada | 1 |\n| Grace | 22 |\n\nAfter\n".write(to: cellNote, atomically: true, encoding: .utf8)
+live.open(url: liveFolder)
+check("cells: open a table note beside the others", live.open(url: cellNote, forceNewTab: true) && live.documents.count == 3)
+let cellDoc = live.currentDocument
+live.window?.makeFirstResponder(live.textView)
+func adaCell() -> String? {
+    let text = live.textView.string as NSString
+    guard let (block, index) = live.textView.tableRow(at: text.range(of: "| Ada").location + 2) else { return nil }
+    return text.substring(with: block.table.rows[index].cells[0].content)
+}
+func adaCellEnd() -> Int? {
+    let text = live.textView.string as NSString
+    guard let (block, index) = live.textView.tableRow(at: text.range(of: "| Ada").location + 2) else { return nil }
+    return NSMaxRange(block.table.rows[index].cells[0].content)
+}
+live.textView.setSelectedRange(NSRange(location: adaCellEnd() ?? 0, length: 0))
+var cellSteady = true
+var cellExpected = "Ada"
+for (index, character) in " Lovelace wrote notes".enumerated() {
+    live.textView.insertText(String(character), replacementRange: NSRange(location: NSNotFound, length: 0))
+    cellExpected.append(character)
+    if index == 9 {
+        // Saved by now (the pauses outlast the autosave); another line changes on disk.
+        spin(until: { !cellDoc.edited }, timeout: 3)
+        try disk(cellNote).replacingOccurrences(of: "After", with: "After, changed outside").write(to: cellNote, atomically: true, encoding: .utf8)
+    }
+    RunLoop.current.run(until: Date().addingTimeInterval([0.05, 0.9, 0.1, 1.0][index % 4]))
+    // A trailing space is the cell's padding in the source until the next word.
+    if live.currentDocument !== cellDoc || live.window?.firstResponder !== live.textView
+        || adaCell() != cellExpected.trimmingCharacters(in: .whitespaces)
+        || live.textView.selectedRange() != NSRange(location: (adaCellEnd() ?? -1) + (character == " " ? 1 : 0), length: 0) {
+        cellSteady = false
+        print("  cells: after \(index) \(String(reflecting: character)): tab \(live.current), cell \(adaCell() ?? "nil"), caret \(live.textView.selectedRange())")
+    }
+}
+check("cells: typing never changes the tab, the focus, the cell's text or the caret", cellSteady)
+spin(until: { !cellDoc.edited && disk(cellNote).contains("Ada Lovelace wrote notes") }, timeout: 3)
+check("cells: the edit and the outside change both reach the file",
+      disk(cellNote).contains("| Ada Lovelace wrote notes |") && disk(cellNote).contains("After, changed outside") && live.textView.string == disk(cellNote))
 live.window?.close()
 
 // MARK: - MCP servers
@@ -3427,11 +3471,14 @@ MainActor.assumeIsolated {
     wait(1.5)
     check("grid: reading the file or touching its attributes doesn't reload it", pane.presentations == 1)
     pane.scrollViewForTests.contentView.scroll(to: NSPoint(x: 0, y: 0))
+    pane.pick(row: 1, column: 1, scroll: false)
     try? "Name,City,Amount,Note\r\nAda Example,Zürich,1200,changed\r\nBo Placeholder,Oslo,300,\r\nCy Sample,Lima,45,x\r\nDee New,Rome,7,\r\n"
         .write(to: people, atomically: true, encoding: .utf8)
     wait(5) { pane.presentations > 1 }
     wait(1)
     check("grid: a saved change reloads once, in place", pane.presentations == 2 && pane.source?.rowCount == 4 && pane.string(row: 0, column: 3) == "changed")
+    check("grid: the picked cell stays picked through a reload", pane.current?.row == 1 && pane.current?.column == 1
+          && pane.tableView.selectedRowIndexes == IndexSet(integer: 1))
 
     // A TSV.
     pane.show(tabbed)

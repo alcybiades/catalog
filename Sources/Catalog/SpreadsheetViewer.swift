@@ -406,6 +406,10 @@ final class SpreadsheetPane: NSView, ThemeRefreshing, NSTableViewDataSource, NST
         if !sameColumns { configureColumns(for: sheet, keepingWidths: keeping) }
         else { updateTitles(for: sheet) }
         tableView.reloadData()
+        // The picked cell stays picked (its row selected) through a reload.
+        if let current, !tableView.selectedRowIndexes.contains(current.row) {
+            tableView.selectRowIndexes(IndexSet(integer: current.row), byExtendingSelection: false)
+        }
         if keeping { tableView.scroll(origin) }
         // A sort waits for the whole file, then applies again.
         if complete, let column = sortColumn, column < sheet.columnCount { sort(column: column, ascending: sortAscending) }

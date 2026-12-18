@@ -231,6 +231,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         WorkspaceScripting.run(args, key: { [weak self] in self?.keyController }, all: { [weak self] in self?.controllers ?? [] })
         SidebarScripting.run(args) { [weak self] in self?.keyController }
         SidebarDropScripting.run(args) { [weak self] in self?.keyController }
+        TypingScripting.run(args) { [weak self] in self?.keyController }
         AppearanceScripting.run(args) { [weak self] in
             args.contains("--settings") ? self?.settings?.window : self?.keyController?.window
         }
@@ -466,6 +467,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         .union(SidebarScripting.valueFlags)
         .union(SidebarDropScripting.valueFlags)
         .union(AppearanceScripting.valueFlags)
+        .union(TypingScripting.valueFlags)
 
     /// AppKit also delivers path-like launch arguments here, including flag
     /// values such as the --snapshot output path (which doesn't exist yet).

@@ -999,6 +999,42 @@ do {
     checkTrue("the delimiter row conceals once the caret leaves", tv.textStorage?.attribute(.mdMarker, at: 12, effectiveRange: nil) != nil)
     tv.insertText("x|y", replacementRange: NSRange(location: NSNotFound, length: 0))
     check("a new row's cells take typing", tv.string, "| a | b |\n|---|---|\n| x\\|y  |   |")
+
+    // A space typed at a cell's end is padding in the source until more
+    // text follows; it must still show, move the caret, and delete.
+    func caretX(_ tv: EditorTextView) -> CGFloat {
+        let layout = tv.layoutManager!
+        layout.ensureLayout(for: tv.textContainer!)
+        let glyph = layout.glyphIndexForCharacter(at: tv.selectedRange().location)
+        return layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minX + layout.location(forGlyphAt: glyph).x
+    }
+    func type(_ tv: EditorTextView, _ text: String) {
+        for character in text { tv.insertText(String(character), replacementRange: NSRange(location: NSNotFound, length: 0)) }
+    }
+    tv = tableView(caretAfter: "Ada")
+    let beforeSpace = caretX(tv)
+    type(tv, " ")
+    checkTrue("a space typed at a cell's end shows", tv.textStorage?.attribute(.mdMarker, at: tv.selectedRange().location - 1, effectiveRange: nil) == nil)
+    checkTrue("a space typed at a cell's end moves the caret", caretX(tv) > beforeSpace + 1)
+    let afterSpace = caretX(tv)
+    type(tv, "B")
+    check("a word typed after it joins the cell", tv.string, source.replacingOccurrences(of: "| Ada |", with: "| Ada B |"))
+    checkTrue("the caret moves on from there, never back", caretX(tv) > afterSpace)
+    tv = tableView(caretAfter: "Ada")
+    type(tv, "  ")
+    tv.deleteBackward(nil)
+    tv.deleteBackward(nil)
+    check("Backspace deletes spaces just typed at a cell's end", tv.string, source)
+    tv.deleteBackward(nil)
+    check("then the cell's text", tv.string, source.replacingOccurrences(of: "| Ada |", with: "| Ad |"))
+    tv = tableView(caretAfter: "Ada")
+    type(tv, " ")
+    tv.moveRight(nil)
+    checkTrue("leaving the cell conceals the typed space again",
+              tv.textStorage?.attribute(.mdMarker, at: NSMaxRange((source as NSString).range(of: "Ada")), effectiveRange: nil) != nil)
+    tv = tableView(caretAfter: "Grace")
+    type(tv, " |")
+    check("a pipe typed after a space is still escaped", tv.string, source.replacingOccurrences(of: "| Grace |", with: "| Grace \\| |"))
 }
 
 // Incremental passes over text with tables match a full pass.
@@ -1139,6 +1175,18 @@ do {
     tv.display()
     layout.setTableHidden(false, at: header)
     checkTrue("showing it again asks for a redraw", tv.needsDisplay)
+    // Typing at the end of the last cell widens the table under the caret;
+    // the table scrolls along so the caret and the new text stay in view.
+    tv.setSelectedRange(NSRange(location: NSMaxRange((tv.string as NSString).range(of: "cell 12")), length: 0))
+    var typedInView = true
+    for character in "abcdefghijklmnopqrstuvwxyz" {
+        tv.insertText(String(character), replacementRange: NSRange(location: NSNotFound, length: 0))
+        guard let table = layout.tableBlock(at: header), let frame = layout.tableWindow(table.block) else { typedInView = false; break }
+        let glyph = layout.glyphIndexForCharacter(at: tv.selectedRange().location)
+        let x = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minX + layout.location(forGlyphAt: glyph).x
+        if x < frame.left - 0.5 || x > frame.left + frame.view + 0.5 { typedInView = false }
+    }
+    checkTrue("typing at the end of a wide table's last cell keeps the caret in its frame", typedInView)
     let narrow = makeTV("| a | b |\n| - | - |\n| 1 | 2 |\n", caret: 0)
     narrow.rehighlight()
     checkTrue("a table that fits doesn't scroll",

@@ -633,6 +633,10 @@ final class MarkdownHighlighter {
     /// The caret. An embedded quote containing it shows its syntax, dimmed,
     /// so the attribution can be edited.
     var revealLocation: Int?
+    /// Spaces just typed at the end of a table cell, with the caret still
+    /// after them. In the source they're the cell's padding until more text
+    /// follows, but concealing them would swallow the keystroke, so they show.
+    var shownCellPadding: NSRange?
 
     private var loadedEmbeds: [String: ImageEmbed] = [:]
     private var failedImagePaths: Set<String> = []
@@ -1145,7 +1149,7 @@ final class MarkdownHighlighter {
         var position = row.line.location
         for (index, cell) in row.cells.enumerated() {
             conceal(NSRange(location: position, length: cell.content.location - position))
-            position = NSMaxRange(cell.content)
+            position = NSMaxRange(shownContent(cell, in: text))
             // An escaped pipe shows as a pipe.
             let content = text.substring(with: cell.content) as NSString
             var search = NSRange(location: 0, length: content.length)
@@ -1173,6 +1177,15 @@ final class MarkdownHighlighter {
         return false
     }
 
+    /// A cell's text as it shows: its content, and spaces just typed after
+    /// it (`shownCellPadding`).
+    private func shownContent(_ cell: MarkdownTable.Cell, in text: NSString) -> NSRange {
+        guard let padding = shownCellPadding, padding.length > 0, padding.location == NSMaxRange(cell.content),
+              NSMaxRange(padding) <= NSMaxRange(cell.range), NSMaxRange(padding) <= text.length,
+              text.substring(with: padding).allSatisfy({ $0 == " " }) else { return cell.content }
+        return NSRange(location: cell.content.location, length: NSMaxRange(padding) - cell.content.location)
+    }
+
     /// Aligns a styled table's cells into columns, each as wide as its
     /// widest cell. A cell's text is placed by kerning the concealed
     /// characters before it — the first carries the gap to the column's
@@ -1196,7 +1209,7 @@ final class MarkdownHighlighter {
         var contentWidths: [[CGFloat]] = []
         var columnWidths = [CGFloat](repeating: (style.fontSize * 1.2).rounded(), count: columns)
         for row in textRows {
-            let widths = row.cells.map { width($0.content) }
+            let widths = row.cells.map { width(shownContent($0, in: ts.string as NSString)) }
             for (column, value) in widths.enumerated() { columnWidths[column] = max(columnWidths[column], value.rounded(.up)) }
             contentWidths.append(widths)
         }
@@ -1257,7 +1270,7 @@ final class MarkdownHighlighter {
             ts.addAttribute(.paragraphStyle, value: paragraph, range: row.line)
             var x = max(lead, target(0)) + widths[0]
             for column in row.cells.indices.dropFirst() {
-                let previousEnd = NSMaxRange(row.cells[column - 1].content)
+                let previousEnd = NSMaxRange(shownContent(row.cells[column - 1], in: ts.string as NSString))
                 let separator = NSRange(location: previousEnd, length: row.cells[column].content.location - previousEnd)
                 guard separator.length > 0 else { continue }
                 let total = max(0, target(column) - x - width(separator))
