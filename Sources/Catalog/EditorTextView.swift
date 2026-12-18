@@ -310,10 +310,30 @@ final class EditorTextView: NSTextView {
     /// coordinates; `highlightEdits()` restyles just these lines.
     private var pendingEdit: NSRange?
 
+    /// Spaces typed at the end of a table cell, the caret still after them:
+    /// they show (`MarkdownHighlighter.shownCellPadding`) and count as the
+    /// cell's text until the caret leaves. Follows edits to the text.
+    private(set) var typedCellPadding: NSRange? {
+        didSet { highlighter.shownCellPadding = typedCellPadding }
+    }
+    /// Spaces are going into `typedCellPadding`, which already covers them.
+    private var typingCellPadding = false
+
     @objc private func storageDidProcessEditing(_ note: Notification) {
         guard let storage = note.object as? NSTextStorage, storage === textStorage,
               storage.editedMask.contains(.editedCharacters) else { return }
         let edited = storage.editedRange
+        if let padding = typedCellPadding, !typingCellPadding {
+            let delta = storage.changeInLength
+            let oldEnd = NSMaxRange(edited) - delta
+            if edited.location >= padding.location, oldEnd <= NSMaxRange(padding) {
+                typedCellPadding = NSRange(location: padding.location, length: max(0, padding.length + delta))
+            } else if oldEnd <= padding.location {
+                typedCellPadding = NSRange(location: padding.location + delta, length: padding.length)
+            } else if edited.location < NSMaxRange(padding) {
+                typedCellPadding = nil
+            }
+        }
         guard let pending = pendingEdit else { pendingEdit = edited; return }
         // Shift the earlier range's end past this edit, then union.
         var pendingEnd = NSMaxRange(pending)
@@ -396,6 +416,13 @@ final class EditorTextView: NSTextView {
     override func didChangeText() {
         super.didChangeText()
         highlightEdits()
+        // The selection moved (and asked to reveal the caret) before the
+        // edit was styled, so a wide table was scrolled by its old columns:
+        // typing at a cell's end ran the caret and the new text out of the
+        // table's frame. Reveal it again now the columns are laid out.
+        if selectedRange().length == 0, let tables = layoutManager as? CodeBackgroundLayoutManager {
+            tables.revealTableCharacter(selectedRange().location)
+        }
     }
 
     // MARK: - WYSIWYG: the caret skips concealed markers
@@ -497,6 +524,17 @@ final class EditorTextView: NSTextView {
     /// Clicks and vertical movement can land the caret inside a concealed
     /// run; snap it to the nearer edge.
     @objc private func selectionChanged() {
+        // Spaces typed at a cell's end conceal again once the caret leaves them.
+        if let padding = typedCellPadding, !typingCellPadding {
+            let caret = selectedRange()
+            if caret.length > 0 || caret.location <= padding.location || caret.location > NSMaxRange(padding) {
+                typedCellPadding = nil
+                if pendingEdit == nil, padding.length > 0, let textStorage, NSMaxRange(padding) <= textStorage.length {
+                    highlighter.revealLocation = caret.location
+                    highlighter.highlight(textStorage, lines: padding)
+                }
+            }
+        }
         repaintSelectionNeighborhood()
         updateQuoteReveal()
         // A caret moving into a wide table's hidden columns scrolls them in.
@@ -1051,6 +1089,18 @@ final class EditorTextView: NSTextView {
                 }
             }
         }
+        let padding = replacementRange.location == NSNotFound && !hasMarkedText() ? cellPadding(beforeTyping: inserted) : nil
+        if let padding {
+            // The spaces show from the edit's own styling pass on.
+            let end = selectedRange().location + ((inserted ?? "") as NSString).length
+            typingCellPadding = true
+            typedCellPadding = NSRange(location: padding.location, length: end - padding.location)
+            super.insertText(string, replacementRange: replacementRange)
+            typingCellPadding = false
+            if selectedRange() != NSRange(location: end, length: 0) { typedCellPadding = nil }
+            return
+        }
+        if replacementRange.location == NSNotFound { typedCellPadding = nil }
         super.insertText(string, replacementRange: replacementRange)
         if inserted == " ", replacementRange.location == NSNotFound, !hasMarkedText() { expandTaskShorthand() }
         if referencesEnabled, referenceCandidates != nil, !hasMarkedText() {
@@ -1077,6 +1127,21 @@ final class EditorTextView: NSTextView {
         if prefix.trimmingCharacters(in: .whitespaces) == "/" {
             showSlashMenu(slashRange: NSRange(location: caret - 1, length: 1))
         }
+    }
+
+    /// Where spaces about to be typed at the caret extend a table cell's
+    /// text: the caret is at the cell's visible end (or after spaces just
+    /// typed there). Nil for anything else.
+    private func cellPadding(beforeTyping inserted: String?) -> NSRange? {
+        guard let inserted, !inserted.isEmpty, inserted.allSatisfy({ $0 == " " }) else { return nil }
+        let sel = selectedRange()
+        guard sel.length == 0, let (block, index) = tableRow(at: sel.location) else { return nil }
+        let row = block.table.rows[index]
+        guard row.kind != .delimiter else { return nil }
+        if let padding = typedCellPadding, NSMaxRange(padding) == sel.location,
+           row.cells.contains(where: { NSMaxRange($0.content) == padding.location }) { return padding }
+        guard row.cells.contains(where: { NSMaxRange($0.content) == sel.location }) else { return nil }
+        return NSRange(location: sel.location, length: 0)
     }
 
     private struct SlashCommand {

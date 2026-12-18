@@ -229,3 +229,4 @@
 - New items and renaming in the sidebar (no dialogs; `SidebarNaming`, `SidebarNameEditor`, test flags `--sidebar-new`, `--sidebar-type`, `--sidebar-commit`): see `docs/sidebar-naming.md`.
 - Dropping files on the sidebar (move, Option copies, undo) and its test flags (`--sidebar-drop`, `--sidebar-drop-source`, `--sidebar-dump`, …): see `docs/sidebar-drop.md`.
 - System and System Glass themes (follow the light/dark appearance; `--theme system|system-glass`) and simulating an appearance change in a test instance (`--appearance`, `--appearance-switch`, never the machine's setting): see `docs/themes.md`.
+- Editing Markdown table cells (what holds while typing, the `--type` test flag that types like a person with `CATALOG_TYPE_LOG`): see `docs/table-cell-editing.md`.
