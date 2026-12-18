@@ -1705,6 +1705,61 @@ MainActor.assumeIsolated {
     window.close()
 }
 
+// MARK: - The PDF viewer: the theme's backdrop shows around the pages
+
+MainActor.assumeIsolated {
+    let file = fixture.appendingPathComponent("Backdrop.pdf")
+    writeFixturePDF(file, pages: 3)
+    // The window's themed backdrop stands behind the pane, as in a tab.
+    let backdrop = NSView(frame: NSRect(x: 0, y: 0, width: 500, height: 400))
+    backdrop.wantsLayer = true
+    let pane = PDFPane(frame: backdrop.bounds)
+    backdrop.addSubview(pane)
+    let window = NSWindow(contentRect: backdrop.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = backdrop
+    check("viewer: PDFKit draws no backdrop of its own, from the start", !pane.pdfView.drawsOwnBackdrop)
+    pane.show(file)
+    let deadline = Date().addingTimeInterval(15)
+    while pane.presentations == 0, Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
+    /// The color in the left margin, beside the first page.
+    func margin() -> NSColor? {
+        pane.pdfView.layoutDocumentView()
+        backdrop.layoutSubtreeIfNeeded()
+        backdrop.displayIfNeeded()
+        guard let rep = backdrop.bitmapImageRepForCachingDisplay(in: backdrop.bounds) else { return nil }
+        backdrop.cacheDisplay(in: backdrop.bounds, to: rep)
+        return rep.colorAt(x: 4 * rep.pixelsWide / Int(backdrop.bounds.width), y: rep.pixelsHigh / 2)
+    }
+    func close(_ a: NSColor?, _ b: NSColor) -> Bool {
+        guard let a = a?.usingColorSpace(.sRGB), let b = b.usingColorSpace(.sRGB) else { return false }
+        return abs(a.redComponent - b.redComponent) < 0.02 && abs(a.greenComponent - b.greenComponent) < 0.02
+            && abs(a.blueComponent - b.blueComponent) < 0.02
+    }
+    let original = ThemeKind.current
+    var wrong: [String] = []
+    for kind in ThemeKind.allCases {
+        ThemeKind.current = kind
+        pane.refreshTheme()
+        let background = Theme.palette.background
+        backdrop.layer?.backgroundColor = background.cgColor
+        // The backdrop alone, rendered the same way (so color matching
+        // applies equally), against the margin with the pane over it.
+        pane.isHidden = true
+        let alone = margin()
+        pane.isHidden = false
+        let seen = margin()
+        if let alone, !close(seen, alone) || pane.pdfView.drawsOwnBackdrop {
+            wrong.append("\(kind.rawValue): \(seen?.usingColorSpace(.sRGB)?.rgbHexString ?? "nil") over \(alone.usingColorSpace(.sRGB)?.rgbHexString ?? "?")")
+        } else if alone == nil { wrong.append("\(kind.rawValue): no capture") }
+    }
+    check("viewer: the theme's backdrop shows around the PDF's pages in every theme" + (wrong.isEmpty ? "" : " (\(wrong))"),
+          pane.page != nil && wrong.isEmpty)
+    ThemeKind.current = original
+    pane.suspend()
+    window.close()
+}
+
 // MARK: - Video and audio
 
 MainActor.assumeIsolated {

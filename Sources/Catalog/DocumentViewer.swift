@@ -121,7 +121,7 @@ final class DocumentPane: NSView, ThemeRefreshing {
     func applyTheme() {
         let dark = chrome == .lightbox || Theme.palette.isDark
         appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-        pdfView.backgroundColor = .clear
+        pdfView.clearBackdrop()
         message.font = Theme.interfaceFont(size: 14)
         message.textColor = chrome == .lightbox ? .white : Theme.secondary
         icon.contentTintColor = chrome == .lightbox ? .white : Theme.secondary
