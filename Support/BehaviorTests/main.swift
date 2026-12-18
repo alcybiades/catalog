@@ -45,6 +45,89 @@ checkTrue("semantic color supports no color", Theme.bold == nil)
 Theme.bold = originalBoldColor
 Theme.italic = originalItalicColor
 
+// System and System Glass: the stored choice resolves to a concrete theme
+// by the app's appearance, in one place (ThemeStore).
+do {
+    let storedTheme = AppState.defaults.object(forKey: "theme")
+    for (choice, light, dark) in [(ThemeChoice.system, ThemeKind.light, ThemeKind.dark),
+                                  (.systemGlass, .lightGlass, .darkGlass), (.fixed(.paper), .paper, .paper),
+                                  (.fixed(.plasma), .plasma, .plasma)] {
+        check("\(choice.title) resolves in a light appearance", choice.resolved(dark: false).rawValue, light.rawValue)
+        check("\(choice.title) resolves in a dark appearance", choice.resolved(dark: true).rawValue, dark.rawValue)
+    }
+    check("the picker lists System and System Glass first",
+          ThemeChoice.allCases.map(\.title).joined(separator: ","),
+          "System,System Glass,Plasma,Dark,Dark Glass,Light,Light Glass,Paper")
+    for (value, want) in [("system", "system"), ("system-glass", "system-glass"), ("systemGlass", "system-glass"),
+                          ("System Glass", "system-glass"), ("darkGlass", "darkGlass"), ("dark-glass", "darkGlass"),
+                          ("light", "light"), ("automatic", "system-glass")] {
+        check("theme value \(value.debugDescription) parses", ThemeChoice(storageValue: value)?.storageValue ?? "nil", want)
+    }
+    checkTrue("an unknown theme value doesn't parse", ThemeChoice(storageValue: "neon") == nil)
+    checkTrue("only System and System Glass follow the system",
+              ThemeChoice.system.followsSystem && ThemeChoice.systemGlass.followsSystem
+              && !ThemeChoice.allCases.dropFirst(2).contains(where: \.followsSystem))
+    AppState.defaults.removeObject(forKey: "theme")
+    ThemeStore.shared.reload()
+    check("a fresh install keeps Plasma", ThemeStore.shared.choice.storageValue, "plasma")
+
+    checkTrue("darkAqua is dark", ThemeStore.isDark(NSAppearance(named: .darkAqua)!))
+    checkTrue("vibrantDark is dark", ThemeStore.isDark(NSAppearance(named: .vibrantDark)!))
+    checkTrue("aqua is light", !ThemeStore.isDark(NSAppearance(named: .aqua)!))
+
+    var changes = 0
+    let token = NotificationCenter.default.addObserver(forName: .themeDidChange, object: nil, queue: nil) { _ in changes += 1 }
+    ThemeChoice.current = .system
+    check("System stays stored as such", AppState.defaults.string(forKey: "theme") ?? "", "system")
+    ThemeStore.shared.systemAppearanceChanged(dark: false)
+    changes = 0
+    ThemeStore.shared.systemAppearanceChanged(dark: true)
+    check("System follows a dark appearance to Dark", ThemeStore.shared.kind.rawValue, "dark")
+    check("ThemeKind.current is the resolved theme", ThemeKind.current.rawValue, "dark")
+    checkTrue("System's palette turns dark", Theme.palette.isDark && Theme.palette.blurRadius == 0)
+    check("an appearance change re-themes once", "\(changes)", "1")
+    ThemeStore.shared.systemAppearanceChanged(dark: true)
+    check("an unchanged appearance doesn't re-theme", "\(changes)", "1")
+    // A semantic color set under System edits the theme drawn now.
+    Theme.bold = NSColor(hex: 0x224466)
+    check("System's color override goes to Dark", AppState.defaults.string(forKey: "dark.boldColor") ?? "", "224466")
+    AppState.defaults.removeObject(forKey: "dark.boldColor")
+    ThemeStore.shared.systemAppearanceChanged(dark: false)
+    check("System follows a light appearance to Light", ThemeStore.shared.kind.rawValue, "light")
+    checkTrue("System's palette turns light", !Theme.palette.isDark)
+
+    ThemeChoice.current = .systemGlass
+    check("System Glass in a light appearance is Light Glass", ThemeStore.shared.kind.rawValue, "lightGlass")
+    ThemeStore.shared.systemAppearanceChanged(dark: true)
+    check("System Glass follows a dark appearance to Dark Glass", ThemeStore.shared.kind.rawValue, "darkGlass")
+    checkTrue("System Glass draws over the blur", Theme.palette.blurRadius > 0 && Theme.palette.isDark)
+
+    ThemeChoice.current = .fixed(.paper)
+    changes = 0
+    ThemeStore.shared.systemAppearanceChanged(dark: false)
+    check("a fixed theme ignores the system", "\(changes),\(ThemeStore.shared.kind.rawValue)", "0,paper")
+
+    // Live: the store follows NSApp.effectiveAppearance through KVO, and
+    // following never sets the app's appearance itself (no feedback).
+    ThemeChoice.current = .system
+    ThemeStore.shared.followSystemAppearance(of: NSApp)
+    checkTrue("following leaves the app's appearance unset", NSApp.appearance == nil)
+    NSApp.appearance = NSAppearance(named: .darkAqua)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    check("an app appearance change reaches System", ThemeStore.shared.kind.rawValue, "dark")
+    NSApp.appearance = NSAppearance(named: .aqua)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    check("and back", ThemeStore.shared.kind.rawValue, "light")
+    NSApp.appearance = nil
+    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    check("System resolves against the system's own appearance once unset",
+          ThemeStore.shared.kind.rawValue, ThemeStore.isDark(NSApp.effectiveAppearance) ? "dark" : "light")
+
+    NotificationCenter.default.removeObserver(token)
+    if let storedTheme { AppState.defaults.set(storedTheme, forKey: "theme") } else { AppState.defaults.removeObject(forKey: "theme") }
+    ThemeStore.shared.reload()
+}
+
 var tv = makeTV("- hello", caret: 7)
 tv.insertNewline(nil)
 check("bullet continue", tv.string, "- hello\n- ")

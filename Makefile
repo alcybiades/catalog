@@ -19,6 +19,7 @@ test:
 	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/behavior \
 		Sources/Catalog/AppState.swift \
 		Sources/Catalog/Theme.swift \
+		Sources/Catalog/ThemeChoice.swift \
 		Sources/Catalog/Workspace.swift \
 		Sources/Catalog/ReferencePicker.swift \
 		Sources/Catalog/MarkdownHighlighter.swift \
@@ -180,6 +181,6 @@ ios-test:
 # CatalogCore's verbatim copies of Mac files (Sources/CatalogCore/Mirrored)
 # must match the Mac sources until the Mac target uses CatalogCore.
 core-drift:
-	@for f in MarkdownTables.swift MarkdownTableEdits.swift TextDiff.swift Agent/ToolServer/OrderedJSON.swift; do \
+	@for f in MarkdownTables.swift MarkdownTableEdits.swift TextDiff.swift Agent/ToolServer/OrderedJSON.swift ThemeChoice.swift; do \
 		cmp -s Sources/Catalog/$$f Sources/CatalogCore/Mirrored/$$(basename $$f) || { echo "drift: $$f"; exit 1; }; \
 	done; echo "CatalogCore mirrors match the Mac sources."

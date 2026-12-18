@@ -79,6 +79,8 @@ struct ConnectedAgentsStatusDot: View {
         panel.isReleasedWhenClosed = false
         panel.minSize = NSSize(width: 560, height: 480)
         let container = applyTerminalBackdrop(to: panel)
+        // Its tint and blur follow theme changes, as the other windows' do.
+        ThemeAppearance.follow(panel) { applyThemeBackdrop(to: $0) }
         let hosting = NSHostingView(rootView: ConnectedAgentsView(model: model))
         hosting.translatesAutoresizingMaskIntoConstraints = false
         // The window keeps its size; long activity logs scroll.

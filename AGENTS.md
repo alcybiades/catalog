@@ -228,3 +228,4 @@
   and `make test-workspaces`): see `docs/workspaces.md`.
 - New items and renaming in the sidebar (no dialogs; `SidebarNaming`, `SidebarNameEditor`, test flags `--sidebar-new`, `--sidebar-type`, `--sidebar-commit`): see `docs/sidebar-naming.md`.
 - Dropping files on the sidebar (move, Option copies, undo) and its test flags (`--sidebar-drop`, `--sidebar-drop-source`, `--sidebar-dump`, …): see `docs/sidebar-drop.md`.
+- System and System Glass themes (follow the light/dark appearance; `--theme system|system-glass`) and simulating an appearance change in a test instance (`--appearance`, `--appearance-switch`, never the machine's setting): see `docs/themes.md`.

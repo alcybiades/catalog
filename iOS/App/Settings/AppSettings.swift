@@ -19,7 +19,7 @@ final class AppSettings {
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
-        theme = ThemeChoice(storageValue: defaults.string(forKey: "theme"))
+        theme = ThemeChoice(stored: defaults.string(forKey: "theme"))
         model = ClaudeModel.named(defaults.string(forKey: "model")).id
         fileSort = defaults.string(forKey: "fileSort").flatMap(FileSort.init(rawValue:)) ?? .name
     }

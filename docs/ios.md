@@ -37,7 +37,7 @@ xcrun simctl io <udid> screenshot shot.png
 | `-fixtures` | Generates a sample folder (notes with tasks and tables, an image, a CSV, a subfolder, one agent in `agent-memories/`, and `Samples/` with one file per viewer) and two staged chats, and opens it. |
 | `-fixtures` | Generates a sample folder (notes with tasks and tables, an image, a CSV, a subfolder, two agents in `agent-memories/`: Lorekeeper and Storyboard) and three staged chats (one a pinned group chat with a handoff), and opens it. |
 | `-stub-agent` | Chats answer through `ScriptedTransport` (no network, no key): a real `list_directory` tool call, then a streamed reply. |
-| `-theme <name>` | `plasma`, `dark`, `dark-glass`, `light`, `light-glass`, `paper`, `automatic`. |
+| `-theme <name>` | `system`, `system-glass` (or `automatic`), `plasma`, `dark`, `dark-glass`, `light`, `light-glass`, `paper`. |
 | `-section agents\|files` | The section shown first. |
 | `-open <relative path>` | Pushes that file or folder in Files (e.g. `Welcome.md`, `Harbor.png`). |
 | `-chat first\|<n>` | Pushes the first chat (pinned first, then newest) or the nth. |
@@ -114,8 +114,12 @@ iOS/UITests/                  XCUITest smoke test
 `ThemePalette` ports the Mac's `Palette` value for value (Plasma, Dark, Dark
 Glass, Light, Light Glass, Paper; no per-color overrides yet). `AppTheme`
 turns it into SwiftUI colors and fonts and is passed down as
-`@Environment(\.theme)`. **Automatic** follows the system between Light
-Glass and Dark Glass.
+`@Environment(\.theme)`. The picker lists **System** (Light / Dark) and
+**System Glass** (Light Glass / Dark Glass, the default) first, with split
+light/dark swatches; both follow the system's color scheme and resolve
+through CatalogCore's `ThemeChoice`, the Mac's own file mirrored verbatim
+(see [themes.md](themes.md)). Earlier builds' stored `automatic` reads as
+System Glass.
 
 Fonts: the Mac draws notes in **Hoefler Text** and chrome in **Helvetica**
 (`Theme.defaultFontFamily` / `defaultInterfaceFontFamily`). Both are
@@ -305,6 +309,7 @@ What was copied:
 | `Mirrored/MarkdownTableEdits.swift` | `MarkdownTableEdits.swift` | verbatim |
 | `Mirrored/TextDiff.swift` | `TextDiff.swift` | verbatim |
 | `Mirrored/OrderedJSON.swift` | `Agent/ToolServer/OrderedJSON.swift` | verbatim |
+| `Mirrored/ThemeChoice.swift` | `ThemeChoice.swift` | verbatim |
 | `Markdown/TaskList.swift` | `TaskList.swift` | syntax half only (no AppKit drawing), plus `toggled` |
 | `Chat/ChatArchive.swift` | `Agent/ChatArchive.swift` | format identical; public; optional `model` added; no `standard` path or CLI helpers; `preview(of:)` takes records |
 | `Agent/AgentProfiles.swift` | `Agent/AgentRoster.swift` | reading (`load`, `stableID`, `firstSentence`, `existingAvatar`, name lookup), plus optional `model` |

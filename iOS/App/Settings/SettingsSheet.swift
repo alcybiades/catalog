@@ -96,27 +96,47 @@ struct SettingsSheet: View {
 }
 
 /// A theme in the picker: a swatch of its background and text, and its name.
+/// System and System Glass show both themes they follow, split light/dark.
 private struct ThemeRow: View {
     let choice: ThemeChoice
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let kind = choice.resolved(for: scheme)
-        let palette = kind.palette
         HStack(spacing: 12) {
-            ZStack {
-                if kind.isGlass {
-                    Wallpaper(dark: palette.isDark)
-                    Color(palette.background).opacity(palette.backgroundOpacity)
+            Group {
+                if choice.followsSystem {
+                    HStack(spacing: 0) {
+                        ThemeSwatch(kind: choice.pair.light, text: "A")
+                        ThemeSwatch(kind: choice.pair.dark, text: "a")
+                    }
                 } else {
-                    Color(palette.background)
+                    ThemeSwatch(kind: choice.resolved(dark: false), text: "Aa")
                 }
-                Text("Aa").font(.custom(ThemeFonts.body, size: 15)).foregroundStyle(Color(palette.foreground))
             }
             .frame(width: 44, height: 30)
             .clipShape(RoundedRectangle(cornerRadius: 7))
             .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(.secondary.opacity(0.3)))
             Text(choice.title)
         }
+    }
+}
+
+/// One theme's background (over the wallpaper for a glass theme) and text.
+private struct ThemeSwatch: View {
+    let kind: ThemeKind
+    let text: String
+
+    var body: some View {
+        let palette = kind.palette
+        ZStack {
+            if kind.isGlass {
+                Wallpaper(dark: palette.isDark)
+                Color(palette.background).opacity(palette.backgroundOpacity)
+            } else {
+                Color(palette.background)
+            }
+            Text(text).font(.custom(ThemeFonts.body, size: 15)).foregroundStyle(Color(palette.foreground))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
     }
 }

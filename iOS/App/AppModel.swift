@@ -35,7 +35,7 @@ final class AppModel {
         chats = ChatStore(archive: ChatArchive(directory: chatDirectory))
         apiKey = APIKeyStore(inMemory: options.testMode)
         background = BackgroundTurns(notificationsEnabled: !options.testMode)
-        if let theme = options.theme { settings.theme = ThemeChoice(storageValue: theme) }
+        if let theme = options.theme { settings.theme = ThemeChoice(stored: theme) }
         showSettings = options.settings
         chats.contextProvider = { [unowned self] in self.turnContext() }
         background.attach(chats)

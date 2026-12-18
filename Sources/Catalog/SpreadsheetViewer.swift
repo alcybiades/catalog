@@ -770,7 +770,7 @@ final class SpreadsheetPane: NSView, ThemeRefreshing, NSTableViewDataSource, NST
         let popover = NSPopover()
         popover.contentViewController = controller
         popover.behavior = .transient
-        popover.appearance = Theme.palette.appearance
+        ThemeAppearance.follow(popover)
         let rect = tableView.frameOfCell(atColumn: current.column + 1, row: current.row)
         popover.show(relativeTo: rect, of: tableView, preferredEdge: .maxY)
         AgentMediaLoader.log("spreadsheet cell \(source.title(ofColumn: current.column)) shown")

@@ -48,8 +48,9 @@ struct SyntaxColors {
 }
 
 /// The app's color themes. Plasma, the original, and the Glass themes tint
-/// a background blur; the others are opaque.
-enum ThemeKind: String, CaseIterable {
+/// a background blur; the others are opaque. The user picks a
+/// `ThemeChoice`, which may follow the system between two of these.
+public enum ThemeKind: String, CaseIterable {
     case plasma, dark, darkGlass, light, lightGlass, paper
 
     var title: String {
@@ -71,10 +72,20 @@ enum ThemeKind: String, CaseIterable {
     /// Plasma keeps the original unprefixed keys.
     func key(_ name: String) -> String { self == .plasma ? name : "\(rawValue).\(name)" }
 
-    static var current: ThemeKind {
-        get { AppState.defaults.string(forKey: "theme").flatMap(ThemeKind.init(rawValue:)) ?? .plasma }
+    /// The theme everything draws with now: the stored choice, resolved
+    /// against the app's current appearance.
+    static var current: ThemeKind { ThemeStore.shared.kind }
+}
+
+extension ThemeChoice {
+    /// A fresh install's theme. Plasma, the original, stays the default.
+    static let initial = ThemeChoice.fixed(.plasma)
+
+    /// The stored preference ("theme"); a follower stays stored as such.
+    static var current: ThemeChoice {
+        get { AppState.defaults.string(forKey: "theme").flatMap(ThemeChoice.init(storageValue:)) ?? initial }
         set {
-            AppState.defaults.set(newValue.rawValue, forKey: "theme")
+            AppState.defaults.set(newValue.storageValue, forKey: "theme")
             ThemeStore.shared.reload()
         }
     }
@@ -257,14 +268,61 @@ struct Palette {
 
 /// The current theme's resolved palette. SwiftUI views reading it re-render
 /// when it changes; AppKit views refresh on `.themeDidChange`.
+///
+/// The one place a `ThemeChoice` becomes a `ThemeKind`: System and System
+/// Glass resolve against `NSApp.effectiveAppearance`, observed with KVO, so
+/// a change in System Settings (or its Auto schedule) re-themes every
+/// window live. Nothing sets `NSApp.appearance` (windows take the theme's
+/// appearance one by one, which doesn't feed back into the app's), so the
+/// observed value is the system's.
 @Observable
 final class ThemeStore {
     static let shared = ThemeStore()
-    private(set) var kind = ThemeKind.current
-    private(set) var palette = Palette.resolved(ThemeKind.current)
+    private(set) var choice: ThemeChoice
+    /// The app's appearance is dark: the system's, unless something
+    /// overrides `NSApp.appearance` (only the test-mode `--appearance` does).
+    private(set) var systemIsDark: Bool
+    private(set) var kind: ThemeKind
+    private(set) var palette: Palette
+    @ObservationIgnored private var appearanceObservation: NSKeyValueObservation?
+
+    init() {
+        let choice = ThemeChoice.current
+        let dark = Self.isDark(NSApp?.effectiveAppearance ?? NSAppearance.currentDrawing())
+        self.choice = choice
+        systemIsDark = dark
+        let kind = choice.resolved(dark: dark)
+        self.kind = kind
+        palette = Palette.resolved(kind)
+    }
+
+    /// Whether an appearance (the app's effective one) is a dark one.
+    static func isDark(_ appearance: NSAppearance) -> Bool {
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    }
+
+    /// Starts following the app's effective appearance.
+    func followSystemAppearance(of app: NSApplication) {
+        guard appearanceObservation == nil else { return }
+        appearanceObservation = app.observe(\.effectiveAppearance, options: [.initial, .new]) { [weak self] app, _ in
+            let dark = Self.isDark(app.effectiveAppearance)
+            if Thread.isMainThread { self?.systemAppearanceChanged(dark: dark) }
+            else { DispatchQueue.main.async { self?.systemAppearanceChanged(dark: dark) } }
+        }
+    }
+
+    /// Re-resolves after an appearance change; posts `.themeDidChange` only
+    /// when a follower's theme changes (never for a fixed theme).
+    func systemAppearanceChanged(dark: Bool) {
+        guard dark != systemIsDark else { return }
+        systemIsDark = dark
+        guard choice.followsSystem else { return }
+        reload()
+    }
 
     func reload() {
-        kind = ThemeKind.current
+        choice = ThemeChoice.current
+        kind = choice.resolved(dark: systemIsDark)
         palette = Palette.resolved(kind)
         NotificationCenter.default.post(name: .themeDidChange, object: nil)
     }
@@ -299,6 +357,7 @@ enum Theme {
     static var foreground: NSColor { palette.foreground }
 
     /// Overrides the current theme's semantic color; nil is "No color".
+    /// System and System Glass edit the theme they resolve to now.
     private static func setSemanticColor(_ color: NSColor?, key: String) {
         let key = ThemeKind.current.key(key)
         if let color {

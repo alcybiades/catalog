@@ -93,7 +93,7 @@ final class HandoffSheetController: NSWindowController {
         let host = NSHostingController(rootView: view)
         host.sizingOptions = [.preferredContentSize]
         panel.contentViewController = host
-        panel.appearance = Theme.palette.appearance
+        ThemeAppearance.follow(panel)
         host.view.layoutSubtreeIfNeeded()
         let size = host.view.fittingSize
         panel.setContentSize(NSSize(width: 500, height: max(size.height, 280)))

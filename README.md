@@ -112,7 +112,9 @@ readable outside Pages.
 ![Plasma, Light, and Dark themes](docs/5.png)
 
 Choose Plasma, Dark, Dark Glass, Light, Light Glass, or Paper in Settings (⌘,).
-Plasma and the Glass themes are translucent.
+Plasma and the Glass themes are translucent. **System** and **System Glass**
+follow macOS's light or dark appearance (Light/Dark and Light Glass/Dark Glass)
+and switch live when it changes. See [docs/themes.md](docs/themes.md).
 
 ## Install
 

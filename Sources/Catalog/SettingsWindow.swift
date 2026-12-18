@@ -176,7 +176,7 @@ final class SettingsWindowController: NSObject {
         guard let window else { return }
         applyThemeBackdrop(to: window)
         themeUpdates.forEach { $0() }
-        themePopup?.selectItem(at: ThemeKind.allCases.firstIndex(of: ThemeKind.current) ?? 0)
+        themePopup?.selectItem(at: ThemeChoice.allCases.firstIndex(of: ThemeStore.shared.choice) ?? 0)
         for role in ColorRole.allCases {
             colorWells[role.rawValue]?.color = role.color ?? Theme.foreground
             colorWells[role.rawValue]?.isEnabled = role.color != nil
@@ -188,8 +188,9 @@ final class SettingsWindowController: NSObject {
     private func themePickerRow() -> NSView {
         let popup = NSPopUpButton()
         popup.autoenablesItems = false
-        for kind in ThemeKind.allCases { popup.addItem(withTitle: kind.title) }
-        popup.selectItem(at: ThemeKind.allCases.firstIndex(of: ThemeKind.current) ?? 0)
+        // System and System Glass first, then the fixed themes.
+        for choice in ThemeChoice.allCases { popup.addItem(withTitle: choice.title) }
+        popup.selectItem(at: ThemeChoice.allCases.firstIndex(of: ThemeStore.shared.choice) ?? 0)
         popup.target = self
         popup.action = #selector(themeSelected(_:))
         themePopup = popup
@@ -197,9 +198,9 @@ final class SettingsWindowController: NSObject {
     }
 
     @objc private func themeSelected(_ sender: NSPopUpButton) {
-        let kinds = ThemeKind.allCases
-        guard kinds.indices.contains(sender.indexOfSelectedItem) else { return }
-        ThemeKind.current = kinds[sender.indexOfSelectedItem]
+        let choices = ThemeChoice.allCases
+        guard choices.indices.contains(sender.indexOfSelectedItem) else { return }
+        ThemeChoice.current = choices[sender.indexOfSelectedItem]
     }
 
     private func fontRow(label title: String, selectedFamily: String, tag: Int) -> NSView {
