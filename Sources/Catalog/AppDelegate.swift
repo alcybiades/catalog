@@ -31,10 +31,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // store) before this runs, so setting the preference alone is too late.
             AgentStore.shared.choose(backend)
         }
-        // Scripting: `--theme plasma|dark|dark-glass|light|light-glass|paper`.
+        // System and System Glass follow the app's effective appearance;
+        // `--appearance light|dark` (test mode) overrides it in this instance only.
+        ThemeStore.shared.followSystemAppearance(of: NSApp)
+        AppearanceScripting.prepare(CommandLine.arguments)
+        // Scripting: `--theme system|system-glass|plasma|dark|dark-glass|light|light-glass|paper`.
         if let index = CommandLine.arguments.firstIndex(of: "--theme"), CommandLine.arguments.indices.contains(index + 1),
-           let kind = ThemeKind(argument: CommandLine.arguments[index + 1]) {
-            ThemeKind.current = kind
+           let choice = ThemeChoice(storageValue: CommandLine.arguments[index + 1]) {
+            ThemeChoice.current = choice
         }
         // Scripting (before files open): `--video-time seconds` opens videos
         // and audio paused at that time; `--video-editor-stub` (test mode)
@@ -227,6 +231,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         WorkspaceScripting.run(args, key: { [weak self] in self?.keyController }, all: { [weak self] in self?.controllers ?? [] })
         SidebarScripting.run(args) { [weak self] in self?.keyController }
         SidebarDropScripting.run(args) { [weak self] in self?.keyController }
+        AppearanceScripting.run(args) { [weak self] in
+            args.contains("--settings") ? self?.settings?.window : self?.keyController?.window
+        }
         if let outPath = value(after: "--snapshot") {
             let delay = Double(value(after: "--snapshot-delay") ?? "") ?? 0.8
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [self] in
@@ -458,6 +465,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         .union(QuietChatScripting.valueFlags)
         .union(SidebarScripting.valueFlags)
         .union(SidebarDropScripting.valueFlags)
+        .union(AppearanceScripting.valueFlags)
 
     /// AppKit also delivers path-like launch arguments here, including flag
     /// values such as the --snapshot output path (which doesn't exist yet).

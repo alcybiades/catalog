@@ -8,7 +8,7 @@ import CatalogCore
 ///     -test-mode              isolated defaults, chats in a temporary folder, no keychain
 ///     -fixtures               generate a sample folder (notes, tables, an image, an agent) and sample chats, and open it
 ///     -stub-agent             answer chats with a scripted agent (no network) that runs a real list_directory
-///     -theme <name>           plasma, dark, dark-glass, light, light-glass, paper, automatic
+///     -theme <name>           plasma, dark, dark-glass, light, light-glass, paper, system, system-glass (or automatic)
 ///     -section agents|files   the section to show first
 ///     -open <relative path>   push this file or folder in Files
 ///     -chat first|<n>         push the first (pinned first, then newest) or the nth chat in Agents

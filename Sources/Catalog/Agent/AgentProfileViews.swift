@@ -178,11 +178,10 @@ enum AgentSheets {
             guard let sheet else { return }
             if let parent = window ?? sheet.sheetParent { parent.endSheet(sheet) } else { sheet.orderOut(nil) }
         }
-        let host = NSHostingController(rootView: content(dismiss).preferredColorScheme(WikiTheme.colorScheme))
+        let host = NSHostingController(rootView: ThemedColorScheme(content: content(dismiss)))
         host.sizingOptions = [.preferredContentSize]
         sheet.contentViewController = host
-        sheet.appearance = NSAppearance(named: WikiTheme.colorScheme == .dark ? .darkAqua : .aqua)
-        sheet.backgroundColor = NSColor(WikiTheme.background)
+        ThemeAppearance.follow(sheet) { $0.backgroundColor = NSColor(WikiTheme.background) }
         window.beginSheet(sheet)
         return sheet
     }
@@ -195,10 +194,10 @@ enum AgentSheets {
         popover.behavior = .transient
         popover.animates = !AppState.isTesting
         popover.hasFullSizeContent = true
-        let host = NSHostingController(rootView: content.preferredColorScheme(WikiTheme.colorScheme))
+        let host = NSHostingController(rootView: ThemedColorScheme(content: content))
         host.sizingOptions = [.preferredContentSize]
         popover.contentViewController = host
-        popover.appearance = NSAppearance(named: WikiTheme.colorScheme == .dark ? .darkAqua : .aqua)
+        ThemeAppearance.follow(popover)
         popover.show(relativeTo: rect, of: view, preferredEdge: edge)
         return popover
     }

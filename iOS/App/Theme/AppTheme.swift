@@ -8,44 +8,22 @@ extension Color {
     }
 }
 
-/// The user's theme choice: one of the Mac's themes, or Automatic, which
-/// follows the system between Light Glass and Dark Glass.
-enum ThemeChoice: Hashable, Codable, CaseIterable, Identifiable {
-    case automatic
-    case fixed(ThemeKind)
+/// The user's theme choice (CatalogCore's `ThemeChoice`, shared with the
+/// Mac): one of the Mac's themes, or System or System Glass, which follow
+/// the system's color scheme (Light/Dark, Light Glass/Dark Glass).
+extension ThemeChoice: @retroactive Identifiable {
+    /// A fresh install's theme. Earlier builds called it Automatic (and
+    /// stored "automatic", which still reads as System Glass).
+    static var initial: ThemeChoice { .systemGlass }
 
-    static var allCases: [ThemeChoice] { [.automatic] + ThemeKind.allCases.map(ThemeChoice.fixed) }
+    public var id: String { storageValue }
 
-    var id: String { storageValue }
-
-    var title: String {
-        switch self {
-        case .automatic: "Automatic"
-        case .fixed(let kind): kind.title
-        }
+    /// The stored value, or the default for none or an unknown one.
+    init(stored value: String?) {
+        self = value.flatMap(ThemeChoice.init(storageValue:)) ?? .initial
     }
 
-    var storageValue: String {
-        switch self {
-        case .automatic: "automatic"
-        case .fixed(let kind): kind.rawValue
-        }
-    }
-
-    init(storageValue: String?) {
-        if let value = storageValue, let kind = ThemeKind(rawValue: value) ?? ThemeKind(argument: value) {
-            self = .fixed(kind)
-        } else {
-            self = .automatic
-        }
-    }
-
-    func resolved(for scheme: ColorScheme) -> ThemeKind {
-        switch self {
-        case .automatic: scheme == .dark ? .darkGlass : .lightGlass
-        case .fixed(let kind): kind
-        }
-    }
+    func resolved(for scheme: ColorScheme) -> ThemeKind { resolved(dark: scheme == .dark) }
 }
 
 /// The current theme as SwiftUI values: colors from the Mac palette and the

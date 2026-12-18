@@ -59,11 +59,11 @@ struct RootView: View {
         .font(theme.interface())
         .foregroundStyle(theme.foreground)
         .tint(theme.accent)
-        .preferredColorScheme(model.settings.theme == .automatic ? nil : theme.colorScheme)
+        .preferredColorScheme(model.settings.theme.followsSystem ? nil : theme.colorScheme)
         .sheet(isPresented: $model.showSettings) {
             SettingsSheet()
                 .environment(\.theme, theme)
-                .preferredColorScheme(model.settings.theme == .automatic ? nil : theme.colorScheme)
+                .preferredColorScheme(model.settings.theme.followsSystem ? nil : theme.colorScheme)
         }
         .onAppear(perform: restore)
         .onChange(of: scenePhase) { _, phase in

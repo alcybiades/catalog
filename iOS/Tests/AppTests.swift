@@ -39,10 +39,27 @@ import CatalogCore
     }
 
     @Test func themeChoiceStorage() {
-        #expect(ThemeChoice(storageValue: "darkGlass") == .fixed(.darkGlass))
-        #expect(ThemeChoice(storageValue: "dark-glass") == .fixed(.darkGlass))
-        #expect(ThemeChoice(storageValue: nil) == .automatic)
-        #expect(ThemeChoice.automatic.resolved(for: .dark) == .darkGlass)
+        #expect(ThemeChoice(stored: "darkGlass") == .fixed(.darkGlass))
+        #expect(ThemeChoice(stored: "dark-glass") == .fixed(.darkGlass))
+        // A fresh install, and earlier builds' "automatic", are System Glass.
+        #expect(ThemeChoice(stored: nil) == .systemGlass)
+        #expect(ThemeChoice(stored: "automatic") == .systemGlass)
+        #expect(ThemeChoice(stored: "nonsense") == .systemGlass)
+        #expect(ThemeChoice(stored: "system") == .system)
+        #expect(ThemeChoice(stored: "system-glass") == .systemGlass)
+        #expect(ThemeChoice.systemGlass.resolved(for: .dark) == .darkGlass)
+        #expect(ThemeChoice.systemGlass.resolved(for: .light) == .lightGlass)
+        #expect(ThemeChoice.system.resolved(for: .dark) == .dark)
+        #expect(ThemeChoice.system.resolved(for: .light) == .light)
+        #expect(ThemeChoice.fixed(.paper).resolved(for: .dark) == .paper)
+        #expect(ThemeChoice.allCases.prefix(2).map(\.title) == ["System", "System Glass"])
+        #expect(ThemeChoice.system.followsSystem && !ThemeChoice.fixed(.light).followsSystem)
+        // The followers keep their own stored value.
+        let defaults = UserDefaults(suiteName: "theme-\(UUID().uuidString)")!
+        let settings = AppSettings(defaults: defaults)
+        settings.theme = .system
+        #expect(defaults.string(forKey: "theme") == "system")
+        #expect(AppSettings(defaults: defaults).theme == .system)
     }
 
     @Test func chatRunsAToolAndSaves() async throws {
