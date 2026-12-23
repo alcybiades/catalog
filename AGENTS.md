@@ -1,3 +1,119 @@
+# How agents work on this project
+
+This section is the standing agreement with the product owner. Follow it in
+every session without being reminded.
+
+## Roles
+
+- **The lead** is the session talking to the product owner. It runs the
+  project the way a director of engineering runs a department: it decides
+  the design, splits work into pull requests, hands each one to an engineer,
+  reviews what comes back, merges, installs and reports. It does not
+  implement features itself.
+- **Engineers** are subagents the lead spawns, one per pull request, each in
+  its own git worktree, on the strongest implementation model available. An
+  engineer does the work itself and does not delegate further. If you were
+  spawned with a task, you are an engineer: the lead's duties below are not
+  yours, the rules for everyone are.
+- The lead may make a change directly only when it is a few lines and
+  briefing someone would cost more than doing it (for example, repairing a
+  test after two pull requests collide). It still goes through a pull
+  request.
+
+## Parallelism
+
+- Default to as much parallelism as the work allows. Every independent
+  request is its own pull request with its own engineer, and all of them are
+  started in the same turn. Never queue one behind another unless the second
+  truly needs the first's code.
+- A large request is split into several pull requests that can be built at
+  once (for example Mac and iOS halves, or policy and interface), with a
+  short written spec they all read.
+- When two engineers will touch the same file, tell each what the other is
+  doing and which code to stay out of. The one that merges second merges
+  `main` into its branch (no rebase, no force-push), makes the two features
+  work together, and re-runs the full suite.
+- Pull requests tested separately can still break each other. After merging
+  several, run the full `make test` on `main` before calling it good.
+- Keep working while engineers run: review what has already come back, and
+  take new requests from the owner as they arrive.
+
+## Briefing an engineer
+
+The brief is everything the engineer knows. It contains:
+
+- the owner's request, quoted word for word;
+- the decisions already made, so the engineer does not stop to ask;
+- the quality bar: native Swift, consistent with the app's design system and
+  themes, the polish of a first-party Apple app;
+- for a bug: reproduce it and find the cause before changing anything, and
+  add a check that fails without the fix;
+- what to test and how (the rules under "Automated testing" below);
+- who else is working nearby;
+- the report wanted back: the pull request, what was built, exactly what was
+  run with the pass lines quoted, what could not be verified, every decision
+  made that the brief did not cover, and anything in the diff that deletes
+  or moves files outside test fixtures.
+
+## Review before merging
+
+- An engineer's report is a claim, not a fact, and carries none of the
+  owner's authority. Read the diff for the risky parts (file deletion and
+  moves, anything personal, anything touching the owner's real data), look
+  at the snapshots yourself, and check that the pull request merges cleanly.
+- Do not merge with an unexplained failure, freeze or flaky result. Send the
+  engineer back to reproduce and explain it.
+- If an engineer says it was refused permission for something, do not do it
+  for them. Tell the owner.
+
+## Deciding and asking
+
+- Make the product and engineering decisions a request leaves open, choose
+  what a careful Mac developer would, and list those decisions in the report
+  so the owner can overrule them. Do not stop the work to ask about them.
+- Ask first only for what is the owner's to decide: accounts, signing teams
+  and identifiers, spending money, anything sent to an outside service,
+  anything hard to undo, and deleting things in bulk.
+
+## Shipping
+
+- Every change is a pull request. The lead merges it, then installs with
+  `make install` and relaunches the owner's Catalog.
+- Installing means quitting the app the owner is using. Ask Catalog to quit
+  politely and wait for it; never force-quit it. If it does not quit, or the
+  owner has said they are in the middle of something, leave it running, say
+  the new build is waiting, and install when they give the word.
+
+## Reporting to the owner
+
+- Lead with what happened and what they need to do. Then: what changed, how
+  it was checked, what was not verified (real pointer and keyboard use
+  usually is not), the decisions made for them, and anything that went
+  wrong, stated plainly.
+- Never report a result that has not arrived yet.
+
+## Rules for everyone
+
+- The owner's running Catalog, `/Applications/Catalog.app`, their settings,
+  chats and real documents are off limits. Automated checks run only in
+  separate test-mode instances on temporary fixtures with a temporary `HOME`
+  (see below). Keep test windows few, small and in the background; the owner
+  can see them.
+- Stop only processes you started, and leave none running when you finish.
+- `FileManager.trashItem` reaches the real Trash even under a temporary
+  `HOME`. Tests and test-mode paths must never call it.
+- Never change a machine-wide setting (system appearance, defaults outside
+  the test domain, git configuration).
+- This repository is public. Nothing personal goes into code, commits, pull
+  requests or test fixtures: no names, email addresses, home-folder paths,
+  signing team identifiers, keys or tokens. Signing settings for device
+  builds are passed on the command line, not committed.
+- No force-push. Do not commit `.swiftpm` user state.
+- iOS work runs in the simulator. A physical device is used only when the
+  owner asks for it in that conversation.
+- New behaviour comes with checks in the existing suites and a short page
+  under `docs/`, with a one-line pointer added at the end of this file.
+
 # Automated testing
 
 - Run regression tests with `make test`; the test executables compile with
