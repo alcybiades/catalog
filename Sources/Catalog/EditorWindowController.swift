@@ -341,6 +341,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         configureWikiSearch()
         chatHost = PageHostingView(rootView: ChatDock(chrome: chrome, session: agent, actions: agentActions(docked: false)))
         chatHost.sizingOptions = []
+        chatHost.onKeyEquivalent = { [weak self] event, view in self?.agent.selection.performKeyEquivalent(event, in: view) ?? false }
         chatHost.hitRegion = { [weak self] view, point in
             guard let self else { return false }
             if self.chrome.chatFloating { return true }
@@ -350,6 +351,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         }
         agentHost = PageHostingView(rootView: AgentPanel(session: agent, style: .docked, actions: agentActions(docked: true)))
         agentHost.sizingOptions = []
+        agentHost.onKeyEquivalent = { [weak self] event, view in self?.agent.selection.performKeyEquivalent(event, in: view) ?? false }
         agentContainer.wantsLayer = true
         agentContainer.layer?.masksToBounds = true
         for view in [pageGlass, pageActions!, backButton!, searchHost!, chatHost!, dockHint, agentHost!, agentContainer, agentDivider] as [NSView] {
@@ -1864,6 +1866,10 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
 
     private func configureAgent() {
         chrome.toggleChat = { [weak self] in self?.toggleAgent(nil) }
+        (window as? CatalogWindow)?.onClick = { [weak self] click in
+            guard let self else { return }
+            self.agent.selection.takeFocus(after: click, in: self.chrome.chatMode == .docked ? self.agentHost : self.chatHost)
+        }
         agent.contextProvider = { [weak self] in
             guard let self else { return AgentContext(kind: .other, title: "", workingDirectory: AgentSession.defaultDirectory) }
             var context = self.agentContext(includingText: true)

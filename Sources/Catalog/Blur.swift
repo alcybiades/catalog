@@ -19,6 +19,14 @@ private func CGSSetWindowBackgroundBlurRadius(
 final class CatalogWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
+
+    /// Told of each click, once its views have handled it.
+    var onClick: ((NSEvent) -> Void)?
+
+    override func sendEvent(_ event: NSEvent) {
+        super.sendEvent(event)
+        if event.type == .leftMouseDown { onClick?(event) }
+    }
 }
 
 /// Configures `window` to match the WezTerm backdrop: transparent window,

@@ -158,6 +158,11 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate, N
             toggleDocked: { [weak self] in self?.setAgentOpen(false) },
             dragChanged: {}, dragEnded: {})))
         agentHost.sizingOptions = []
+        agentHost.onKeyEquivalent = { [weak self] event, view in self?.agent.selection.performKeyEquivalent(event, in: view) ?? false }
+        (window as? VideoEditorWindow)?.onClick = { [weak self] click in
+            guard let self else { return }
+            self.agent.selection.takeFocus(after: click, in: self.agentHost)
+        }
         agentHost.translatesAutoresizingMaskIntoConstraints = false
         agentContainer.wantsLayer = true
         agentContainer.layer?.masksToBounds = true
@@ -697,6 +702,14 @@ extension VideoEditorWindowController: NSMenuItemValidation {
 final class VideoEditorWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
+
+    /// Told of each click, once its views have handled it.
+    var onClick: ((NSEvent) -> Void)?
+
+    override func sendEvent(_ event: NSEvent) {
+        super.sendEvent(event)
+        if event.type == .leftMouseDown { onClick?(event) }
+    }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if EditorKeys.performShortcut(event, in: self) { return true }

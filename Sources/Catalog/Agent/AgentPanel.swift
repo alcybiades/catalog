@@ -63,6 +63,7 @@ struct AgentPanel: View {
         .tint(WikiTheme.foreground)
         .preferredColorScheme(WikiTheme.colorScheme)
         .onChange(of: session.focusRequest) { if session.activeStyle == style { focused = true } }
+        .onChange(of: session.current.id) { session.conversationSelected = false }
         .onAppear {
             if session.activeStyle == style { focused = true }
             AgentAccounts.shared.refresh()
@@ -250,7 +251,7 @@ struct AgentPanel: View {
                 ForEach(rows) { placed in
                     AgentTranscriptRowView(placed: placed, chat: chat, gutter: gutter, isFirst: placed.id == rows.first?.id,
                                            font: font, mentions: mentions, openFile: { session.openFile?($0) }, openMedia: openMedia,
-                                           details: $workDetails)
+                                           selected: session.conversationSelected, details: $workDetails)
                         .transition(placed.row.isStatus
                             // A status row gives way at once: the message fades in where it was, never over it.
                             ? .asymmetric(insertion: .opacity, removal: .identity)

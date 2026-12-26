@@ -351,6 +351,8 @@ final class PageGlassBackdrop: NSView, ThemeRefreshing {
 final class PageHostingView<Content: View>: NSHostingView<Content> {
     /// Limits clicks to part of the view, in its own coordinates.
     var hitRegion: ((NSView, NSPoint) -> Bool)?
+    /// Offered key equivalents before the content and the menus; true takes one.
+    var onKeyEquivalent: ((NSEvent, NSView) -> Bool)?
 
     required init(rootView: Content) {
         super.init(rootView: rootView)
@@ -363,6 +365,11 @@ final class PageHostingView<Content: View>: NSHostingView<Content> {
     override func hitTest(_ point: NSPoint) -> NSView? {
         if let hitRegion, let superview, !hitRegion(self, convert(point, from: superview)) { return nil }
         return super.hitTest(point)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if let onKeyEquivalent, onKeyEquivalent(event, self) { return true }
+        return super.performKeyEquivalent(with: event)
     }
 
     override var mouseDownCanMoveWindow: Bool { false }

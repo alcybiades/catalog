@@ -263,9 +263,18 @@ final class AgentSession {
     /// The folder open in the window, if any: agents live there.
     var workspaceRoot: URL?
     /// The unsent message, shared by the floating and docked panels.
-    var draft = ""
+    var draft = "" {
+        didSet { if draft != oldValue { conversationSelected = false } }
+    }
     /// The panel on screen, which alone takes focus requests.
-    @ObservationIgnored var activeStyle: AgentPanel.Style?
+    @ObservationIgnored var activeStyle: AgentPanel.Style? {
+        didSet { if activeStyle != oldValue { conversationSelected = false } }
+    }
+    /// ⌘A selected the whole conversation; its messages show highlighted.
+    var conversationSelected = false {
+        didSet { if !conversationSelected { selection.stopWatching() } }
+    }
+    @ObservationIgnored private(set) lazy var selection = ConversationSelection(session: self)
     /// Bumped to focus the input field.
     private(set) var focusRequest = 0
     /// Bumped to open the chat list (scripting).
