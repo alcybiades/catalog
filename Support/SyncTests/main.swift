@@ -75,8 +75,8 @@ _ = try await first.createOrganization(organization, name: "Test Studio")
 /// Two devices on a new workspace.
 func pair() async throws -> (Device, Device) {
     let id = UUID.timeOrdered()
-    let account = try await first.createWorkspace(id, in: organization, name: "Bible")
-    check(account.workspace(id)?.name == "Bible", "the new workspace is listed")
+    let account = try await first.createWorkspace(id, in: organization, name: "Bible \(id)")
+    check(account.workspace(id)?.name == "Bible \(id)", "the new workspace is listed")
     return (try Device("a", id, client: first), try Device("b", id, client: second))
 }
 func settle(_ devices: Device...) async throws { for _ in 0..<3 { for device in devices { try await device.sync() } } }

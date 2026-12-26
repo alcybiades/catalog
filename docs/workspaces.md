@@ -190,3 +190,5 @@ its folder isn't in (`AgentContext.scope(toRepository:)`).
   switcher shown, sidebar rows, tabs, Quick Open results and agent context
   line) and `--quit-after s`. `CATALOG_TEST_PROFILE=name` gives a
   test-mode run a named, reusable profile instead of a fresh one.
+
+A workspace can also be kept the same on several devices: see `docs/sync.md`.

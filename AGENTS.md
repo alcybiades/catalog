@@ -347,3 +347,4 @@ The brief is everything the engineer knows. It contains:
 - System and System Glass themes (follow the light/dark appearance; `--theme system|system-glass`) and simulating an appearance change in a test instance (`--appearance`, `--appearance-switch`, never the machine's setting): see `docs/themes.md`.
 - Editing Markdown table cells (what holds while typing, the `--type` test flag that types like a person with `CATALOG_TYPE_LOG`): see `docs/table-cell-editing.md`.
 - Show in Finder, and the sidebar footer's Finder button and click-to-copy path: see `docs/sidebar-finder.md`.
+- Catalog Cloud (sync, sign-in, the setup window; `make test-sync`, `make sync-stand-in`, `make preview`, `--cloud-script`): see `docs/sync.md`.

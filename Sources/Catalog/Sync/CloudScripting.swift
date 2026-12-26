@@ -3,10 +3,10 @@ import AppKit
 /// Drives the Catalog Cloud window in a test-mode instance (docs/sync.md):
 /// `--cloud-script file` runs its lines in order.
 ///
-///     sign-in | sign-out | home | source | create-organization | create-workspace
+///     sign-in | sign-out | home | open | switcher | source | create-organization | create-workspace
 ///     organization <name> | name <workspace name> | folder <path> | new-folder <parent path>
 ///     download <workspace name>|<parent path> | confirm-deletions | undo-deletions
-///     until <page> | until-status <text> | wait <seconds> | shot <path.png> | log <path>
+///     until <page> | until-status <text> | until-offline | until-online | wait <seconds> | shot <path.png> | log <path>
 @MainActor
 enum CloudScripting {
     static let valueFlags: Set<String> = ["--cloud-script"]
@@ -33,6 +33,7 @@ enum CloudScripting {
         case "sign-in": flow.signIn()
         case "sign-out": flow.signOut()
         case "home": flow.go(.home)
+        case "open": if let id = store.folders.keys.first { flow.open(id) }
         case "source": if let id = store.account?.organizations.first?.id { flow.addWorkspace(to: id) }
         case "organization": flow.organizationName = value
         case "create-organization": flow.createOrganization()
@@ -47,8 +48,12 @@ enum CloudScripting {
             }
         case "confirm-deletions": store.folders.values.forEach { $0.confirmDeletions() }
         case "undo-deletions": store.folders.values.forEach { $0.undoDeletions() }
+        case "switcher":
+            if let controller = (NSApp.delegate as? AppDelegate)?.keyController { controller.showWorkspaceSwitcher(from: controller.sidebar.switcher) }
         case "until": await until { "\(flow.page)".hasPrefix(value) }
         case "until-status": await until { !store.folders.isEmpty && store.folders.values.allSatisfy { $0.status.text.hasPrefix(value) } }
+        case "until-offline": await until { store.isOffline }
+        case "until-online": await until { !store.isOffline }
         case "wait": try? await Task.sleep(for: .seconds(Double(value) ?? 1))
         case "shot":
             try? await Task.sleep(for: .milliseconds(450))

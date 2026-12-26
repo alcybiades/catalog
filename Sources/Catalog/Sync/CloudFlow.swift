@@ -204,6 +204,9 @@ final class CloudFlow: ObservableObject {
     /// Folders that hold far more than a workspace.
     static func problem(with url: URL) -> String? {
         let path = url.resolvingSymlinksInPath().path, home = FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path
+        // `/`, `/Users`, `/Applications` and the like, and anyone's home.
+        let parts = path.split(separator: "/")
+        if parts.count < 2 || parts.count == 2 && parts[0] == "Users" { return "That folder holds far more than a project. Choose one with just the project in it." }
         if WorkspaceGroup.isWithin(home, path) { return "That folder holds your whole home folder. Choose one with just the project in it." }
         if WorkspaceGroup.isWithin(path, home + "/Library") && !path.contains("/Mobile Documents/") { return "Apps keep their own files there. Choose a folder of yours." }
         return nil
@@ -268,6 +271,8 @@ final class CloudFlow: ObservableObject {
         guard let app = NSApp.delegate as? AppDelegate else { return }
         let controller = app.keyController ?? app.makeWindow()
         controller.switchWorkspace(to: group)
+        // An empty window with its sidebar hidden wouldn't show it opened.
+        if controller.sidebarCollapsed { controller.sidebar.onToggleSidebar?() }
         if !AppState.isTesting { controller.window?.makeKeyAndOrderFront(nil) }
         window?.close()
     }

@@ -80,9 +80,13 @@ final class FolderSync: ObservableObject {
         sync()
     }
 
+    /// Runs of stopped syncs that may still be finishing a step, by state.
+    /// The next sync of the same state waits, so two never share it.
+    private static var ending: [UUID: Task<Void, Never>] = [:]
+
     func stop() {
         timer?.invalidate()
-        task?.cancel()
+        if let task { task.cancel(); Self.ending[binding.state] = task }
         if let stream { FSEventStreamStop(stream); FSEventStreamInvalidate(stream); FSEventStreamRelease(stream) }
         stream = nil
         engine = nil
@@ -178,6 +182,8 @@ final class FolderSync: ObservableObject {
 
     private func loadedEngine() async throws -> SyncEngine {
         if let engine { return engine }
+        if let last = Self.ending.removeValue(forKey: binding.state) { await last.value }
+        try Task.checkCancellation()
         let root = self.root, directory = Self.stateDirectory(binding), server = CloudWorkspace(client: client, id: binding.workspace)
         let report: @Sendable (SyncEngine.Progress) -> Void = { progress in
             Task { @MainActor [weak self] in self?.show(progress) }

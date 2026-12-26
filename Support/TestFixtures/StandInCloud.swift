@@ -32,6 +32,12 @@ final class StandInCloud: @unchecked Sendable {
     enum Interference { case fail(Int), loseReply, offline }
     var base = "http://stand-in.test"
 
+    private func refuseTaken(_ name: String, _ organization: UUID, except: Workspace? = nil) throws {
+        if workspaces.values.contains(where: { $0 !== except && $0.organization == organization && $0.name.lowercased() == name.lowercased() }) {
+            throw Refusal(status: 422, code: "name_taken")
+        }
+    }
+
     /// Each workspace's latest change number.
     var numbers: [UUID: Int64] { lock.lock(); defer { lock.unlock() }; return workspaces.mapValues(\.number) }
 
@@ -89,12 +95,16 @@ final class StandInCloud: @unchecked Sendable {
             return (200, me(session.email))
         case ("PATCH", 5, "organizations"):
             guard let workspace = UUID(uuidString: parts[4]).flatMap({ workspaces[$0] }), let name = json["name"] as? String else { throw Refusal(status: 404, code: "not_found") }
+            try refuseTaken(name, workspace.organization, except: workspace)
             workspace.name = name
             return (200, me(session.email))
         case ("PUT", 5, "organizations"):
             guard let organization = UUID(uuidString: parts[2]), organizations.contains(where: { $0.id == organization && $0.email == session.email }),
                   let id = UUID(uuidString: parts[4]), let name = json["name"] as? String else { throw Refusal(status: 404, code: "not_found") }
-            if workspaces[id] == nil { workspaces[id] = Workspace(organization: organization, name: name, kind: "normal") }
+            if workspaces[id] == nil {
+                try refuseTaken(name, organization)
+                workspaces[id] = Workspace(organization: organization, name: name, kind: "normal")
+            }
             return (200, me(session.email))
         default: break
         }

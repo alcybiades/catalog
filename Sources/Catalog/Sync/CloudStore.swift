@@ -239,7 +239,7 @@ final class CloudStore: ObservableObject {
         case .refused("not_invited"): return "This Google account hasn’t been invited to Catalog Cloud yet. Try another account."
         case .refused("name_taken"): return "This organization already has a workspace with that name."
         case .refused("invalid_name"): return "That name can’t be used. Try a shorter one, without a slash."
-        case .refused("not_configured"): return "This copy of Catalog wasn’t built with a Catalog Cloud address."
+        case .refused("not_configured"): return "Google sign-in isn’t set up in this copy of Catalog yet."
         case .refused(let code), .server(let code): return "Something went wrong on the server (\(code)). Try again in a moment."
         default: break
         }

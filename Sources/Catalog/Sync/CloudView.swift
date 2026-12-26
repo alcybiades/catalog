@@ -13,7 +13,8 @@ struct CloudView: View {
         }
         .animation(.easeOut(duration: 0.22), value: pageID)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.top, 44)
+        .padding(.top, 52)
+        .ignoresSafeArea()
         .foregroundStyle(WikiTheme.foreground)
         .tint(WikiTheme.send)
     }

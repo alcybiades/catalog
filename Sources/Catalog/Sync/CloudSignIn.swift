@@ -26,8 +26,9 @@ struct CloudConfiguration {
             return text.flatMap { $0.isEmpty ? nil : $0 }
         }
         guard let url = value("cloudURL", "CatalogCloudURL").flatMap(URL.init), url.scheme == "https",
-              let clientID = value("cloudGoogleClientID", "CatalogGoogleClientID") else { return nil }
-        return CloudConfiguration(url: url, clientID: clientID,
+              url.host != nil else { return nil }
+        // Without a client ID the window opens, and signing in says why it can't.
+        return CloudConfiguration(url: url, clientID: value("cloudGoogleClientID", "CatalogGoogleClientID") ?? "",
                                   isDesktopClient: value("cloudGoogleClientType", "CatalogGoogleClientType") == "desktop",
                                   clientSecret: value("cloudGoogleClientSecret", "CatalogGoogleClientSecret"))
     }()
@@ -51,6 +52,7 @@ final class CloudSignIn: NSObject, ASWebAuthenticationPresentationContextProvidi
         // Automated runs sign in to a local server's stand-in (`dev:<address>`).
         if AppState.isTesting { return "dev:" + (ProcessInfo.processInfo.environment["CATALOG_CLOUD_TEST_USER"] ?? "test@example.com") }
 
+        guard !configuration.clientID.isEmpty else { throw SyncError.refused("not_configured") }
         let verifier = MCPOAuth.randomString(32), state = MCPOAuth.randomString(16)
         func address(_ redirect: String) -> URL {
             var components = URLComponents(string: "https://accounts.google.com/o/oauth2/v2/auth")!
