@@ -242,7 +242,12 @@ actor SyncEngine {
         let places = desired.mapValues(\.place)
         func isHeld(_ id: UUID) -> Bool {
             var next: UUID? = id
-            while let id = next { if held.contains(id) { return true }; next = places[id]?.parent ?? live[id]?.place.parent }
+            while let id = next {
+                if held.contains(id) { return true }
+                // Its place in the new tree, the root included; mixing in the
+                // server's place there could go round in circles.
+                if let place = places[id] { next = place.parent } else { next = live[id]?.place.parent }
+            }
             return false
         }
         // The item stays as the server has it when it couldn't be handled here.

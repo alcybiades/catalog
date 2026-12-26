@@ -61,6 +61,7 @@ test:
 	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/workspace-groups Sources/Catalog/AppState.swift Sources/Catalog/WorkspaceGroups.swift \
 		Support/WorkspaceGroupTests/main.swift
 	@.build/tests/workspace-groups
+	@$(MAKE) --no-print-directory test-sync
 	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/workspace $(filter-out Sources/Catalog/main.swift,$(SOURCES)) \
 		Support/TestFixtures/MediaFixtures.swift Support/TestFixtures/DocumentFixtures.swift Support/TestFixtures/SpreadsheetFixtures.swift Support/ModelFixtures.swift Support/WorkspaceTests/main.swift Support/WorkspaceTests/AudioTests.swift
 	@.build/tests/workspace
@@ -70,6 +71,16 @@ test:
 	@.build/tests/images
 	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/video $(filter-out Sources/Catalog/main.swift,$(SOURCES)) $(wildcard Support/VideoTests/*.swift)
 	@.build/tests/video
+
+# Sync between simulated devices (docs/sync.md). Needs only Swift and
+# Foundation, so it also runs on Linux. CATALOG_SYNC_SERVER=http://… runs it
+# against a local catalog-cloud server instead of the stand-in.
+.PHONY: test-sync
+test-sync:
+	@mkdir -p .build/tests
+	@$(if $(shell command -v xcrun),xcrun) swiftc -swift-version 5 -O -o .build/tests/sync $(wildcard Sources/Catalog/Sync/Core/*.swift) \
+		Sources/Catalog/TextDiff.swift Support/TestFixtures/StandInCloud.swift Support/SyncTests/main.swift
+	@.build/tests/sync
 
 # Composition build times and cache throughput on generated fixtures.
 benchmark-video:
