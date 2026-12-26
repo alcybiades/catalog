@@ -87,9 +87,9 @@ enum ImageClipboard {
     }
 
     /// The menu for any file or folder in a list: its media items, or just
-    /// Show in Finder.
+    /// Show in Finder (always, for a folder, even one named "Cut.mov").
     static func fileMenuItems(for url: URL) -> [NSMenuItem] {
-        let items = menuItems(for: url)
+        let items = FileKind.classify(url) == .folder ? [] : menuItems(for: url)
         return items.isEmpty ? [showInFinderItem(for: url)] : items
     }
 

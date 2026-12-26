@@ -1247,6 +1247,11 @@ check("non-images are not copied as images", !ImageClipboard.copy(file: unknown,
 check("media menus offer copying and quoting",
       ImageClipboard.menuItems(for: imageURL).map(\.title) == ["Copy Image", "Copy as Embedded Quote", "Show in Finder"]
       && ImageClipboard.menuItems(for: guide).isEmpty)
+let mediaNamedFolder = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).mov")
+try FileManager.default.createDirectory(at: mediaNamedFolder, withIntermediateDirectories: true)
+check("a folder named like a movie only shows in Finder", ImageClipboard.fileMenuItems(for: mediaNamedFolder).map(\.title) == ["Show in Finder"]
+      && ImageClipboard.fileMenuItems(for: imageURL).count == 3)
+try? FileManager.default.removeItem(at: mediaNamedFolder)
 imageBoard.releaseGlobally()
 quoteBoard.releaseGlobally()
 
