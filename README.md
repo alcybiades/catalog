@@ -245,7 +245,7 @@ this note." With the Claude API it fetches sections with a
 
 Images have their own right-click menu everywhere they appear: **Copy Image**
 (the full picture, which pastes into other apps), **Copy as Embedded Quote**,
-and **Reveal in Finder** or, for Wikipedia images, **Copy Image Address** and
+and **Show in Finder** or, for Wikipedia images, **Copy Image Address** and
 **Open Image in Browser**. Wikipedia captions are selectable.
 
 ## Sessions and recovery

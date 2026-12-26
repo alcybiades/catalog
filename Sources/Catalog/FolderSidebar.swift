@@ -39,8 +39,7 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
     /// Whether the workspace switcher shows (not while there are no workspaces).
     var showsSwitcher = true { didSet { if showsSwitcher != oldValue { needsLayout = true } } }
     /// The browsed folder's path, in the lower-left corner.
-    private let pathIcon = NSImageView()
-    private let pathLabel = NSTextField(labelWithString: "")
+    private let footer = SidebarPathFooter()
     /// Names a new or existing row in place (`SidebarRename.swift`).
     private let nameEditor = SidebarNameEditor()
     /// Watcher changes that arrived mid-rename, applied once it ends.
@@ -110,14 +109,7 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
         addSubview(scroll)
         outline.contextMenu = { [weak self] in self?.contextMenu() }
         scroll.contextMenu = { [weak self] in self?.contextMenu() }
-        pathIcon.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
-        pathIcon.symbolConfiguration = .init(pointSize: 10, weight: .regular)
-        pathIcon.contentTintColor = Theme.secondary
-        pathLabel.textColor = Theme.secondary
-        pathLabel.lineBreakMode = .byTruncatingHead
-        pathLabel.font = Theme.interfaceFont(size: 10.5)
-        addSubview(pathIcon)
-        addSubview(pathLabel)
+        addSubview(footer)
         NotificationCenter.default.addObserver(self, selector: #selector(workspaceChanged(_:)), name: Workspace.didChangeNotification, object: nil)
         configureNameEditor()
     }
@@ -135,15 +127,13 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
         switcher.frame = NSRect(x: 8, y: bounds.height - controlsHeight - switcherHeight,
                                 width: max(0, bounds.width - 20), height: max(0, switcherHeight))
         let footerHeight: CGFloat = 30
-        pathIcon.frame = NSRect(x: 14, y: 9, width: 14, height: 13)
-        let labelHeight = ceil(pathLabel.intrinsicContentSize.height)
-        pathLabel.frame = NSRect(x: 32, y: 15.5 - labelHeight / 2, width: max(0, bounds.width - 46), height: labelHeight)
+        footer.frame = NSRect(x: 0, y: 0, width: max(0, bounds.width - 14), height: footerHeight)
         // Extra trailing inset keeps rows clear of the resize divider.
         scroll.frame = bounds.width < 16 ? .zero : NSRect(x: 6, y: footerHeight, width: bounds.width - 16,
                                                           height: max(0, bounds.height - controlsHeight - switcherHeight - 4 - footerHeight))
     }
     func fadeInContents() {
-        SidebarTransition.fadeIn([browseButton, switcher, scroll, pathIcon, pathLabel])
+        SidebarTransition.fadeIn([browseButton, switcher, scroll, footer])
     }
     func applyTheme() {
         nameEditor.commit()
@@ -154,8 +144,7 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
     private func refreshControls() {
         toggle.contentTintColor = Theme.secondary
         browseButton.contentTintColor = Theme.secondary
-        pathIcon.contentTintColor = Theme.secondary
-        pathLabel.textColor = Theme.secondary
+        footer.refreshStyle()
         [toggle, browseButton, switcher].forEach { $0.needsDisplay = true }
     }
     @objc private func collapse() { onToggleSidebar?() }
@@ -213,11 +202,7 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
         if expand, let root = roots.first(where: { $0.url.standardizedFileURL == url }) { outline.expandItem(root) }
     }
 
-    private func updatePathLabel() {
-        let url = rootURL
-        pathLabel.stringValue = url.map { ($0.path as NSString).abbreviatingWithTildeInPath } ?? ""
-        pathLabel.toolTip = url?.path
-    }
+    private func updatePathLabel() { footer.url = rootURL }
     private func reloadCell(_ item: Any) {
         let row = outline.row(forItem: item)
         guard row >= 0 else { return }
@@ -296,7 +281,7 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
     }
     func refreshFont() {
         nameEditor.commit()
-        pathLabel.font = Theme.interfaceFont(size: 10.5)
+        footer.refreshStyle()
         switcher.needsDisplay = true
         needsLayout = true
         outline.reloadData()
@@ -320,11 +305,11 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
             }
             return menu
         }
-        // An image or video: copy it, or quote it into a note.
-        if let node = selectedItem as? FileNode, !node.isDirectory {
-            let items = ImageClipboard.menuItems(for: node.url)
-            items.forEach(menu.addItem)
-            if !items.isEmpty { menu.addItem(.separator()) }
+        // Show in Finder for any row (the root, with none selected), after
+        // copying or quoting for an image or video.
+        if let url = (selectedItem as? FileNode)?.url ?? rootURL {
+            ImageClipboard.fileMenuItems(for: url).forEach(menu.addItem)
+            menu.addItem(.separator())
         }
         if let directory = creationDirectory {
             for (title, action) in [("New Folder", #selector(newFolder(_:))), ("New File", #selector(newFile(_:)))] {

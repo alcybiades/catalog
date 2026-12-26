@@ -1950,7 +1950,7 @@ final class EditorTextView: NSTextView {
         menu.addItem(.separator())
         if url.isFileURL {
             add("Open \(noun)", #selector(openEmbeddedImage(_:)))
-            add("Reveal in Finder", #selector(revealEmbeddedImage(_:)))
+            add("Show in Finder", #selector(revealEmbeddedImage(_:)))
         } else {
             add("Copy Image Address", #selector(copyEmbeddedImageAddress(_:)))
             add("Open Image in Browser", #selector(openEmbeddedImage(_:)))
