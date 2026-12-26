@@ -9,6 +9,16 @@ import Foundation
 // already means "one open folder's file index", which is what a window
 // showing the root uses. The rename is deliberately left for later.
 
+/// Which workspace on Catalog Cloud a workspace syncs with, from this Mac
+/// (docs/sync.md).
+struct CloudBinding: Codable, Equatable {
+    var workspace: UUID
+    var organization: UUID
+    /// Names this binding's saved sync state. Turning sync on again makes a
+    /// new one, so an old state is never compared with a newer folder.
+    var state = UUID()
+}
+
 /// A workspace: one root directory, with a name, an icon and a colour.
 struct WorkspaceGroup: Codable, Equatable, Identifiable {
     /// Stable across renames and moves, so sync can attach later.
@@ -23,6 +33,8 @@ struct WorkspaceGroup: Codable, Equatable, Identifiable {
     /// A Finder bookmark of the root, which follows it when it moves or is
     /// renamed on the same volume.
     var rootBookmark: Data?
+    /// Set while the workspace syncs; most don't.
+    var cloud: CloudBinding?
 
     init(id: UUID = UUID(), name: String, symbol: String = "house", color: String = "blue", root: URL) {
         self.id = id
@@ -284,6 +296,11 @@ final class WorkspaceGroupStore {
             if let symbol { group.symbol = symbol }
             if let color { group.color = color }
         }
+    }
+
+    /// Turns syncing on, or off with nil. Files stay as they are either way.
+    func setCloud(_ id: UUID, _ binding: CloudBinding?) {
+        update(id) { $0.cloud = binding }
     }
 
     /// Moves a workspace to `index` in the list.

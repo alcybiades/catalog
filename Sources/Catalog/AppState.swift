@@ -35,14 +35,18 @@ enum AppState {
         }
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
-        return base.appendingPathComponent("Catalog", isDirectory: true)
+        // A preview build (`make preview`) keeps its own chats and drafts.
+        return base.appendingPathComponent(isPreview ? "Catalog Preview" : "Catalog", isDirectory: true)
     }()
+
+    /// A build to try beside the installed Catalog, with its own settings.
+    static let isPreview = Bundle.main.bundleIdentifier?.hasSuffix(".preview") == true
 
     /// The app was called Write until it became Catalog. On first launch as
     /// Catalog, bring over Write's preferences (session, recents, fonts,
     /// colors) and its recovery drafts. The originals are left in place.
     static func migrateFromWrite() {
-        guard !isTesting else { return }
+        guard !isTesting, !isPreview else { return }
         let defaults = UserDefaults.standard
         let flag = "migratedFromWrite"
         guard !defaults.bool(forKey: flag) else { return }

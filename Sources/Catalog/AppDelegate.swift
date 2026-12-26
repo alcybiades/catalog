@@ -106,6 +106,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let path = args.firstIndex(of: "--mcp-servers").flatMap({ args.indices.contains($0 + 1) ? args[$0 + 1] : nil }) {
             MCPStore.shared.loadFixture(URL(fileURLWithPath: path))
         }
+        // Catalog Cloud: resumes syncing where it was turned on; otherwise does nothing.
+        CloudStore.shared.start()
+        CloudScripting.run(args)
         if args.contains("--settings") { openSettings(nil) }
         // Scripting: `--wiki "Title"` opens an article, `--assistant` shows
         // the assistant, and `--ask "Question"` sends it a question.
@@ -468,6 +471,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         .union(SidebarDropScripting.valueFlags)
         .union(AppearanceScripting.valueFlags)
         .union(TypingScripting.valueFlags)
+        .union(CloudScripting.valueFlags)
 
     /// AppKit also delivers path-like launch arguments here, including flag
     /// values such as the --snapshot output path (which doesn't exist yet).
@@ -809,6 +813,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     // MARK: - Settings & font
+
+    @objc func openCloud(_ sender: Any?) { CloudWindow.show() }
 
     @objc func openSettings(_ sender: Any?) {
         if settings == nil {

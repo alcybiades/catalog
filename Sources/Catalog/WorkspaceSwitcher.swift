@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 // The workspace switcher at the top of the sidebar, its popover, the
@@ -32,11 +33,32 @@ final class WorkspaceSwitcherButton: NSControl {
     private var shown = false
     private var hovering = false { didSet { needsDisplay = true } }
     private var tracking: NSTrackingArea?
+    /// Shown by the chevron while the workspace's sync has something to say.
+    private var syncSymbol: String? { didSet { if syncSymbol != oldValue { needsDisplay = true } } }
+    private var syncUpdates: AnyCancellable?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         setAccessibilityRole(.popUpButton)
         setAccessibilityLabel("Workspace")
+        syncUpdates = CloudStore.shared.$folders
+            .map { folders in
+                Publishers.MergeMany(folders.map { id, folder in folder.$status.map { (id, $0) } }).map { _ in () }.prepend(())
+            }
+            .switchToLatest().receive(on: DispatchQueue.main)
+            .sink { [weak self] in self?.showSync() }
+    }
+
+    /// Quiet while all is well.
+    private func showSync() {
+        let status = workspace.flatMap { CloudStore.shared.folders[$0.id]?.status }
+        syncSymbol = switch status {
+        case nil, .upToDate, .checking, .waiting: nil
+        case .uploading, .downloading: "arrow.triangle.2.circlepath"
+        case .offline: "icloud.slash"
+        default: "exclamationmark.icloud"
+        }
+        toolTip = "Switch workspace (\(title))" + (status.map { "\n" + $0.text } ?? "")
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -45,7 +67,7 @@ final class WorkspaceSwitcherButton: NSControl {
         guard !shown || workspace != self.workspace else { return }
         shown = true
         self.workspace = workspace
-        toolTip = "Switch workspace (\(title))"
+        showSync()
         setAccessibilityValue(title)
         needsDisplay = true
     }
@@ -90,6 +112,14 @@ final class WorkspaceSwitcherButton: NSControl {
             let rect = NSRect(x: bounds.maxX - 10 - size.width, y: bounds.midY - size.height / 2, width: size.width, height: size.height)
             chevron.draw(in: rect)
             nameRight = rect.minX - 6
+            if let syncSymbol, let sync = NSImage(systemSymbolName: syncSymbol, accessibilityDescription: nil)?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
+                    .applying(.init(paletteColors: [syncSymbol == "exclamationmark.icloud" ? Theme.palette.danger : Theme.secondary]))) {
+                let size = sync.size
+                let place = NSRect(x: nameRight - size.width, y: bounds.midY - size.height / 2, width: size.width, height: size.height)
+                sync.draw(in: place)
+                nameRight = place.minX - 6
+            }
         }
         let base = Theme.interfaceFont(size: 13.5)
         let paragraph = NSMutableParagraphStyle()
@@ -114,6 +144,8 @@ struct WorkspaceSwitcherActions {
     var edit: (UUID) -> Void
     var move: (UUID, Int) -> Void
     var delete: (UUID) -> Void
+    /// Nil when this build has no Catalog Cloud.
+    var cloud: (() -> Void)?
 }
 
 struct WorkspaceBadge: View {
@@ -161,8 +193,12 @@ struct WorkspaceSwitcherMenu: View {
             ForEach(Array(workspaces.enumerated()), id: \.element.id) { index, workspace in
                 SwitcherRow(action: { actions.choose(workspace.id) }) {
                     WorkspaceBadge(symbol: workspace.symbol, color: workspace.color)
-                    entryTitle(workspace.name, detail: (workspace.root as NSString).abbreviatingWithTildeInPath)
+                    entryTitle(workspace.name, detail: CloudStore.shared.folders[workspace.id].map(\.status).flatMap { $0 == .upToDate ? nil : $0.text }
+                               ?? (workspace.root as NSString).abbreviatingWithTildeInPath)
                     Spacer(minLength: 6)
+                    if workspace.cloud != nil {
+                        Image(systemName: "icloud").font(.system(size: 11)).foregroundStyle(WikiTheme.secondary).accessibilityLabel("Syncs")
+                    }
                     if index < 9 { shortcut("⌃⌘\(index + 1)") }
                     checkmark(workspace.id == current)
                 }
@@ -182,6 +218,7 @@ struct WorkspaceSwitcherMenu: View {
             if let current {
                 footer("slider.horizontal.3", "Edit Workspace…") { actions.edit(current) }
             }
+            if let cloud = actions.cloud { footer("icloud", "Catalog Cloud…", cloud) }
         }
         .padding(6)
         .frame(width: 280)

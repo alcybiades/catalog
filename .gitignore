@@ -3,3 +3,4 @@ dist/
 .DS_Store
 Support/AppIcon.iconset/
 .claude/
+cloud.mk

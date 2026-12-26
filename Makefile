@@ -5,12 +5,19 @@ export DEVELOPER_DIR ?= /Applications/Xcode.app/Contents/Developer
 endif
 
 APP    := Catalog
+# Catalog Cloud's address and Google sign-in, which aren't in the repository:
+# CLOUD_URL, GOOGLE_CLIENT_ID and, for a "Desktop app" client,
+# GOOGLE_CLIENT_TYPE=desktop with GOOGLE_CLIENT_SECRET. Given on the command
+# line or kept in cloud.mk (ignored by git). Without CLOUD_URL, builds have
+# no Catalog Cloud. See docs/sync.md.
+-include cloud.mk
 SOURCES := $(shell find Sources/Catalog -name '*.swift')
 BUNDLE := dist/$(APP).app
 BIN    := .build/release/$(APP)
 
 .PHONY: build app run install clean test test-editor-mcp test-table-mcp test-inbound-mcp test-agent-sandbox benchmark-gallery benchmark-video benchmark-editor
 .PHONY: build app run install clean test test-editor-mcp test-table-mcp test-permission-mcp test-agent-sandbox benchmark-gallery benchmark-video benchmark-editor
+.PHONY: preview sync-stand-in
 .PHONY: build app run install clean test ios-build ios-test core-drift test-editor-mcp test-table-mcp test-agent-sandbox benchmark-gallery benchmark-video benchmark-editor
 .PHONY: build app run install clean test test-editor-mcp test-table-mcp test-workspaces test-agent-sandbox benchmark-gallery benchmark-video benchmark-editor
 
@@ -61,6 +68,7 @@ test:
 	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/workspace-groups Sources/Catalog/AppState.swift Sources/Catalog/WorkspaceGroups.swift \
 		Support/WorkspaceGroupTests/main.swift
 	@.build/tests/workspace-groups
+	@$(MAKE) --no-print-directory test-sync
 	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/workspace $(filter-out Sources/Catalog/main.swift,$(SOURCES)) \
 		Support/TestFixtures/MediaFixtures.swift Support/TestFixtures/DocumentFixtures.swift Support/TestFixtures/SpreadsheetFixtures.swift Support/ModelFixtures.swift Support/WorkspaceTests/main.swift Support/WorkspaceTests/AudioTests.swift
 	@.build/tests/workspace
@@ -70,6 +78,23 @@ test:
 	@.build/tests/images
 	@xcrun swiftc -D CATALOG_TESTING -o .build/tests/video $(filter-out Sources/Catalog/main.swift,$(SOURCES)) $(wildcard Support/VideoTests/*.swift)
 	@.build/tests/video
+
+# Sync between simulated devices (docs/sync.md). Needs only Swift and
+# Foundation, so it also runs on Linux. CATALOG_SYNC_SERVER=http://… runs it
+# against a local catalog-cloud server instead of the stand-in.
+.PHONY: test-sync
+test-sync:
+	@mkdir -p .build/tests
+	@$(if $(shell command -v xcrun),xcrun) swiftc -swift-version 5 -O -o .build/tests/sync $(wildcard Sources/Catalog/Sync/Core/*.swift) \
+		Sources/Catalog/TextDiff.swift Support/TestFixtures/StandInCloud.swift Support/SyncTests/main.swift
+	@.build/tests/sync
+
+# The stand-in server on this Mac, for trying the Catalog Cloud window in a
+# test-mode instance: see docs/sync.md.
+sync-stand-in:
+	@mkdir -p .build/tests
+	@xcrun swiftc -swift-version 5 -o .build/tests/sync-stand-in $(wildcard Sources/Catalog/Sync/Core/*.swift) \
+		Sources/Catalog/TextDiff.swift Support/TestFixtures/StandInCloud.swift Support/SyncStandIn/main.swift
 
 # Composition build times and cache throughput on generated fixtures.
 benchmark-video:
@@ -151,7 +176,22 @@ app: build
 	xcrun actool Support/AppIcon.icon --compile $(BUNDLE)/Contents/Resources \
 		--platform macosx --minimum-deployment-target 26.0 --app-icon AppIcon \
 		--output-partial-info-plist .build/AppIcon-partial.plist > /dev/null
+	@plutil -replace CatalogCloudURL -string "$(CLOUD_URL)" $(BUNDLE)/Contents/Info.plist
+	@plutil -replace CatalogGoogleClientID -string "$(GOOGLE_CLIENT_ID)" $(BUNDLE)/Contents/Info.plist
+	@plutil -replace CatalogGoogleClientType -string "$(GOOGLE_CLIENT_TYPE)" $(BUNDLE)/Contents/Info.plist
+	@plutil -replace CatalogGoogleClientSecret -string "$(GOOGLE_CLIENT_SECRET)" $(BUNDLE)/Contents/Info.plist
 	codesign --force --sign - $(BUNDLE)
+
+# A build to try beside the installed Catalog: its own name, settings, chats
+# and workspaces ("Catalog Preview").
+PREVIEW := dist/Catalog Preview.app
+preview: app
+	rm -rf "$(PREVIEW)"
+	cp -R $(BUNDLE) "$(PREVIEW)"
+	@plutil -replace CFBundleIdentifier -string com.grant.catalog.preview "$(PREVIEW)/Contents/Info.plist"
+	@plutil -replace CFBundleName -string "Catalog Preview" "$(PREVIEW)/Contents/Info.plist"
+	@plutil -replace CFBundleDisplayName -string "Catalog Preview" "$(PREVIEW)/Contents/Info.plist"
+	codesign --force --sign - "$(PREVIEW)"
 
 run: app
 	open $(BUNDLE)
