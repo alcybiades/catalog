@@ -441,11 +441,9 @@ final class BrowserCollectionView: NSCollectionView {
     override func menu(for event: NSEvent) -> NSMenu? {
         guard let path = indexPathForItem(at: convert(event.locationInWindow, from: nil)),
               let url = fileAt?(path) else { return super.menu(for: event) }
-        let items = ImageClipboard.menuItems(for: url)
-        guard !items.isEmpty else { return super.menu(for: event) }
         selectionIndexPaths = [path]
         let menu = NSMenu()
-        items.forEach(menu.addItem)
+        ImageClipboard.fileMenuItems(for: url).forEach(menu.addItem)
         return menu
     }
     override func keyDown(with event: NSEvent) {

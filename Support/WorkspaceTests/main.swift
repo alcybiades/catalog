@@ -520,6 +520,32 @@ tree.selectRowIndexes(IndexSet(integer: tree.row(forItem: treeNode(notes))), byE
 check("selected folder is creation destination", creationSidebar.creationDirectory?.standardizedFileURL.path == notes.standardizedFileURL.path)
 creationSidebar.refresh()
 check("refresh preserves selected directory", creationSidebar.creationDirectory?.standardizedFileURL.path == notes.standardizedFileURL.path)
+// Show in Finder on every row, and the footer's folder and path (the
+// clipboard and Finder themselves are left alone).
+func rowMenuFile(_ url: URL) -> URL? {
+    tree.selectRowIndexes(IndexSet(integer: tree.row(forItem: treeNode(url))), byExtendingSelection: false)
+    let items = creationSidebar.menu(for: NSEvent())?.items.filter { $0.title == "Show in Finder" } ?? []
+    return items.count == 1 ? items[0].representedObject as? URL : nil
+}
+for url in [root, notes, unknown] {
+    check("sidebar menu shows \(url.lastPathComponent) in Finder", rowMenuFile(url)?.standardizedFileURL.path == url.standardizedFileURL.path)
+}
+tree.selectRowIndexes(IndexSet(integer: tree.row(forItem: treeNode(notes))), byExtendingSelection: false)
+let pathFooter = descendants(creationSidebar).compactMap { $0 as? SidebarPathFooter }.first!
+let pathBoard = NSPasteboard(name: NSPasteboard.Name("catalog-path-test-\(UUID().uuidString)"))
+var openedInFinder: [URL] = []
+pathFooter.pasteboard = pathBoard
+pathFooter.openInFinder = { openedInFinder.append($0); return true }
+let shownPath = pathFooter.pathButton.title
+check("footer buttons receive window hit tests", [pathFooter.folderButton, pathFooter.pathButton].allSatisfy(headerButtonReceivesClicks))
+pathFooter.folderButton.performClick(nil)
+check("footer folder opens the folder in Finder", openedInFinder == [creationSidebar.rootURL!] && pathBoard.string(forType: .string) == nil)
+pathFooter.pathButton.performClick(nil)
+check("footer path copies the full path and says so", pathBoard.string(forType: .string) == creationSidebar.rootURL!.path
+      && pathFooter.pathButton.title == SidebarPathFooter.copiedTitle && openedInFinder.count == 1)
+RunLoop.current.run(until: Date().addingTimeInterval(SidebarPathFooter.confirmationDuration + 0.3))
+check("footer shows the path again", !shownPath.isEmpty && pathFooter.pathButton.title == shownPath)
+pathBoard.releaseGlobally()
 func settleSheet() { RunLoop.current.run(until: Date().addingTimeInterval(0.3)) }
 // New items are created at once, untitled, with the name in inline edit
 // mode (no sheet); the steps below drive the field editor as typing would.
@@ -1219,8 +1245,13 @@ check("copied images paste as PNG, TIFF, and the file",
 check("copied images read back at full size", NSImage(pasteboard: imageBoard).map { $0.representations.first?.pixelsWide } == 640)
 check("non-images are not copied as images", !ImageClipboard.copy(file: unknown, to: imageBoard))
 check("media menus offer copying and quoting",
-      ImageClipboard.menuItems(for: imageURL).map(\.title) == ["Copy Image", "Copy as Embedded Quote", "Reveal in Finder"]
+      ImageClipboard.menuItems(for: imageURL).map(\.title) == ["Copy Image", "Copy as Embedded Quote", "Show in Finder"]
       && ImageClipboard.menuItems(for: guide).isEmpty)
+let mediaNamedFolder = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).mov")
+try FileManager.default.createDirectory(at: mediaNamedFolder, withIntermediateDirectories: true)
+check("a folder named like a movie only shows in Finder", ImageClipboard.fileMenuItems(for: mediaNamedFolder).map(\.title) == ["Show in Finder"]
+      && ImageClipboard.fileMenuItems(for: imageURL).count == 3)
+try? FileManager.default.removeItem(at: mediaNamedFolder)
 imageBoard.releaseGlobally()
 quoteBoard.releaseGlobally()
 
@@ -1632,7 +1663,7 @@ do {
     check("PDFs classified", FileKind.classify(paper) == .pdf && FileKind.classify(URL(fileURLWithPath: "/x/Upper.PDF")) == .pdf)
     check("a Document for a PDF is a PDF tab", Document(url: paper).kind == .pdf)
     check("PDFs are media: quotable and given the media menu", EmbeddedQuote.isMedia(paper)
-          && ImageClipboard.menuItems(for: paper).map(\.title) == ["Copy PDF", "Copy as Embedded Quote", "Reveal in Finder"])
+          && ImageClipboard.menuItems(for: paper).map(\.title) == ["Copy PDF", "Copy as Embedded Quote", "Show in Finder"])
     check("a PDF's quote source line shows a document", EmbeddedQuote.symbolName(for: "Media/Paper.pdf") == "doc.richtext")
     let board = NSPasteboard(name: .init("catalog-pdf-test-\(UUID().uuidString)"))
     check("Copy PDF puts the PDF and its file on the pasteboard", ImageClipboard.copy(file: paper, to: board)
@@ -1827,7 +1858,7 @@ MainActor.assumeIsolated {
     check("video and audio play; nothing else does", FileKind.video.isPlayable && FileKind.audio.isPlayable
           && !FileKind.pdf.isPlayable && !FileKind.videoProject.isPlayable && !FileKind.unsupported.isPlayable)
     check("a Document for a video is a video tab", Document(url: clip).kind == .video && Document(url: tone).kind == .audio)
-    check("videos get the media menu", ImageClipboard.menuItems(for: clip).map(\.title) == ["Copy Video", "Copy as Embedded Quote", "Reveal in Finder"]
+    check("videos get the media menu", ImageClipboard.menuItems(for: clip).map(\.title) == ["Copy Video", "Copy as Embedded Quote", "Show in Finder"]
           && ImageClipboard.menuItems(for: tone).first?.title == "Copy Audio")
     check("video and audio quotes show a film and a waveform", EmbeddedQuote.symbolName(for: "Media/Clip.mov") == "film"
           && EmbeddedQuote.symbolName(for: "Media/Tone.m4a") == "waveform")
@@ -1910,7 +1941,7 @@ MainActor.assumeIsolated {
     check("models are media: quotable, with a cube on the quote's source line", EmbeddedQuote.isMedia(torus)
           && EmbeddedQuote.symbolName(for: "Models/Torus.obj") == "cube")
     check("a model's menu quotes and reveals it (no Copy)",
-          ImageClipboard.menuItems(for: torus).map(\.title) == ["Copy as Embedded Quote", "Reveal in Finder"])
+          ImageClipboard.menuItems(for: torus).map(\.title) == ["Copy as Embedded Quote", "Show in Finder"])
 
     // Embeds: `![](model.obj)` and `![[model.glb]]` are found like images.
     let note = models.appendingPathComponent("Shop.md")
@@ -2104,7 +2135,7 @@ MainActor.assumeIsolated {
     check("documents are media: quotable, with a document on the quote's source line", EmbeddedQuote.isMedia(report)
           && EmbeddedQuote.symbolName(for: "Documents/Field Report.docx") == "doc.text" && EmbeddedQuote.symbolName(for: "a/Plan.pages") == "doc.text")
     check("a document's menu copies, quotes and reveals it",
-          ImageClipboard.menuItems(for: report).map(\.title) == ["Copy Document", "Copy as Embedded Quote", "Reveal in Finder"])
+          ImageClipboard.menuItems(for: report).map(\.title) == ["Copy Document", "Copy as Embedded Quote", "Show in Finder"])
     let board = NSPasteboard(name: .init("catalog-document-test-\(UUID().uuidString)"))
     check("Copy Document puts the file on the pasteboard", ImageClipboard.copy(file: report, to: board)
           && (board.readObjects(forClasses: [NSURL.self]) as? [URL])?.first?.standardizedFileURL == report.standardizedFileURL)

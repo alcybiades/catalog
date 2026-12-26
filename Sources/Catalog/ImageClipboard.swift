@@ -61,7 +61,7 @@ enum ImageClipboard {
         }
     }
 
-    /// Copy Image (for images), Copy as Embedded Quote and Reveal in Finder
+    /// Copy Image (for images), Copy as Embedded Quote and Show in Finder
     /// for a local media file; none for anything else.
     static func menuItems(for url: URL) -> [NSMenuItem] {
         guard url.isFileURL, EmbeddedQuote.isMedia(url) else { return [] }
@@ -82,8 +82,22 @@ enum ImageClipboard {
         default: break
         }
         add("Copy as Embedded Quote", #selector(MediaActions.copyQuote(_:)))
-        add("Reveal in Finder", #selector(MediaActions.reveal(_:)))
+        items.append(showInFinderItem(for: url))
         return items
+    }
+
+    /// The menu for any file or folder in a list: its media items, or just
+    /// Show in Finder (always, for a folder, even one named "Cut.mov").
+    static func fileMenuItems(for url: URL) -> [NSMenuItem] {
+        let items = FileKind.classify(url) == .folder ? [] : menuItems(for: url)
+        return items.isEmpty ? [showInFinderItem(for: url)] : items
+    }
+
+    private static func showInFinderItem(for url: URL) -> NSMenuItem {
+        let item = NSMenuItem(title: "Show in Finder", action: #selector(MediaActions.reveal(_:)), keyEquivalent: "")
+        item.target = MediaActions.shared
+        item.representedObject = url
+        return item
     }
 
     /// The image's address, as a URL and as text.
