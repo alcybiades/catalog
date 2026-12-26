@@ -13,6 +13,9 @@ extension AppDelegate {
         appMenu.addItem(withTitle: "About Catalog", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Settings…", action: #selector(openSettings(_:)), keyEquivalent: ",")
+        if CloudStore.shared.configuration != nil {
+            appMenu.addItem(withTitle: "Catalog Cloud…", action: #selector(openCloud(_:)), keyEquivalent: "")
+        }
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Hide Catalog", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(.separator())

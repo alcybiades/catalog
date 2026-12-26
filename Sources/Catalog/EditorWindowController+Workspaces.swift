@@ -294,7 +294,8 @@ extension EditorWindowController {
                 self?.store.moveWorkspace(id, to: index)
                 self?.workspacePopover?.performClose(nil)
             },
-            delete: { [weak self] id in self?.workspacePopover?.performClose(nil); self?.confirmDeleteWorkspace(id) })
+            delete: { [weak self] id in self?.workspacePopover?.performClose(nil); self?.confirmDeleteWorkspace(id) },
+            cloud: CloudStore.shared.configuration == nil ? nil : { [weak self] in self?.workspacePopover?.performClose(nil); CloudWindow.show() })
         let menu = WorkspaceSwitcherMenu(workspaces: store.workspaces, current: spaceID,
                                          localFolder: localFolder?.lastPathComponent, actions: actions)
         workspacePopover = AgentSheets.popover(menu, relativeTo: anchor.bounds, of: anchor, edge: anchor.isFlipped ? .maxY : .minY)
@@ -366,6 +367,7 @@ extension EditorWindowController {
         let alert = NSAlert()
         alert.messageText = "Delete the workspace “\(group.name)”?"
         alert.informativeText = "Catalog forgets the workspace, and windows showing it go Local. Its folder, files, agents and chats stay where they are."
+            + (group.cloud == nil ? "" : " It stops syncing on this Mac, and stays in Catalog Cloud.")
         alert.addButton(withTitle: "Delete Workspace")
         alert.addButton(withTitle: "Cancel")
         alert.beginSheetModal(for: window) { [weak self] response in

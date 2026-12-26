@@ -89,6 +89,13 @@ final class CloudClient: @unchecked Sendable {
         try await call("PUT", "v1/organizations/\(organization.wire)/workspaces/\(id.wire)", ["name": name])
     }
 
+    func renameOrganization(_ id: UUID, to name: String) async throws -> CloudAccount {
+        try await call("PATCH", "v1/organizations/\(id.wire)", ["name": name])
+    }
+    func renameWorkspace(_ id: UUID, in organization: UUID, to name: String) async throws -> CloudAccount {
+        try await call("PATCH", "v1/organizations/\(organization.wire)/workspaces/\(id.wire)", ["name": name])
+    }
+
     // MARK: Requests
 
     private func call<T: Decodable>(_ method: String, _ path: String, _ body: [String: Any]?) async throws -> T {
