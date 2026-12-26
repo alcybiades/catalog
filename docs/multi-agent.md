@@ -294,6 +294,22 @@ chat, and are shown on demand.
   (headlines, words, the rule) and the "Quiet chat" section of
   `Support/WorkspaceTests` (scripted streams, crowd, older chats, saving).
 
+### Select All
+
+Each message is its own text view, so AppKit's ⌘A would stop at one. In the
+panel (floating, docked, and the video editor's), `ConversationSelection`
+takes ⌘A from the hosting view's key equivalents, before the menus:
+
+- In an input with text, ⌘A selects that text, as in any field.
+- In an empty input, or after clicking a message, it selects the whole
+  conversation: every message is highlighted. ⌘C copies them as text, each
+  under its writer's name, without tool steps or working notes.
+- Clicking, typing, Escape, switching chats or moving the panel ends it.
+- A click in the panel that lands on no text focuses the input
+  (`CatalogWindow.onClick`), so ⌘A doesn't still go to the note.
+
+Edit > Select All chosen with the pointer still acts on the focused text alone.
+
 ## Later (not v1)
 
 A daemon hosting `AgentRoster`, chats and the runner behind an API; clients

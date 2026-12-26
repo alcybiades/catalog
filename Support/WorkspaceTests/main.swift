@@ -3136,6 +3136,65 @@ MainActor.assumeIsolated {
           && AgentStatusRow.spoken(name: nil, headline: nil) == "The assistant is working")
 }
 
+// MARK: - Assistant panel: Select All
+// A plain view stands in for the panel (its text fields are AppKit text views).
+
+MainActor.assumeIsolated {
+    final class Host: NSView { override var acceptsFirstResponder: Bool { true } }
+    let store = AgentStore(archive: nil, runner: ScriptedRunner())
+    let session = AgentSession(store: store)
+    session.activeStyle = .docked
+    let transcript = fixture.appendingPathComponent("select-all.json")
+    try? JSONSerialization.data(withJSONObject: [["role": "user", "text": "First question"], ["role": "tool", "text": "Read a file"],
+                                                 ["role": "assistant", "text": "First answer"]]).write(to: transcript)
+    store.current.loadTranscript(transcript)
+    let window = CatalogWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    func textView(_ text: String, editable: Bool, y: CGFloat) -> NSTextView {
+        let view = NSTextView(frame: NSRect(x: 0, y: y, width: 200, height: 40))
+        view.string = text
+        view.isEditable = editable
+        return view
+    }
+    let page = textView("The note", editable: true, y: 0)
+    let host = Host(frame: NSRect(x: 200, y: 0, width: 200, height: 200))
+    let input = textView("", editable: true, y: 0), message = textView("First answer", editable: false, y: 60)
+    host.addSubview(input); host.addSubview(message)
+    window.contentView?.addSubview(page); window.contentView?.addSubview(host)
+    @MainActor func press(_ key: String) -> Bool {
+        let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber,
+                                     context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: 0)!
+        return session.selection.performKeyEquivalent(event, in: host)
+    }
+    window.makeFirstResponder(page)
+    check("select all: the page keeps its own ⌘A", !press("a") && !session.conversationSelected)
+    window.makeFirstResponder(input)
+    check("select all: in the empty input it takes the conversation", press("a") && session.conversationSelected)
+    check("select all: copies the messages, without tool steps", session.selection.text == "You:\nFirst question\n\nAssistant:\nFirst answer")
+    session.draft = "Typing"
+    check("select all: typing ends it", !session.conversationSelected)
+    input.string = "Typing"
+    check("select all: an input with text keeps its own ⌘A and ⌘C", !press("a") && !press("c") && !session.conversationSelected)
+    window.makeFirstResponder(message)
+    message.selectAll(nil)
+    check("select all: in a message it takes the conversation", press("a") && session.conversationSelected && message.selectedRange().length == 0)
+    session.activeStyle = .floating
+    check("select all: moving the panel ends it", !session.conversationSelected)
+
+    window.makeFirstResponder(page)
+    let requests = session.focusRequest
+    window.onClick = { session.selection.takeFocus(after: $0, in: host) }
+    @MainActor func click(x: CGFloat, y: CGFloat) {
+        window.sendEvent(NSEvent.mouseEvent(with: .leftMouseDown, location: NSPoint(x: x, y: y), modifierFlags: [], timestamp: 0,
+                                            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
+    }
+    click(x: 100, y: 150)
+    check("select all: a click on the page leaves the focus there", window.firstResponder === page && session.focusRequest == requests)
+    click(x: 300, y: 150)
+    check("select all: a click beside the messages focuses the panel's input", window.firstResponder === host && session.focusRequest == requests + 1)
+    window.close()
+}
+
 // MARK: - Assistant transcript: sending scrolls to the bottom
 // Opt-in (`make test-chat-scroll`): SwiftUI's lazy list can loop forever
 // laying out in an offscreen window now and then, which would stall the suite.

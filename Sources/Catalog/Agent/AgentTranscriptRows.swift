@@ -16,6 +16,8 @@ struct AgentTranscriptRowView: View {
     let mentions: [(id: UUID, name: String)]
     let openFile: (URL) -> Void
     let openMedia: (AgentMedia) -> Void
+    /// Part of the selected conversation (⌘A).
+    var selected = false
     /// The row whose details popover is open.
     @Binding var details: String?
 
@@ -28,6 +30,12 @@ struct AgentTranscriptRowView: View {
 
     private var isUser: Bool {
         if case .item(let item) = row { return item.kind == .user }
+        return false
+    }
+
+    /// The user's words or an agent's, which Copy takes.
+    private var isMessage: Bool {
+        if case .item(let item) = row { return item.kind == .user || item.kind == .assistant }
         return false
     }
 
@@ -53,6 +61,11 @@ struct AgentTranscriptRowView: View {
                 content
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background {
+            if selected, isMessage {
+                RoundedRectangle(cornerRadius: 6, style: .continuous).fill(WikiTheme.selection).padding(-4)
+            }
         }
         .padding(.top, topGap)
         .popover(isPresented: presented, arrowEdge: .leading) {

@@ -300,6 +300,7 @@ The brief is everything the engineer knows. It contains:
   `--snapshot` captures come out blank while the screen is locked.
 - Connected agents (the inbound MCP server, `docs/mcp-server.md`): `make test-inbound-mcp`; test flags `--inbound-mcp-fixture`, `--inbound-mcp-info`, `--connected-agents[-reveal|-shot]`.
 - The quiet chat (status rows, work details, the narration rule), its `--transcript` additions (`"working"`, `"tool"`, `"turn"`, `"narration"`) and `--chat-details <name|assistant|crowd>`: see `docs/multi-agent.md` ("Quiet chat").
+- Select All in the assistant's panel (the conversation, or the input's text): see `docs/multi-agent.md` ("Select All").
 - Agent permission cards, `request_access` and their test flags (`--permission-auto`, `--permission-mcp-info`, `make test-permission-mcp`): see `docs/agent-permissions.md`.
 - A freshly built `dist/Catalog.app` lists `~/Documents` in its sidebar before
   any folder passed at launch opens, which can raise a privacy prompt; for
